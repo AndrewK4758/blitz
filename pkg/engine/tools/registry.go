@@ -339,7 +339,7 @@ func NewRegistry(cfg *config.Config, agentReg *agents.Registry, skillProv *skill
 		modeNote:  modeNote,
 		orgActive: orgActive,
 		rules:     rules,
-		processes: NewProcessManager(0, 0),
+		processes: NewProcessManager(0, cfg.Tools.BackgroundProcessDuration()),
 		policy:    policy,
 		exec:      env,
 	}

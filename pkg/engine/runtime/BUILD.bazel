@@ -19,12 +19,14 @@ go_library(
     srcs = [
         "agentrun.go",
         "anthropic.go",
+        "antigravity.go",
         "apimodels.go",
         "apipictures.go",
         "apiprovider.go",
         "apiresponse.go",
         "apitoken.go",
         "aside.go",
+        "claude_acp.go",
         "cloud.go",
         "cloudvoice.go",
         "compact.go",
@@ -90,6 +92,7 @@ go_library(
         "//pkg/pageserver:__pkg__",
     ],
     deps = [
+        "//pkg/acp",
         "//pkg/api",
         "//pkg/config",
         "//pkg/engine/agents",
@@ -161,6 +164,7 @@ go_test(
     size = "small",
     srcs = [
         "anthropic_test.go",
+        "antigravity_test.go",
         "apilog_test.go",
         "apipictures_test.go",
         "apiprovider_test.go",
@@ -234,6 +238,7 @@ go_test(
     # macOS.
     tags = ["no-sandbox"],
     deps = [
+        "//pkg/acp",
         "//pkg/api",
         "//pkg/config",
         "//pkg/config/configtest",

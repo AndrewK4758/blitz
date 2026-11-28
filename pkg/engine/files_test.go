@@ -475,8 +475,8 @@ func TestFindFilesInARepository(t *testing.T) {
 	assert.Equal(t, "renamed", entry(t, l, "new.go").Git)
 }
 
-// A listing past its limit says so, and the limit counts files kept: dot
-// and blocked paths left out don't use it up (N26 engine-top-1#14).
+// A listing past its limit says so, and the limit counts files kept: dot,
+// blocked and clutter paths left out don't use it up (N26 engine-top-1#14).
 func TestFilesTruncated(t *testing.T) {
 	was := maxWalked
 	maxWalked = 3
@@ -485,6 +485,9 @@ func TestFilesTruncated(t *testing.T) {
 	ctx := context.Background()
 	write(t, w.Dir(), ".hidden/a", "x")
 	write(t, w.Dir(), ".hidden/b", "x")
+	write(t, w.Dir(), "node_modules/pkg/a.js", "x")
+	write(t, w.Dir(), "__pycache__/mod.pyc", "x")
+	write(t, w.Dir(), "bazel-bin/out.bin", "x")
 	write(t, w.Dir(), "a.go", "x")
 	write(t, w.Dir(), "b.go", "x")
 	_, err := w.FindFiles(ctx, "", 10)

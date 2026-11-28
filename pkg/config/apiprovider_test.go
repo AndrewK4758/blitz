@@ -319,7 +319,7 @@ func TestAPIProviderIsValid(t *testing.T) {
 	assert.True(t, ValidProvider("api"))
 	keysEnv(t)
 	_, err := SetValue("", "", "llm.provider", "nope")
-	assert.ErrorContains(t, err, "vertex-anthropic or api")
+	assert.ErrorContains(t, err, "antigravity or claude-acp")
 	_, err = SetAPIKey("", "", "api", "k")
 	assert.Error(t, err, "the api provider takes no key")
 }

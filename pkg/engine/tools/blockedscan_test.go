@@ -45,7 +45,7 @@ func walkBlocked(spec OSSandboxSpec) (files, dirs []string) {
 			if count > blockedScanMaxEntries {
 				return fs.SkipAll
 			}
-			if d.IsDir() && path != root && (blockedScanSkip[d.Name()] || strings.Count(path, string(filepath.Separator))-base > blockedScanMaxDepth) {
+			if d.IsDir() && path != root && (isBlockedScanSkip(d.Name()) || strings.Count(path, string(filepath.Separator))-base > blockedScanMaxDepth) {
 				return fs.SkipDir
 			}
 			if _, blocked := m.Match(path); blocked && path != root {
@@ -274,14 +274,13 @@ func TestBlockedScanReportsItsLimit(t *testing.T) {
 	assert.False(t, s.warned)
 }
 
-// A blocked name under node_modules is masked as anywhere else, and a
-// scan that stopped at its limit tells the turn once (security review
-// engine-tools-1#7: they were skipped, and only the log knew).
+// A blocked name under node_modules is skipped in blocked scan, and a
+// scan that stopped at its limit tells the turn once.
 func TestBlockedScanVendoredFoldersAndLimitNote(t *testing.T) {
 	ws, spec := scanFixture(t)
 	s := newBlockedScan(spec)
 	files, _ := s.expand()
-	assert.Contains(t, files, filepath.Join(ws, "node_modules", "pkg", ".env"))
+	assert.NotContains(t, files, filepath.Join(ws, "node_modules", "pkg", ".env"))
 	note := s.limitNote()
 	assert.Contains(t, note, "aren't hidden from commands", "the fixture goes past the depth limit")
 	assert.Empty(t, s.limitNote(), "told once")

@@ -174,6 +174,23 @@ func TestSetValue(t *testing.T) {
 	require.NoError(t, err)
 	cfg, _ = LoadWorkspace("", ws)
 	assert.Equal(t, "", cfg.Blitz.DefaultModel, "removed default model: %q", cfg.Blitz.DefaultModel)
+	for _, tc := range [][2]string{
+		{"llm.antigravity.model", "gemini-pro"},
+		{"llm.antigravity.path", "/custom/path/agy"},
+		{"llm.antigravity.transport", "socket"},
+		{"llm.antigravity.socket_path", "/tmp/antigravity.sock"},
+	} {
+		_, err = SetValue("", ws, tc[0], tc[1])
+		require.NoError(t, err, tc[0])
+	}
+	cfg, err = LoadWorkspace("", ws)
+	require.NoError(t, err)
+	assert.Equal(t, "gemini-pro", cfg.LLM.Antigravity.Model)
+	assert.Equal(t, "/custom/path/agy", cfg.LLM.Antigravity.Path)
+	assert.Equal(t, "socket", cfg.LLM.Antigravity.Transport)
+	assert.Equal(t, "/tmp/antigravity.sock", cfg.LLM.Antigravity.SocketPath)
+	_, err = SetValue("", ws, "llm.antigravity.transport", "bogus")
+	assert.ErrorContains(t, err, "stdio or socket")
 	for _, bad := range [][2]string{{"blitz.auto_approve", "true"}, {"llm.provider", "nope"}} {
 		_, err := SetValue("", "", bad[0], bad[1])
 		assert.Error(t, err, "SetValue(%s=%s) accepted", bad[0], bad[1])

@@ -10,6 +10,7 @@ A provider is where Blitz's models come from, and setting one up is the first th
 | Provider | `provider =` | Signs in with | Models |
 |---|---|---|---|
 | Google Gemini (the default) | `gemini` | API key, Google Cloud (ADC) or a Google account | Gemini, on the Gemini API or Vertex AI |
+| Google Antigravity | `antigravity` | Local CLI (`agy` / `antigravity`) or socket via ACP | Gemini and Antigravity models (see [Antigravity](agy.md)) |
 | Anthropic | `anthropic` | API key or an Anthropic account | Claude |
 | Claude on Vertex AI | `vertex-anthropic` | Google Cloud (ADC) | Claude, in your Google Cloud project |
 | OpenAI and compatible APIs | `openai` | API key | OpenAI's, or any OpenAI-compatible API's (OpenRouter, vLLM, …) |
@@ -131,6 +132,10 @@ location   = "global"        # or GOOGLE_CLOUD_LOCATION; global when unset
 ```
 
 Gemini uses one credential, the first it finds: an API key (yours in the keychain, `api_key_command`, or `GEMINI_API_KEY`), so remove the key to use Google Cloud instead; then `GOOGLE_APPLICATION_CREDENTIALS` (a service account's key file, whose project is used when you set none); then your gcloud sign-in; then a Google Cloud machine's own. The agent's commands don't get these credentials unless you set `[sandbox] share_adc = true` ([secrets](safety.md#secrets)).
+
+## Google Antigravity
+
+Use your Google Antigravity subscription and license over the Agent Client Protocol (ACP) with zero per-token API charges. See [Google Antigravity (ACP)](agy.md) for full setup instructions, supported models, and runtime considerations (including persona differences and skill command registration).
 
 ## Anthropic
 

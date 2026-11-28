@@ -53,7 +53,7 @@ var CloudProviders = []string{"bedrock", "azure", "vertex-anthropic"}
 // Providers are the values llm.provider takes, the one list of them
 // (an organization's provider, "enterprise", comes from the connection,
 // not this setting).
-var Providers = []string{"gemini", "anthropic", "openai", "ollama", "bedrock", "azure", "vertex-anthropic", "api"}
+var Providers = []string{"gemini", "anthropic", "openai", "ollama", "bedrock", "azure", "vertex-anthropic", "api", "antigravity", "claude-acp"}
 
 // ValidProvider reports whether p is a provider Blitz can use.
 func ValidProvider(p string) bool { return slices.Contains(Providers, p) }
@@ -225,11 +225,14 @@ func ModelSection(provider string) string {
 	if provider == "vertex-anthropic" {
 		provider = "anthropic"
 	}
+	if provider == "claude-acp" {
+		return "llm.claude_acp"
+	}
 	return "llm." + provider
 }
 
 // modelProviders are the providers with a model of their own.
-var modelProviders = []string{"gemini", "anthropic", "vertex-anthropic", "openai", "ollama", "bedrock", "azure", "api"}
+var modelProviders = []string{"gemini", "anthropic", "vertex-anthropic", "openai", "ollama", "bedrock", "azure", "api", "antigravity", "claude-acp"}
 
 // splitModelRef splits "provider/model" as the runtime does
 // (runtime.ParseModelRef): a prefix counts only when it's a provider.
@@ -497,26 +500,34 @@ func RemoveAPIKey(prefixDir, workspace, provider string) (string, error) {
 // settableValues are the settings the forms change (SetValue); the rest is
 // edited as the file itself.
 var settableValues = map[string]bool{
-	"llm.provider":             true,
-	"blitz.default_model":      true,
-	"llm.gemini.model":         true,
-	"llm.gemini.auth":          true,
-	"llm.gemini.project_id":    true,
-	"llm.gemini.location":      true,
-	"llm.anthropic.model":      true,
-	"llm.anthropic.auth":       true,
-	"llm.bedrock.auth":         true,
-	"llm.azure.auth":           true,
-	"llm.anthropic.profile":    true,
-	"llm.anthropic.project_id": true,
-	"llm.anthropic.location":   true,
-	"llm.anthropic.base_url":   true,
-	"llm.openai.model":         true,
-	"llm.openai.base_url":      true,
-	"audio.model":              true,
-	"audio.voice":              true,
-	"images.model":             true,
-	"images.folder":            true,
+	"llm.provider":                true,
+	"blitz.default_model":         true,
+	"llm.gemini.model":            true,
+	"llm.gemini.auth":             true,
+	"llm.gemini.project_id":       true,
+	"llm.gemini.location":         true,
+	"llm.anthropic.model":         true,
+	"llm.anthropic.auth":          true,
+	"llm.bedrock.auth":            true,
+	"llm.azure.auth":              true,
+	"llm.anthropic.profile":       true,
+	"llm.anthropic.project_id":    true,
+	"llm.anthropic.location":      true,
+	"llm.anthropic.base_url":      true,
+	"llm.openai.model":            true,
+	"llm.openai.base_url":         true,
+	"llm.antigravity.model":       true,
+	"llm.antigravity.path":        true,
+	"llm.antigravity.transport":   true,
+	"llm.antigravity.socket_path": true,
+	"llm.claude_acp.model":        true,
+	"llm.claude_acp.path":         true,
+	"llm.claude_acp.transport":    true,
+	"llm.claude_acp.socket_path":  true,
+	"audio.model":                 true,
+	"audio.voice":                 true,
+	"images.model":                true,
+	"images.folder":               true,
 	// What /config --save keeps.
 	"blitz.default_agent":   true,
 	"blitz.agency_level":    true,
@@ -803,6 +814,9 @@ func SetValue(prefixDir, workspace, key, value string) (string, error) {
 	}
 	if key == "llm.provider" && value != "" && !ValidProvider(value) {
 		return "", fmt.Errorf("unknown provider %q (%s)", value, ProviderList())
+	}
+	if (key == "llm.antigravity.transport" || key == "llm.claude_acp.transport") && value != "" && value != "stdio" && value != "socket" {
+		return "", fmt.Errorf("%s is stdio or socket, not %q", key, value)
 	}
 	if provider, ok := strings.CutSuffix(strings.TrimPrefix(key, "llm."), ".auth"); ok {
 		if err := (ProviderAuth{Method: value}).check(provider); err != nil {

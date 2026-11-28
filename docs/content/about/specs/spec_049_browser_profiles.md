@@ -20,7 +20,6 @@ The agent's browser had a throwaway profile, deleted on close (WEB-30), so it wa
 - Chromium keeps sign-ins in a profile: cookies, local storage, IndexedDB. A `--user-data-dir` kept between runs keeps them for the system's Chrome; Electron's `session.fromPartition("persist:<name>")` is the same for the app's own views.
 - The user's everyday Chrome profile is out of reach: Chrome 136 and later refuse `--remote-debugging-port` on the default profile, and its cookies are encrypted with the OS keychain. Profiles are Blitz's own, signed in to by hand.
 - Google (and some others) refuse sign-in in embedded or automated browsers ("This browser or app may not be secure"); a profile doesn't change that. Blitz's own OAuth (MCP servers, `pkg/mcpauth`) stays as RFC 8252 says: the system browser and a loopback redirect.
-- Driving the user's own Chrome through an extension and native messaging (as Claude in Chrome does) was left out of v0.8.4 (the owner, 2026-10-23; `.agents/TODO.md`).
 
 ## 2. Profiles
 

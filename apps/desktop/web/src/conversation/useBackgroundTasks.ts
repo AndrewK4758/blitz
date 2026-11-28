@@ -131,5 +131,28 @@ export function useBackgroundTasks({
     return () => document.removeEventListener("keydown", key);
   }, [visible, scroller]);
 
+  // Poll for background process notices (notify, notify_pattern) while idle.
+  // When processes report, run a turn so the desktop conversation wakes up
+  // just like the CLI REPL does.
+  useEffect(() => {
+    if (!sessionId) return;
+    let gone = false;
+    const timer = setInterval(() => {
+      if (gone || latestRunning.current) return;
+      workspaces
+        .takeProcessNotices({ workspace: dir, sessionId })
+        .then((res) => {
+          if (gone || latestRunning.current || !res.notices || res.notices.length === 0) return;
+          const { run: go } = latest.current;
+          go("(background) " + res.notices.join("\n\n"));
+        })
+        .catch(() => {});
+    }, 1500);
+    return () => {
+      gone = true;
+      clearInterval(timer);
+    };
+  }, [dir, sessionId, latestRunning]);
+
   return { taskRequests, answerTask };
 }

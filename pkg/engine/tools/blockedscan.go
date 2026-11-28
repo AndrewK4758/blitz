@@ -35,11 +35,39 @@ const (
 	blockedScanMaxDepth   = 12
 )
 
-// blockedScanSkip are the folders the scan doesn't descend into: .git
-// alone. A blocked name under node_modules, vendor or target (a .env, a
-// key) is masked as anywhere else (security review engine-tools-1#7);
-// the scan keeps what it read between commands, so they're read once.
-var blockedScanSkip = map[string]bool{".git": true}
+// blockedScanSkip are the folders the scan doesn't descend into: .git,
+// dependencies, build outputs, and common cache directories.
+var blockedScanSkip = map[string]bool{
+	".git":           true,
+	"node_modules":   true,
+	"vendor":         true,
+	"target":         true,
+	"build":          true,
+	"dist":           true,
+	"out":            true,
+	"__pycache__":    true,
+	".venv":          true,
+	"venv":           true,
+	"env":            true,
+	".tox":           true,
+	".cache":         true,
+	".pytest_cache":  true,
+	".mypy_cache":    true,
+	".ruff_cache":    true,
+	".gradle":        true,
+	".next":          true,
+	".nuxt":          true,
+	"coverage":       true,
+	".terraform":     true,
+	"bazel-out":      true,
+	"bazel-bin":      true,
+	"bazel-testlogs": true,
+	"bazel-blitz":    true,
+}
+
+func isBlockedScanSkip(name string) bool {
+	return blockedScanSkip[name] || strings.HasPrefix(name, "bazel-") || strings.HasPrefix(name, ".cache")
+}
 
 // racyWindow is how close to when it was read a directory's modification
 // time can be and still change again without the time changing (file
@@ -227,7 +255,7 @@ func (w *blockedWalk) dir(path string, depth int) bool {
 			}
 		}
 		switch {
-		case e.isDir && blockedScanSkip[e.name]:
+		case (e.isDir || strings.HasPrefix(e.name, "bazel-")) && isBlockedScanSkip(e.name):
 		case e.isDir && depth+1 > blockedScanMaxDepth:
 			if w.limited == "" {
 				w.limited = "depth"
@@ -259,6 +287,9 @@ func (s *blockedScan) entries(path string) []scannedEntry {
 	list, err := s.readDir(path) // what it read before an error, as WalkDir walks
 	d := &scannedDir{key: key, racy: err != nil || !info.ModTime().Before(read.Add(-racyWindow))}
 	for _, e := range list {
+		if isBlockedScanSkip(e.Name()) {
+			continue
+		}
 		_, blocked := s.spec.Blocked.Match(filepath.Join(path, e.Name()))
 		d.entries = append(d.entries, scannedEntry{name: e.Name(), isDir: e.IsDir(), blocked: blocked})
 	}

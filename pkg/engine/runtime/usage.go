@@ -19,6 +19,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -67,6 +68,9 @@ func (t *UsageTracker) price(model string) (config.ModelPrice, bool) {
 // "gemini-3.8-flash"), with the settings' [pricing] already in it; else
 // the organization's catalog, for its models.
 func (t *UsageTracker) priceFor(model string) (config.ModelPrice, bool) {
+	if strings.HasPrefix(model, "antigravity/") || model == "antigravity" || strings.HasPrefix(model, "claude-acp/") || model == "claude-acp" {
+		return config.ModelPrice{}, true
+	}
 	if p, ok := config.PriceFor(t.pricing, model); ok {
 		return p, true
 	}

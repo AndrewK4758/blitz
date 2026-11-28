@@ -66,6 +66,18 @@ func GlobalConnectorsDir(prefixDir string) string {
 	return filepath.Join(ConfigDir(prefixDir), ConnectorsFolder)
 }
 
+// GlobalConnectorFiles are the YAML files in every category folder of
+// GlobalConnectorsDir(prefixDir), sorted.
+func GlobalConnectorFiles(prefixDir string) []string {
+	base := GlobalConnectorsDir(prefixDir)
+	var files []string
+	for _, cat := range ConnectorCategoryDirs(base) {
+		files = append(files, ConnectorFiles(cat)...)
+	}
+	slices.Sort(files)
+	return files
+}
+
 // WorkspaceConnectorsDir is a workspace's connectors folder.
 func WorkspaceConnectorsDir(workspace string) string {
 	return filepath.Join(workspace, ".agents", ConnectorsFolder)

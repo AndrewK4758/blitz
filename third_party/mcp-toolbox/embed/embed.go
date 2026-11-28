@@ -315,6 +315,11 @@ func withUserAgent(ctx context.Context) context.Context {
 	return util.WithUserAgent(ctx, "blitz (mcp-toolbox "+Version+")")
 }
 
+var (
+	// startMu protects server.NewServer and its protocol initialization from concurrent writes.
+	startMu sync.Mutex
+)
+
 // Start initializes cfg's sources (connecting to each: a database that
 // can't be reached is the error) and tools, and serves them as MCP over
 // the returned Session, until Close or ctx is done. Toolbox's log goes to
@@ -336,6 +341,7 @@ func Start(ctx context.Context, cfg Config, logOut io.Writer) (*Session, error) 
 		return nil, fmt.Errorf("toolbox's instrumentation: %w", err)
 	}
 	ctx = util.WithInstrumentation(ctx, inst)
+	startMu.Lock()
 	srv, err := server.NewServer(ctx, server.ServerConfig{
 		Version:                 Version,
 		SourceConfigs:           cfg.Sources,
@@ -348,6 +354,7 @@ func Start(ctx context.Context, cfg Config, logOut io.Writer) (*Session, error) 
 		GroupConfigs:            cfg.Groups,
 		Stdio:                   true,
 	})
+	startMu.Unlock()
 	if err != nil {
 		stop()
 		return nil, err

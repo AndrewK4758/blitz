@@ -454,13 +454,15 @@ function Shell() {
             initial={settingsAt.section}
             scope={settingsAt.scope}
             connect={settingsAt.connect}
-            onClose={() => {
+            onClose={(restartNeeded) => {
               setSettingsAt(null);
-              // Settings changed what the service started with: offer to restart it (DSK-51c).
-              serviceInfo().then(
-                (info) => info?.settingsChanged && setRestartAsk(info.pid),
-                () => undefined,
-              );
+              if (restartNeeded) {
+                // Settings changed what the service started with: offer to restart it (DSK-51c).
+                serviceInfo().then(
+                  (info) => info?.settingsChanged && setRestartAsk(info.pid),
+                  () => undefined,
+                );
+              }
             }}
           />
         )}

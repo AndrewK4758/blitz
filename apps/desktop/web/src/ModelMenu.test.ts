@@ -18,7 +18,7 @@ import { create } from "@bufbuild/protobuf";
 import { describe, expect, it } from "vitest";
 import type { MenuEntry } from "@blitz/webui";
 import { ListModelsResponseSchema, ListedModelSchema } from "./gen/blitz/v1/config_pb";
-import { modelDetail, modelEntries } from "./ModelMenu";
+import { modelDetail, modelEntries, providerName } from "./ModelMenu";
 
 const list = create(ListModelsResponseSchema, {
   providers: [
@@ -73,5 +73,9 @@ describe("the model menu (spec_061 MOD-12)", () => {
     expect(modelDetail(create(ListedModelSchema, { id: "a", hasPrice: true, inputPerMtok: 0.75, outputPerMtok: 3.75, capabilities: { tools: true, context: 1_000_000 } }))).toBe("$0.75 in, $3.75 out per 1M tokens · 1M context");
     expect(modelDetail(create(ListedModelSchema, { id: "b", capabilities: { tools: false, context: 128_000 } }))).toBe("128K context · no tools");
     expect(modelDetail(create(ListedModelSchema, { id: "c", displayName: "Fast" }))).toBe("c");
+  });
+
+  it("names antigravity provider nicely", () => {
+    expect(providerName("antigravity")).toBe("Google Antigravity");
   });
 });

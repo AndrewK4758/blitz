@@ -37,7 +37,7 @@ import { searchSettings, type SettingRef } from "./toml";
  * reference below lists and searches them all. initial is the scope it
  * starts on ("" the global file).
  */
-export function SettingsFile({ scopes, initial = "" }: { scopes: { dir: string; name: string }[]; initial?: string }) {
+export function SettingsFile({ scopes, initial = "", onRestartNeeded }: { scopes: { dir: string; name: string }[]; initial?: string; onRestartNeeded?: () => void }) {
   const snack = useSnackbar();
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
@@ -135,6 +135,7 @@ export function SettingsFile({ scopes, initial = "" }: { scopes: { dir: string; 
       else if (res.change?.problems?.length) snack(t("desktop.file.saved_problems", { problems: res.change.problems.join("; ") }), { error: true });
       else snack(t("desktop.file.saved"));
       configChanged({ dir: workspace });
+      if (!workspace) onRestartNeeded?.();
     } catch (e) {
       setError(message(e));
     } finally {

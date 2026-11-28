@@ -189,7 +189,7 @@ func nearPaths(ws *Workspace, rel string) []string {
 		}
 		name := e.Entry.Name()
 		if e.Entry.IsDir() {
-			if strings.HasPrefix(name, ".") || name == "node_modules" {
+			if strings.HasPrefix(name, ".") || isGrepSkip(name) {
 				return fs.SkipDir
 			}
 			return nil
@@ -392,7 +392,7 @@ func NewListFilesTool(ws *Workspace) (tool.Tool, error) {
 				}
 				d := e.Entry
 				name := d.Name()
-				if strings.HasPrefix(name, ".") {
+				if strings.HasPrefix(name, ".") || isGrepSkip(name) {
 					if d.IsDir() {
 						return fs.SkipDir
 					}

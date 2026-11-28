@@ -17,7 +17,9 @@ package runtime
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"net/http"
+	"os/exec"
 	"regexp"
 	"slices"
 	"sort"
@@ -109,6 +111,9 @@ func setUpProviders(cfg *config.Config) (out []string) {
 	}
 	if cfg.LLM.API.BaseURL != "" {
 		out = append(out, "api")
+	}
+	if strings.EqualFold(cfg.LLM.Provider, "antigravity") || cfg.LLM.Antigravity.Path != "" || cfg.LLM.Antigravity.SocketPath != "" || antigravityAnswers(cfg) {
+		out = append(out, "antigravity")
 	}
 	return out
 }
@@ -209,6 +214,10 @@ func listProvider(ctx context.Context, cfg *config.Config, provider string) ([]s
 		return nonEmpty(cfg.LLM.Azure.Model), nil
 	case "api":
 		return listAPIModels(ctx, cfg.LLM.API, pol)
+	case "antigravity":
+		return listAntigravityModels(ctx, cfg.LLM.Antigravity)
+	case "claude-acp":
+		return listClaudeACPModels(ctx, cfg.LLM.ClaudeACP)
 	case "openai", "ollama":
 		key, base, opts, err := openAIKey(ctx, cfg.LLM, provider, pol)
 		if err != nil {
@@ -319,6 +328,116 @@ var ollamaAnswers = func(ctx context.Context) bool {
 // OllamaAnswers reports whether Ollama answers on this machine (MOD-03;
 // doctor's check, spec_060 DRV-81).
 func OllamaAnswers(ctx context.Context) bool { return ollamaAnswers(ctx) }
+
+// antigravityAnswers reports whether Google Antigravity is available on this
+// machine (either agy or antigravity binary on PATH, or a socket configured).
+var antigravityAnswers = func(cfg *config.Config) bool {
+	if testing.Testing() {
+		return false
+	}
+	if cfg.LLM.Antigravity.Transport == "socket" && cfg.LLM.Antigravity.SocketPath != "" {
+		return true
+	}
+	bin := cmp.Or(cfg.LLM.Antigravity.Path, "agy")
+	if _, err := exec.LookPath(bin); err == nil {
+		return true
+	}
+	if bin == "agy" {
+		if _, err := exec.LookPath("antigravity"); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// AntigravityAnswers reports whether Google Antigravity is available on this machine.
+func AntigravityAnswers(cfg *config.Config) bool { return antigravityAnswers(cfg) }
+
+// defaultAntigravityModels are the known models offered by Google Antigravity.
+var defaultAntigravityModels = []string{
+	"gemini-4-hydrogen-high",
+	"gemini-4-hydrogen-xhigh",
+	"gemini-4-hydrogen-medium",
+	"gemini-4-hydrogen-low",
+	"gemini-3.8-flash-high",
+	"gemini-3.8-flash-medium",
+	"gemini-3.8-flash-low",
+	"claude-sonnet-4-6",
+	"claude-opus-4-6-thinking",
+	"gpt-oss-120b-medium",
+}
+
+func listAntigravityModels(ctx context.Context, cfg config.AntigravityConfig) ([]string, error) {
+	if cfg.Transport == "socket" {
+		if cfg.Model != "" {
+			return []string{cfg.Model}, nil
+		}
+		return defaultAntigravityModels, nil
+	}
+
+	bin := cmp.Or(cfg.Path, "agy")
+	path, err := exec.LookPath(bin)
+	if err != nil && bin == "agy" {
+		path, err = exec.LookPath("antigravity")
+	}
+	if err != nil {
+		if cfg.Model != "" {
+			return []string{cfg.Model}, nil
+		}
+		return nil, fmt.Errorf("antigravity binary %q not found on PATH: %w", bin, err)
+	}
+
+	// Try running `agy models` to fetch live models from Antigravity.
+	cmd := exec.CommandContext(ctx, path, "models")
+	out, err := cmd.Output()
+	if err == nil {
+		var ids []string
+		lines := strings.Split(string(out), "\n")
+		for _, line := range lines {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			parts := strings.Split(line, "\t")
+			id := strings.TrimSpace(parts[0])
+			if id != "" && !strings.HasPrefix(id, "ERROR") && !strings.HasPrefix(id, "Fetching") {
+				ids = append(ids, id)
+			}
+		}
+		if len(ids) > 0 {
+			if cfg.Model != "" && !slices.Contains(ids, cfg.Model) {
+				ids = append([]string{cfg.Model}, ids...)
+			}
+			return ids, nil
+		}
+	}
+
+	if cfg.Model != "" {
+		if slices.Contains(defaultAntigravityModels, cfg.Model) {
+			return defaultAntigravityModels, nil
+		}
+		return append([]string{cfg.Model}, defaultAntigravityModels...), nil
+	}
+	return defaultAntigravityModels, nil
+}
+
+// defaultClaudeACPModels are the default models offered by Claude ACP / Claude Code.
+var defaultClaudeACPModels = []string{
+	"claude-sonnet-4-6",
+	"claude-opus-4-6-thinking",
+	"claude-3-7-sonnet",
+	"claude-3-5-sonnet",
+}
+
+func listClaudeACPModels(_ context.Context, cfg config.ClaudeACPConfig) ([]string, error) {
+	if cfg.Model != "" {
+		if slices.Contains(defaultClaudeACPModels, cfg.Model) {
+			return defaultClaudeACPModels, nil
+		}
+		return append([]string{cfg.Model}, defaultClaudeACPModels...), nil
+	}
+	return defaultClaudeACPModels, nil
+}
 
 // notChat matches the models that can't hold a conversation: embeddings,
 // image, video, music and speech models, and retired families providers

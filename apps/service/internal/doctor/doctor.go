@@ -151,6 +151,17 @@ func Run(ctx context.Context, o Options) []Check {
 	case cfg.LLM.Provider == "api":
 		st, detail := checkAPI(cfg.LLM.API, confirm)
 		add("credentials", st, "%s", detail)
+	case cfg.LLM.Provider == "antigravity":
+		bin := cmp.Or(cfg.LLM.Antigravity.Path, "agy")
+		if p, err := exec.LookPath(bin); err == nil {
+			add("credentials", statusOK, "Google Antigravity via ACP (%s), license-backed", p)
+		} else if p, err := exec.LookPath("antigravity"); err == nil {
+			add("credentials", statusOK, "Google Antigravity via ACP (%s), license-backed", p)
+		} else if cfg.LLM.Antigravity.Transport == "socket" && cfg.LLM.Antigravity.SocketPath != "" {
+			add("credentials", statusOK, "Google Antigravity via ACP socket (%s)", cfg.LLM.Antigravity.SocketPath)
+		} else {
+			add("credentials", statusWarn, "antigravity binary %q not found on PATH; install agy or specify path in settings", bin)
+		}
 	case key == "" && keyCommandFor(cfg) != "":
 		add("credentials", statusOK, "the key comes from api_key_command%s", confirm)
 	case key == "":

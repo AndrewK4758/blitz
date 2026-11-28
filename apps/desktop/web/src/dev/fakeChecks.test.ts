@@ -120,6 +120,9 @@ describe("configValueProblem (config.SetValue)", () => {
     ["a kind that isn't one", "workers.policy.allow", "shell, exec", true],
     ["a health cost", "health.max_cost_usd", "1", false],
     ["a provider that isn't one", "llm.provider", "acme", true],
+    ["an antigravity transport", "llm.antigravity.transport", "socket", false],
+    ["an antigravity transport that isn't one", "llm.antigravity.transport", "http", true],
+    ["an antigravity path", "llm.antigravity.path", "/usr/local/bin/agy", false],
     ["a sign-in a provider doesn't take", "llm.openai.auth", "oauth", true],
     // The cloud voice engine's (spec_063_voice VOX-70).
     ["a voice engine", "voice.engine", "cloud", false],

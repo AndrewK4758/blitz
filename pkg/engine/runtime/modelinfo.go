@@ -208,8 +208,10 @@ func wireAPI(provider string) string {
 	switch provider {
 	case "gemini", "vertex":
 		return "gemini"
-	case "anthropic", "vertex-anthropic", "bedrock", "azure-foundry":
+	case "anthropic", "vertex-anthropic", "bedrock", "azure-foundry", "claude-acp":
 		return "anthropic"
+	case "antigravity":
+		return "antigravity"
 	}
 	return "openai"
 }

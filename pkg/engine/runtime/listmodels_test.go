@@ -218,3 +218,22 @@ func TestActiveProviders(t *testing.T) {
 	cfg.LLM.Providers = []string{"openai", "ollama"}
 	assert.Equal(t, []string{"openai"}, ConfiguredProviders(cfg), "active and set up")
 }
+
+// Antigravity is listed when configured or answering on this machine.
+func TestListModelsAntigravity(t *testing.T) {
+	was := antigravityAnswers
+	t.Cleanup(func() { antigravityAnswers = was })
+	antigravityAnswers = func(cfg *config.Config) bool { return true }
+
+	cfg := config.DefaultConfig()
+	cfg.LLM.Gemini.APIKey = ""
+	assert.Contains(t, ConfiguredProviders(cfg), "antigravity", "antigravity is configured when it answers")
+
+	got, err := listAntigravityModels(context.Background(), config.AntigravityConfig{Transport: "socket", Model: "custom-agy"})
+	assert.NoError(t, err)
+	assert.Equal(t, []string{"custom-agy"}, got)
+
+	got, err = listAntigravityModels(context.Background(), config.AntigravityConfig{Transport: "socket"})
+	assert.NoError(t, err)
+	assert.Contains(t, got, "gemini-4-hydrogen-high")
+}

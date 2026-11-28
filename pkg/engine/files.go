@@ -124,6 +124,32 @@ const (
 // search's scan); a variable for tests.
 var maxWalked = 50000
 
+// clutterDirs are folders of dependencies, builds and caches, left out
+// of file listings and search index scans.
+var clutterDirs = map[string]bool{
+	"node_modules": true, "vendor": true, "target": true, "build": true, "dist": true, "out": true,
+	"__pycache__": true, ".venv": true, "venv": true, "env": true, ".tox": true, ".cache": true,
+	".mypy_cache": true, ".pytest_cache": true, ".ruff_cache": true, ".gradle": true, ".next": true,
+	".nuxt": true, "coverage": true, ".terraform": true, "bazel-out": true, "bazel-bin": true,
+	"bazel-testlogs": true, "bazel-blitz": true,
+}
+
+// isClutterDir reports whether name is a dependency, build or cache folder,
+// or a bazel-* symlink/directory.
+func isClutterDir(name string) bool {
+	return clutterDirs[name] || strings.HasPrefix(name, "bazel-") || strings.HasPrefix(name, ".cache")
+}
+
+// isClutterPath reports whether p, or any folder in its path, is a clutter directory.
+func isClutterPath(p string) bool {
+	for _, seg := range strings.Split(p, "/") {
+		if isClutterDir(seg) {
+			return true
+		}
+	}
+	return false
+}
+
 // FileVersion is the version of content: its SHA-256.
 func FileVersion(data []byte) string {
 	sum := sha256.Sum256(data)
@@ -757,8 +783,8 @@ func (w *Workspace) listFiles(ctx context.Context, dots bool) ([]string, error) 
 }
 
 // listFilesCapped is listFiles, and whether it stopped at maxWalked. The
-// limit counts the files kept, not those left out (dot and blocked
-// paths), so a workspace with many of those still lists maxWalked.
+// limit counts the files kept, not those left out (dot, blocked and
+// clutter paths), so a workspace with many of those still lists maxWalked.
 func (w *Workspace) listFilesCapped(ctx context.Context, dots bool) ([]string, bool, error) {
 	var paths []string
 	truncated := false
@@ -766,7 +792,7 @@ func (w *Workspace) listFilesCapped(ctx context.Context, dots bool) ([]string, b
 		// Each is stat'ed below: twice the limit read at most, which leaves
 		// room for those left out.
 		for _, p := range strings.Split(string(out), "\x00") {
-			if p == "" {
+			if p == "" || isClutterPath(p) {
 				continue
 			}
 			if len(paths) == 2*maxWalked {
@@ -785,6 +811,9 @@ func (w *Workspace) listFilesCapped(ctx context.Context, dots bool) ([]string, b
 	}
 	fsys := w.files()
 	paths = slices.DeleteFunc(paths, func(p string) bool {
+		if isClutterPath(p) {
+			return true
+		}
 		for i, seg := range strings.Split(p, "/") {
 			if !strings.HasPrefix(seg, ".") {
 				continue
@@ -805,7 +834,7 @@ func (w *Workspace) listFilesCapped(ctx context.Context, dots bool) ([]string, b
 }
 
 // walkFiles lists the files outside a repository, skipping dot folders
-// (with dots, only .git and the top .blitz).
+// and common caches/dependencies (with dots, only .git and the top .blitz).
 func (w *Workspace) walkFiles(dots bool) ([]string, error) {
 	var paths []string
 	root, err := os.OpenRoot(w.Dir())
@@ -817,8 +846,14 @@ func (w *Workspace) walkFiles(dots bool) ([]string, error) {
 		if err != nil {
 			return nil
 		}
+		name := d.Name()
+		if p != "." && isClutterDir(name) {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
 		if d.IsDir() {
-			name := d.Name()
 			if p != "." && strings.HasPrefix(name, ".") && (!dots || name == ".git" || p == ".blitz") {
 				return fs.SkipDir
 			}

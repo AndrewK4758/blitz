@@ -57,9 +57,9 @@ func TestGetServiceInfo(t *testing.T) {
 	}
 }
 
-// The service says when the global settings changed since it started
-// (SVC-06b), so a client can offer to restart it; writing them unchanged
-// isn't a change.
+// The service says when the global settings that require a restart changed
+// since it started (SVC-06b), such as MCP servers, connectors, or daemon
+// logging; hot-reloaded settings (web, llm, permissions) do not trigger it.
 func TestGetServiceInfoSettingsChanged(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv(config.ManagedEnv, filepath.Join(t.TempDir(), "managed.toml"))
@@ -79,8 +79,9 @@ func TestGetServiceInfoSettingsChanged(t *testing.T) {
 		want       bool
 	}{
 		{name: "as it started", text: "[web]\nenabled = true\n"},
-		{name: "a setting changed", text: "[web]\nenabled = false\n", want: true},
-		{name: "changed back", text: "[web]\nenabled = true\n"},
+		{name: "a hot-reloaded setting changed (no restart)", text: "[web]\nenabled = false\n", want: false},
+		{name: "mcp server added (restart required)", text: "[web]\nenabled = true\n\n[mcp]\n[[mcp.servers]]\nname = \"srv\"\ncommand = \"echo\"\n", want: true},
+		{name: "changed back", text: "[web]\nenabled = true\n", want: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.NoError(t, os.WriteFile(settings, []byte(tc.text), 0o600))

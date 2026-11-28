@@ -1,0 +1,510 @@
+// Copyright 2026 Retail Cortex
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package runtime
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/retail-cortex/blitz/pkg/acp"
+	"github.com/retail-cortex/blitz/pkg/config"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/adk/v2/agent"
+	"google.golang.org/adk/v2/model"
+	"google.golang.org/genai"
+)
+
+func TestAntigravityModelAdapter(t *testing.T) {
+	clientTransport, serverTransport := acp.NewPipePair()
+
+	client := acp.NewClient(clientTransport)
+	defer func() { _ = client.Close() }()
+
+	m := &antigravityModel{
+		name:   "antigravity/default",
+		cfg:    config.AntigravityConfig{Model: "default"},
+		client: client,
+	}
+
+	assert.Equal(t, "antigravity/default", m.Name())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+
+	// Mock Antigravity ACP Host
+	go func() {
+		defer wg.Done()
+		defer func() { _ = serverTransport.Close() }()
+
+		// Expect session/new request
+		msg, err := serverTransport.Receive(ctx)
+		if err != nil {
+			return
+		}
+		var req acp.Request
+		_ = json.Unmarshal(msg, &req)
+		assert.Equal(t, "session/new", req.Method)
+
+		newRes, _ := json.Marshal(acp.SessionNewResult{
+			SessionID: "blitz-session",
+		})
+		resp := acp.Response{JSONRPC: "2.0", ID: req.ID, Result: newRes}
+		b, _ := json.Marshal(resp)
+		_ = serverTransport.Send(ctx, b)
+
+		// Expect session/prompt request
+		msg, err = serverTransport.Receive(ctx)
+		if err != nil {
+			return
+		}
+		_ = json.Unmarshal(msg, &req)
+		assert.Equal(t, "session/prompt", req.Method)
+
+		// Send streamed thought delta via session/update
+		thPayload, _ := json.Marshal(map[string]any{
+			"sessionId": "blitz-session",
+			"update": map[string]any{
+				"sessionUpdate": "agent_thought_chunk",
+				"content":       map[string]string{"type": "text", "text": "Thinking deeply..."},
+			},
+		})
+		evThought := acp.Notification{
+			JSONRPC: "2.0",
+			Method:  "session/update",
+			Params:  thPayload,
+		}
+		b, _ = json.Marshal(evThought)
+		_ = serverTransport.Send(ctx, b)
+
+		// Send streamed text delta via session/update
+		textPayload, _ := json.Marshal(map[string]any{
+			"sessionId": "blitz-session",
+			"update": map[string]any{
+				"sessionUpdate": "agent_message_chunk",
+				"content":       map[string]string{"type": "text", "text": "Here is the answer from Antigravity."},
+			},
+		})
+		evText := acp.Notification{
+			JSONRPC: "2.0",
+			Method:  "session/update",
+			Params:  textPayload,
+		}
+		b, _ = json.Marshal(evText)
+		_ = serverTransport.Send(ctx, b)
+
+		// Send prompt completion response
+		args, _ := json.Marshal(map[string]any{"path": "README.md"})
+		promptRes, _ := json.Marshal(acp.SessionPromptResult{
+			StopReason: "end_turn",
+			Message: acp.PromptMessage{
+				Role:    "assistant",
+				Content: "Here is the answer from Antigravity.",
+				Thought: "Thinking deeply...",
+				ToolCalls: []acp.ToolCall{
+					{
+						ID:        "call-42",
+						Name:      "read_file",
+						Arguments: args,
+					},
+				},
+			},
+			Usage: &acp.Usage{
+				InputTokens:     150,
+				OutputTokens:    45,
+				ReasoningTokens: 25,
+			},
+		})
+		resp = acp.Response{JSONRPC: "2.0", ID: req.ID, Result: promptRes}
+		b, _ = json.Marshal(resp)
+		_ = serverTransport.Send(ctx, b)
+	}()
+
+	req := &model.LLMRequest{
+		Contents: []*genai.Content{
+			genai.NewContentFromText("Hello Antigravity", genai.RoleUser),
+		},
+	}
+
+	var partials []*model.LLMResponse
+	var finalResp *model.LLMResponse
+
+	for resp, err := range m.GenerateContent(ctx, req, true) {
+		require.NoError(t, err)
+		if resp.Partial {
+			partials = append(partials, resp)
+		} else {
+			finalResp = resp
+		}
+	}
+
+	wg.Wait()
+
+	assert.NotEmpty(t, partials, "expected streaming partial responses")
+	require.NotNil(t, finalResp, "expected final response")
+
+	// Verify thought and text accumulated in final response
+	var hasThought, hasText, hasToolCall bool
+	for _, p := range finalResp.Content.Parts {
+		if p.Thought && p.Text == "Thinking deeply..." {
+			hasThought = true
+		}
+		if !p.Thought && p.Text == "Here is the answer from Antigravity." {
+			hasText = true
+		}
+		if p.FunctionCall != nil && p.FunctionCall.Name == "read_file" {
+			hasToolCall = true
+			assert.Equal(t, "call-42", p.FunctionCall.ID)
+		}
+	}
+
+	assert.True(t, hasThought, "thought part preserved")
+	assert.True(t, hasText, "text part preserved")
+	assert.True(t, hasToolCall, "tool call inverted to genai.FunctionCall")
+
+	// Verify token usage
+	require.NotNil(t, finalResp.UsageMetadata)
+	assert.Equal(t, int32(150), finalResp.UsageMetadata.PromptTokenCount)
+	assert.Equal(t, int32(45), finalResp.UsageMetadata.CandidatesTokenCount)
+	assert.Equal(t, int32(25), finalResp.UsageMetadata.ThoughtsTokenCount)
+
+	// Verify origin stamp
+	orig, ok := originOf(finalResp)
+	assert.True(t, ok)
+	assert.Equal(t, "antigravity", orig.Provider)
+	assert.Equal(t, "antigravity", orig.API)
+}
+
+type testCustomTool struct {
+	called bool
+}
+
+func (d *testCustomTool) Name() string        { return "custom_tool" }
+func (d *testCustomTool) Description() string { return "a custom tool" }
+func (d *testCustomTool) IsLongRunning() bool { return false }
+func (d *testCustomTool) Run(_ agent.Context, args any) (map[string]any, error) {
+	d.called = true
+	return map[string]any{"result": "success"}, nil
+}
+
+func TestAntigravityModelWithIDEMCPServer(t *testing.T) {
+	clientTransport, serverTransport := acp.NewPipePair()
+
+	client := acp.NewClient(clientTransport)
+	defer func() { _ = client.Close() }()
+
+	mcpSrv, err := acp.NewIDEMCPServer()
+	require.NoError(t, err)
+	defer func() { _ = mcpSrv.Close() }()
+
+	m := &antigravityModel{
+		name:      "antigravity/default",
+		cfg:       config.AntigravityConfig{Model: "default"},
+		client:    client,
+		mcpServer: mcpSrv,
+	}
+	defer func() { _ = m.Close() }()
+
+	assert.Positive(t, mcpSrv.Port())
+
+	tool := &testCustomTool{}
+	req := &model.LLMRequest{
+		Contents: []*genai.Content{
+			genai.NewContentFromText("Run tool", genai.RoleUser),
+		},
+		Config: &genai.GenerateContentConfig{
+			Tools: []*genai.Tool{
+				{
+					FunctionDeclarations: []*genai.FunctionDeclaration{
+						{
+							Name:        "custom_tool",
+							Description: "a custom tool",
+							ParametersJsonSchema: map[string]any{
+								"type": "object",
+							},
+						},
+					},
+				},
+			},
+		},
+		Tools: map[string]any{
+			"custom_tool": tool,
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var statusMu sync.Mutex
+	var reportedStatuses []string
+	ctx = WithTurnStatus(ctx, func(s string) {
+		statusMu.Lock()
+		defer statusMu.Unlock()
+		if s != "" {
+			reportedStatuses = append(reportedStatuses, s)
+		}
+	})
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+
+	go func() {
+		defer wg.Done()
+		defer func() { _ = serverTransport.Close() }()
+
+		// Expect session/new
+		msg, rErr := serverTransport.Receive(ctx)
+		if rErr != nil {
+			return
+		}
+		var r acp.Request
+		_ = json.Unmarshal(msg, &r)
+		newRes, _ := json.Marshal(acp.SessionNewResult{SessionID: "sess-1"})
+		resp := acp.Response{JSONRPC: "2.0", ID: r.ID, Result: newRes}
+		b, _ := json.Marshal(resp)
+		_ = serverTransport.Send(ctx, b)
+
+		// Expect session/prompt
+		msg, rErr = serverTransport.Receive(ctx)
+		if rErr != nil {
+			return
+		}
+		_ = json.Unmarshal(msg, &r)
+
+		// Simulate Antigravity calling the tool via MCP
+		mcpConn, dErr := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", mcpSrv.Port()))
+		if dErr == nil {
+			callReq := map[string]any{
+				"jsonrpc": "2.0",
+				"id":      100,
+				"method":  "tools/call",
+				"params": map[string]any{
+					"name":      "custom_tool",
+					"arguments": map[string]any{},
+				},
+			}
+			cb, _ := json.Marshal(callReq)
+			_, _ = mcpConn.Write(append(cb, '\n'))
+
+			reader := bufio.NewReader(mcpConn)
+			line, _ := reader.ReadBytes('\n')
+			var mcpCallRes map[string]any
+			_ = json.Unmarshal(line, &mcpCallRes)
+			_ = mcpConn.Close()
+		}
+
+		// Prompt reply
+		promptRes, _ := json.Marshal(acp.SessionPromptResult{
+			StopReason: "end_turn",
+			Message: acp.PromptMessage{
+				Role:    "assistant",
+				Content: "Tool execution finished.",
+			},
+		})
+		resp = acp.Response{JSONRPC: "2.0", ID: r.ID, Result: promptRes}
+		b, _ = json.Marshal(resp)
+		_ = serverTransport.Send(ctx, b)
+	}()
+
+	var finalResp *model.LLMResponse
+	for r, err := range m.GenerateContent(ctx, req, false) {
+		require.NoError(t, err)
+		finalResp = r
+	}
+
+	wg.Wait()
+	require.NotNil(t, finalResp)
+	assert.True(t, tool.called, "tool should have been executed through MCP")
+	assert.Equal(t, "Tool execution finished.", finalResp.Content.Parts[0].Text)
+	// When MCP handles tool execution, no redundant FunctionCalls are returned to ADK
+	for _, p := range finalResp.Content.Parts {
+		assert.Nil(t, p.FunctionCall, "should not have unexecuted FunctionCall")
+	}
+
+	statusMu.Lock()
+	assert.Contains(t, reportedStatuses, "Running custom_tool...")
+	statusMu.Unlock()
+}
+
+func TestAntigravitySystemPromptAndSessionInvalidation(t *testing.T) {
+	clientTransport, serverTransport := acp.NewPipePair()
+
+	client := acp.NewClient(clientTransport)
+	defer func() { _ = client.Close() }()
+
+	m := &antigravityModel{
+		name:          "antigravity/default",
+		cfg:           config.AntigravityConfig{Model: "default"},
+		client:        client,
+		sessions:      make(map[string]string),
+		systemPrompts: make(map[string]string),
+	}
+	defer func() { _ = m.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+
+	var receivedSystemPrompts []string
+	var receivedPromptHistoryLengths []int
+	var receivedPrompts []string
+
+	go func() {
+		defer wg.Done()
+		defer func() { _ = serverTransport.Close() }()
+
+		// Turn 1: session/new for Bilby persona
+		msg, err := serverTransport.Receive(ctx)
+		if err != nil {
+			return
+		}
+		var r acp.Request
+		_ = json.Unmarshal(msg, &r)
+		assert.Equal(t, "session/new", r.Method)
+		var newParams acp.SessionNewParams
+		_ = json.Unmarshal(r.Params, &newParams)
+		receivedSystemPrompts = append(receivedSystemPrompts, newParams.SystemPrompt)
+
+		newRes, _ := json.Marshal(acp.SessionNewResult{SessionID: "sess-bilby"})
+		resp := acp.Response{JSONRPC: "2.0", ID: r.ID, Result: newRes}
+		b, _ := json.Marshal(resp)
+		_ = serverTransport.Send(ctx, b)
+
+		// Turn 1: session/prompt
+		msg, err = serverTransport.Receive(ctx)
+		if err != nil {
+			return
+		}
+		_ = json.Unmarshal(msg, &r)
+		assert.Equal(t, "session/prompt", r.Method)
+		var pParams acp.SessionPromptParams
+		_ = json.Unmarshal(r.Params, &pParams)
+		receivedPromptHistoryLengths = append(receivedPromptHistoryLengths, len(pParams.Messages))
+		if len(pParams.Prompt) > 0 {
+			receivedPrompts = append(receivedPrompts, pParams.Prompt[0].Text)
+		}
+
+		promptRes, _ := json.Marshal(acp.SessionPromptResult{
+			StopReason: "end_turn",
+			Message: acp.PromptMessage{
+				Role:    "assistant",
+				Content: "Yo dude, Bilby here.",
+			},
+		})
+		resp = acp.Response{JSONRPC: "2.0", ID: r.ID, Result: promptRes}
+		b, _ = json.Marshal(resp)
+		_ = serverTransport.Send(ctx, b)
+
+		// Turn 2: Persona changes to Skippy -> expects new session/new
+		msg, err = serverTransport.Receive(ctx)
+		if err != nil {
+			return
+		}
+		_ = json.Unmarshal(msg, &r)
+		assert.Equal(t, "session/new", r.Method)
+		_ = json.Unmarshal(r.Params, &newParams)
+		receivedSystemPrompts = append(receivedSystemPrompts, newParams.SystemPrompt)
+
+		newRes, _ = json.Marshal(acp.SessionNewResult{SessionID: "sess-skippy"})
+		resp = acp.Response{JSONRPC: "2.0", ID: r.ID, Result: newRes}
+		b, _ = json.Marshal(resp)
+		_ = serverTransport.Send(ctx, b)
+
+		// Turn 2: session/prompt
+		msg, err = serverTransport.Receive(ctx)
+		if err != nil {
+			return
+		}
+		_ = json.Unmarshal(msg, &r)
+		assert.Equal(t, "session/prompt", r.Method)
+		_ = json.Unmarshal(r.Params, &pParams)
+		receivedPromptHistoryLengths = append(receivedPromptHistoryLengths, len(pParams.Messages))
+		if len(pParams.Prompt) > 0 {
+			receivedPrompts = append(receivedPrompts, pParams.Prompt[0].Text)
+		}
+
+		promptRes, _ = json.Marshal(acp.SessionPromptResult{
+			StopReason: "end_turn",
+			Message: acp.PromptMessage{
+				Role:    "assistant",
+				Content: "Bow before Skippy.",
+			},
+		})
+		resp = acp.Response{JSONRPC: "2.0", ID: r.ID, Result: promptRes}
+		b, _ = json.Marshal(resp)
+		_ = serverTransport.Send(ctx, b)
+	}()
+
+	// Turn 1 with Bilby instructions
+	req1 := &model.LLMRequest{
+		Contents: []*genai.Content{
+			genai.NewContentFromText("Hey Bilby", genai.RoleUser),
+		},
+		Config: &genai.GenerateContentConfig{
+			SystemInstruction: genai.NewContentFromText("You are Bilby the surfer AI.", genai.RoleUser),
+		},
+	}
+	var res1 *model.LLMResponse
+	for r, err := range m.GenerateContent(ctx, req1, false) {
+		require.NoError(t, err)
+		res1 = r
+	}
+	require.NotNil(t, res1)
+	assert.Equal(t, "Yo dude, Bilby here.", res1.Content.Parts[0].Text)
+
+	// Turn 2 with Skippy instructions (persona changed) + history
+	req2 := &model.LLMRequest{
+		Contents: []*genai.Content{
+			genai.NewContentFromText("Hey Bilby", genai.RoleUser),
+			genai.NewContentFromText("Yo dude, Bilby here.", genai.RoleModel),
+			genai.NewContentFromText("Now be Skippy", genai.RoleUser),
+		},
+		Config: &genai.GenerateContentConfig{
+			SystemInstruction: genai.NewContentFromText("You are Skippy the Magnificent.", genai.RoleUser),
+		},
+	}
+	var res2 *model.LLMResponse
+	for r, err := range m.GenerateContent(ctx, req2, false) {
+		require.NoError(t, err)
+		res2 = r
+	}
+	require.NotNil(t, res2)
+	assert.Equal(t, "Bow before Skippy.", res2.Content.Parts[0].Text)
+
+	wg.Wait()
+
+	require.Len(t, receivedSystemPrompts, 2)
+	assert.Equal(t, "You are Bilby the surfer AI.", receivedSystemPrompts[0])
+	assert.Equal(t, "You are Skippy the Magnificent.", receivedSystemPrompts[1])
+
+	require.Len(t, receivedPromptHistoryLengths, 2)
+	assert.Equal(t, 0, receivedPromptHistoryLengths[0]) // Turn 1 has 0 prior messages
+	assert.Equal(t, 2, receivedPromptHistoryLengths[1]) // Turn 2 has 2 prior messages, prompt is 3rd
+
+	require.Len(t, receivedPrompts, 2)
+	assert.Equal(t, "Hey Bilby", receivedPrompts[0])
+	assert.Equal(t, "Now be Skippy", receivedPrompts[1])
+}

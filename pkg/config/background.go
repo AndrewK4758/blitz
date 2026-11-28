@@ -35,6 +35,9 @@ const (
 	// DefaultBackgroundAgentMaxTurns is tools.background_agent_max_turns'
 	// default.
 	DefaultBackgroundAgentMaxTurns = 50
+	// DefaultBackgroundProcessTimeout is tools.background_process_timeout's
+	// default.
+	DefaultBackgroundProcessTimeout = "24h"
 )
 
 // BackgroundLimits are the limits background tasks run under.
@@ -69,5 +72,24 @@ func (t ToolsConfig) BackgroundLimits() (BackgroundLimits, error) {
 	if l.MaxTurns <= 0 {
 		errs = append(errs, fmt.Errorf("tools.background_agent_max_turns is a task's model calls, 1 or more (default %d), not %d", DefaultBackgroundAgentMaxTurns, l.MaxTurns))
 	}
+	if t.BackgroundProcessTimeout != "" {
+		if d, err := time.ParseDuration(t.BackgroundProcessTimeout); err != nil || d <= 0 {
+			errs = append(errs, fmt.Errorf("tools.background_process_timeout is a length of time like 24h or 1h (default %s), not %q", DefaultBackgroundProcessTimeout, t.BackgroundProcessTimeout))
+		}
+	}
 	return l, errors.Join(errs...)
+}
+
+// BackgroundProcessDuration returns the duration a background shell process
+// may run before being terminated.
+func (t ToolsConfig) BackgroundProcessDuration() time.Duration {
+	timeout := t.BackgroundProcessTimeout
+	if timeout == "" {
+		timeout = DefaultBackgroundProcessTimeout
+	}
+	d, err := time.ParseDuration(timeout)
+	if err != nil || d <= 0 {
+		return 24 * time.Hour
+	}
+	return d
 }

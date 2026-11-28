@@ -341,15 +341,6 @@ func dotted(p string) bool {
 	return slices.ContainsFunc(strings.Split(p, "/"), func(seg string) bool { return strings.HasPrefix(seg, ".") })
 }
 
-// clutterDirs are folders of dependencies, builds and caches, left out
-// even when search indexes what git ignores.
-var clutterDirs = map[string]bool{
-	"node_modules": true, "vendor": true, "target": true, "build": true, "dist": true, "out": true,
-	"__pycache__": true, ".venv": true, "venv": true, "env": true, ".tox": true, ".cache": true,
-	".mypy_cache": true, ".pytest_cache": true, ".ruff_cache": true, ".gradle": true, ".next": true,
-	".nuxt": true, "coverage": true, ".terraform": true, "bazel-out": true,
-}
-
 // ignoredFiles are the files git ignores in the workspace (none outside a
 // repository), without clutterDirs, .git or the top .blitz, blocked paths
 // or links out of it, up to maxWalked.
@@ -365,7 +356,7 @@ func (w *Workspace) ignoredFiles(ctx context.Context) []string {
 			continue
 		}
 		segs := strings.Split(p, "/")
-		if slices.ContainsFunc(segs[:len(segs)-1], func(s string) bool { return clutterDirs[s] || s == ".git" || strings.HasPrefix(s, "bazel-") }) || segs[0] == ".blitz" {
+		if slices.ContainsFunc(segs[:len(segs)-1], func(s string) bool { return isClutterDir(s) || s == ".git" }) || segs[0] == ".blitz" {
 			continue
 		}
 		if fsys.AgentRule(filepath.FromSlash(p)) == "blocked" {

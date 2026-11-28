@@ -487,7 +487,7 @@ Each adapter turns a reply back into the conversation (`Adapter.Response`).
 All three settled by the owner on 2026-11-05:
 
 - **CA-160** **Provider tools are on wherever the model supports tools** (CA-80–83), within Blitz's rules (CA-81).
-- **CA-161** **Images:** Blitz handles images a model returns (CA-70) now. An image-generation tool comes later (`.agents/TODO.md`).
+- **CA-161** **Images:** Blitz handles images a model returns (CA-70), and includes a dedicated image-generation client tool (`generate_image`).
 - **CA-162** **`context_length`:** summarised automatically, without asking (CA-111).
 
 ## 19. Not in this spec

@@ -23,7 +23,7 @@ import { KeySource, type DescribeConfigResponse, type SignInStatus } from "./gen
 import { signInProvider } from "./signin";
 
 /** The providers the list offers, in its order. */
-export const listedProviders = ["gemini", "anthropic", "openai", "ollama", "api"] as const;
+export const listedProviders = ["gemini", "anthropic", "openai", "ollama", "antigravity", "claude-acp", "api"] as const;
 
 /** Ollama on this machine: unknown until asked, then running (with its models) or not. */
 export type OllamaProbe = { running: boolean; models: number } | undefined;
@@ -55,6 +55,14 @@ const signInOf = (f: ProviderFacts, provider: string) => f.signIns[provider];
 /** Where the provider stands in the scope f describes. */
 export function providerState(provider: string, f: ProviderFacts): ProviderState {
   if (provider === "api") return f.desc.api?.baseUrl ? { key: "gateway", params: { url: f.desc.api.baseUrl }, tone: "ok", ready: true } : { key: "not_set", tone: "none", ready: false };
+  if (provider === "antigravity") {
+    const isSet = f.desc.provider === "antigravity" || !!f.desc.models?.antigravity;
+    return isSet ? { key: "antigravity_license", tone: "ok", ready: true } : { key: "not_set", tone: "none", ready: false };
+  }
+  if (provider === "claude-acp") {
+    const isSet = f.desc.provider === "claude-acp" || !!f.desc.models?.["claude-acp"];
+    return isSet ? { key: "claude_acp_license", tone: "ok", ready: true } : { key: "not_set", tone: "none", ready: false };
+  }
   if (provider === "ollama") {
     if (!f.ollama) return { key: "checking", tone: "checking", ready: false };
     return f.ollama.running ? { key: "ollama_running", params: { count: f.ollama.models }, tone: "ok", ready: true } : { key: "ollama_off", tone: "none", ready: false };
@@ -101,6 +109,7 @@ export const keyPages: Record<string, string> = {
   anthropic: "https://console.anthropic.com/settings/keys",
   openai: "https://platform.openai.com/api-keys",
   ollama: "https://ollama.com/download",
+  antigravity: "https://antigravity.google",
 };
 
 /**

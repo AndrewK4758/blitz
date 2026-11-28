@@ -1,3 +1,5 @@
+.blitz 
+
 # A developer's own environment (direnv, dotenv) and Claude Code settings.
 .envrc
 .env

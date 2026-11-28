@@ -57,3 +57,40 @@ func TestSettingsStamp(t *testing.T) {
 		})
 	}
 }
+
+// RestartStamp changes only when settings that require a service restart
+// change (MCP servers, connectors, daemon logging/worker policies), and NOT
+// when hot-reloaded settings change (LLM, web, permissions, etc.).
+func TestRestartStamp(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(ManagedEnv, filepath.Join(t.TempDir(), "managed.toml"))
+	settings := filepath.Join(dir, ".env.toml")
+	require.NoError(t, os.WriteFile(settings, []byte("[llm]\nprovider = \"gemini\"\n"), 0o600))
+
+	before := RestartStamp(dir)
+
+	// 1. Changing an LLM provider (hot-reloaded) does NOT change RestartStamp
+	require.NoError(t, os.WriteFile(settings, []byte("[llm]\nprovider = \"anthropic\"\n"), 0o600))
+	assert.Equal(t, before, RestartStamp(dir), "hot-reloaded provider change should not alter RestartStamp")
+
+	// 2. Adding an MCP server alters RestartStamp
+	require.NoError(t, os.WriteFile(settings, []byte("[llm]\nprovider = \"anthropic\"\n\n[mcp]\n[[mcp.servers]]\nname = \"github\"\ncommand = \"npx\"\n"), 0o600))
+	afterMCP := RestartStamp(dir)
+	assert.NotEqual(t, before, afterMCP, "adding MCP server should alter RestartStamp")
+
+	// 3. Adding a connector file alters RestartStamp
+	connDir := filepath.Join(dir, "connectors", "databases")
+	require.NoError(t, os.MkdirAll(connDir, 0o700))
+	connFile := filepath.Join(connDir, "shop.yaml")
+	require.NoError(t, os.WriteFile(connFile, []byte("name: shop\nkind: sqlite\n"), 0o600))
+	afterConn := RestartStamp(dir)
+	assert.NotEqual(t, afterMCP, afterConn, "adding connector should alter RestartStamp")
+
+	// 4. Modifying connector file alters RestartStamp
+	require.NoError(t, os.WriteFile(connFile, []byte("name: shop\nkind: postgres\n"), 0o600))
+	assert.NotEqual(t, afterConn, RestartStamp(dir), "modifying connector should alter RestartStamp")
+
+	// 5. Removing connector restores previous stamp (or differs)
+	require.NoError(t, os.Remove(connFile))
+	assert.Equal(t, afterMCP, RestartStamp(dir), "removing connector returns to afterMCP stamp")
+}

@@ -370,44 +370,13 @@ helper process (IMG-52).
   dialogs, notifications, deep links, the tray, `window.blitzElectron`). Done: both
   tiers green in CI on Linux and macOS.
 
-- **An image-generation tool (M).** Decided 2026-11-05 with spec 056
-  (CA-161): Blitz handles images a model returns now; a tool that makes
-  them comes later. A client tool (`generate_image`) backed by an image
-  model (`[images]` like `[audio]`: Gemini's or OpenAI's), priced per
-  image in the ledger (CA-120), its output kept as CA-70 says (shown with
-  Save, in a job's `out/`). Done: the tool in the CLI and the desktop,
-  its cost in `/usage`, a journey test, and a page in the guide.
-
 ## Waiting on something
 
-- **Drive the user's own Chrome (L), left out of v0.8.4 (owner, 2026-10-23).**
-  How others do it (2026-10-23):
-  - *Antigravity:* launches Chrome with its own persistent profile
-    (`--user-data-dir=~/.gemini/antigravity-browser-profile`,
-    `--remote-debugging-port=9222`) plus its "Browser Connector"
-    extension (`debugger`, `tabs` permissions), which gives the agent
-    a higher-level API (navigate, DOM, page readiness) over
-    `chrome.debugger`. Sign-ins last because the profile does; a
-    blue border marks the agent's control. That's Blitz's
-    `pkg/engine/browser` with a persistent profile, made visible.
-  - *Extension + native messaging* (Claude in Chrome, Codex's Chrome
-    control, OpenClaw, agent-browser): an MV3 extension in the user's
-    everyday Chrome talks to a local native-messaging host over
-    stdio and drives tabs with `chrome.debugger`. No debugging port
-    (Chrome 136+ ignores it on the default profile anyway), and the
-    user's real sign-ins work, Google's included, since it's real
-    Chrome. Costs: a Web Store extension, a native-host manifest per
-    browser and OS (registry keys on Windows), and an agent holding
-    every sign-in the user has: approvals per site, a tab group of
-    the agent's own.
-  - For Blitz: v0.8.4's items 4 and 5 cover most of it inside the app; this is the
-    path for sites that refuse embedded browsers.
 - **Claude on Vertex AI, live** (backlog BL-VER-04): needs Claude Opus
   quota in `rmcguinness-lab` (requested). Then BL-ENG-22: client-side
   refusal fallback on Vertex AI.
 - **Chromebooks:** if a colleague sees a blank window, turn the
   graphics card off automatically on ChromeOS (`BLITZ_GPU=off`, EL-07).
-- **A signed macOS release:** the Apple Developer ID is pending.
 - **Windows, by hand:** the tray and its page are built (spec_036_windows);
   run them on Windows (WIN-40, manual verification §45), then a native
   folder picker and Arm64 (WIN-42).
@@ -421,6 +390,10 @@ TestREPLTurnUndoDiffCost, TestInitWritesAndLoadsBlitzMD; `pkg/client`
 TestRemoteTurnLimits; `pkg/engine/runtime`
 TestWithoutPlanModeToolsRunNormally; `pkg/engine/tools` TestToolsSuite.
 Anything else failing is new. Check test logs for `goleak:` too.
+
+## Done
+- Release automation: signed and notarized desktop builds and releases automated in CI.
+- Dedicated image generation tool (`generate_image`, CA-161): client tool in CLI and desktop backed by Gemini/OpenAI image models, tracked in `/usage` and kept in Pictures.
 
 ## Done 2026-09-29
 - Background sub-agents (spec_032_background_agents): tasks, their tools,

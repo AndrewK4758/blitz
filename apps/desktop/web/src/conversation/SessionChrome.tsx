@@ -36,6 +36,7 @@ export function SessionBar({
   onDelete,
   expand,
   reasoning,
+  sidebar,
 }: {
   session?: SessionInfo;
   list: SessionInfo[];
@@ -47,6 +48,8 @@ export function SessionBar({
   expand?: { expanded: boolean; toggle: () => void };
   /** The Reasoning view's button (spec_066_reasoning): shown, and its toggle. */
   reasoning?: { open: boolean; toggle: () => void };
+  /** The pinnable history sidebar state and toggle (Issue #121). */
+  sidebar?: { pinned: boolean; toggle: () => void };
 }) {
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState("");
@@ -94,7 +97,15 @@ export function SessionBar({
         />
       )}
       {reasoning && <IconButton icon={mdiGraphOutline} label={t("desktop.reasoning.open")} selected={reasoning.open} disabled={!session} onClick={reasoning.toggle} />}
-      <HistoryMenu list={list} current={session?.id} disabled={running} onLoad={onLoad} onDelete={onDelete} />
+      <HistoryMenu
+        list={list}
+        current={session?.id}
+        disabled={running}
+        onLoad={onLoad}
+        onDelete={onDelete}
+        pinned={sidebar?.pinned}
+        onTogglePin={sidebar?.toggle}
+      />
       <IconButton icon={mdiPlus} label={t("desktop.chat.new")} variant="filled" onClick={onNew} disabled={running} />
     </div>
   );
