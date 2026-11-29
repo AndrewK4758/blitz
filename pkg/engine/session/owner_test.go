@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/retail-cortex/blitz/pkg/api"
+	"github.com/retail-cortex/blitz/pkg/engine/optimizer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -38,12 +39,16 @@ func TestOnlyTheOwnerWritesMetadata(t *testing.T) {
 	// The workspace's storage records the run's turn and usage...
 	require.NoError(t, workspace.SetLastTurn(rec.ID, "00-trace-span-01", 1))
 	require.NoError(t, workspace.SetUsage(rec.ID, api.Usage{Calls: 2, Priced: true}))
+	require.NoError(t, workspace.SetOptimizer(rec.ID, optimizer.Settings{Enabled: true}))
 	// ...while the run goes on writing its own.
 	require.NoError(t, run.AddMessage("model", "all current"))
 
 	tp, index := workspace.LastTurn(rec.ID)
 	assert.Equal(t, "00-trace-span-01", tp)
 	assert.Equal(t, 1, index)
+	o, err := workspace.Optimizer(rec.ID)
+	require.NoError(t, err)
+	assert.True(t, o.Enabled, "read back from the owner")
 	u, ok := run.Usage(rec.ID)
 	require.True(t, ok)
 	assert.Equal(t, 2, u.Calls)

@@ -19,6 +19,7 @@ go_library(
     srcs = [
         "glob.go",
         "html.go",
+        "shrink.go",
         "textutil.go",
     ],
     importpath = "github.com/retail-cortex/blitz/pkg/textutil",
@@ -32,6 +33,7 @@ go_test(
     srcs = [
         "glob_test.go",
         "html_test.go",
+        "shrink_test.go",
         "textutil_test.go",
     ],
     embed = [":textutil"],

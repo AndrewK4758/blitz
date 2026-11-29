@@ -41,6 +41,7 @@ go_library(
         "//pkg/api",
         "//pkg/atomicfile",
         "//pkg/engine/jsonl",
+        "//pkg/engine/optimizer",
         "@org_golang_google_adk_v2//session",
     ],
 )
@@ -65,6 +66,7 @@ go_test(
     embed = [":session"],
     deps = [
         "//pkg/api",
+        "//pkg/engine/optimizer",
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
         "@org_golang_google_adk_v2//model",

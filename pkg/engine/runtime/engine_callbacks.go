@@ -98,9 +98,10 @@ func repeatedRefusal(ctx context.Context, tool string, args map[string]any) map[
 }
 
 // beforeModel enforces the per-run model-call budget (a sub-agent's own
-// and every calling run's), tells the read log which read_file results
-// the request carries (FS-83), and puts {secrets:key} values into the
-// request's messages.
+// and every calling run's), runs the conversation's optimizer over copies
+// of the request's messages (.agents/specs/008), tells the read log which
+// read_file results the request carries (FS-83), and puts {secrets:key}
+// values into the request's messages.
 func (e *Engine) beforeModel(ctx agent.Context, req *model.LLMRequest) (*model.LLMResponse, error) {
 	for st := stateFrom(ctx); st != nil; st = st.parent {
 		if st.maxTurns > 0 {
@@ -112,6 +113,7 @@ func (e *Engine) beforeModel(ctx agent.Context, req *model.LLMRequest) (*model.L
 	if req != nil {
 		filterRequestTools(stateFrom(ctx), req)
 		req.Contents = pruneRequestContents(req.Contents)
+		req.Contents = e.optimize(ctx, req.Contents)
 		if e.toolReg != nil {
 			e.toolReg.Workspace().Reads().Shown(ctx, req.Contents)
 		}

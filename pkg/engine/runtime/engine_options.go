@@ -18,6 +18,7 @@ import (
 	"context"
 
 	"github.com/retail-cortex/blitz/pkg/api"
+	"github.com/retail-cortex/blitz/pkg/engine/optimizer"
 	"github.com/retail-cortex/blitz/pkg/engine/tools"
 	"google.golang.org/adk/v2/model"
 	"google.golang.org/adk/v2/session"
@@ -157,4 +158,11 @@ func WithModel(llm model.LLM) ExecOption { return func(s *runState) { s.model = 
 // its pin. A run's own model (WithModel) wins over it.
 func WithConversationModel(llm model.LLM) ExecOption {
 	return func(s *runState) { s.conversationModel = llm }
+}
+
+// WithOptimizer runs the turn with the conversation's prompt and context
+// optimizer settings (.agents/specs/008 OPT-01); its sub-agent runs get
+// them too.
+func WithOptimizer(o optimizer.Settings) ExecOption {
+	return func(s *runState) { s.optimizer = o }
 }

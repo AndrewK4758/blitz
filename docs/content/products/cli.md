@@ -196,6 +196,7 @@ Decisions are `once`, `session`, `always` or `deny`; a question is answered with
 | `/trust` | The workspace's project settings (`.blitz/settings.toml`), and trusting them |
 | `/agents`, `/agent <name>`, `/model <name>` | Agents and models; `/model anthropic/claude-sonnet-5` can switch provider |
 | `/pin_model`, `/unpin`, `/model_settings`, `/effort` | Per-agent models, per-model settings, reasoning effort ([models](../guide/models.md)) |
+| `/optimize [status\|on\|off\|coding\|general] [tokens N] [filler on\|off]` | Experimental: shrink what this conversation sends the model, with prompts' filler stripped and noisy tool output trimmed ([models](../guide/models.md#the-optimizer)) |
 | `/mode [name]`, `/permissions …` | Permission mode and rules ([safety](../guide/safety.md)) |
 | `/plan <goal>` | A plan for approval, without changing anything |
 | `/grill-me <task>` | The agent asks you clarifying questions first, then proposes an approach; it changes nothing |

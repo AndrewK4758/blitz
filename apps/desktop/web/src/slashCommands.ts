@@ -112,6 +112,59 @@ export interface Builtin {
 
 const words = (s: string) => s.split(/\s+/).filter(Boolean);
 
+/** A conversation's optimizer settings, resolved (.agents/specs/008). */
+export interface Optimizer {
+  enabled: boolean;
+  mode: string;
+  maxToolTokens: number;
+  stripFiller: boolean;
+}
+
+/** The service's settings, with its defaults where unset. */
+const optimizerOf = (s?: Partial<Optimizer>): Optimizer => ({
+  enabled: s?.enabled ?? false,
+  mode: s?.mode || "general",
+  maxToolTokens: s?.maxToolTokens || 2000,
+  stripFiller: s?.stripFiller ?? true,
+});
+
+const sameOptimizer = (a: Optimizer, b: Optimizer) =>
+  a.enabled === b.enabled && a.mode === b.mode && a.maxToolTokens === b.maxToolTokens && a.stripFiller === b.stripFiller;
+
+/**
+ * o as /optimize's words change it, or undefined when they aren't valid, as
+ * the terminal reads them: on, off, coding or general (which also turn it
+ * on), tokens N, filler on|off, and status (nothing).
+ */
+export function parseOptimize(args: string[], o: Optimizer): Optimizer | undefined {
+  const next = { ...o };
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "status") continue;
+    else if (a === "on" || a === "off") next.enabled = a === "on";
+    else if (a === "coding" || a === "general") Object.assign(next, { enabled: true, mode: a });
+    else if (a === "tokens") {
+      const n = Number(args[++i]);
+      if (!Number.isInteger(n) || n <= 0) return undefined;
+      next.maxToolTokens = n;
+    } else if (a === "filler") {
+      const v = args[++i];
+      if (v !== "on" && v !== "off") return undefined;
+      next.stripFiller = v === "on";
+    } else return undefined;
+  }
+  return next;
+}
+
+/** o in one line, as the terminal says it. */
+export const optimizerStatus = (o: Optimizer) =>
+  t("optimize.status", {
+    state: t(o.enabled ? "optimize.on" : "optimize.off"),
+    mode: o.mode,
+    tokens: String(o.maxToolTokens),
+    filler: t(o.stripFiller ? "optimize.on" : "optimize.off"),
+  });
+
 /**
  * What moving a conversation to a model means, in words: what its next
  * turn reads again and costs, and what the model can't do (CA-101).
@@ -413,6 +466,25 @@ export const builtinCommands: Builtin[] = [
       const r = await sessions.setSessionModel({ workspace: c.dir, sessionId: c.sessionId, model: ref });
       publishStatus(c.dir, { conversationModel: ref });
       c.say(modelNotice(r.preview));
+    },
+  },
+  {
+    name: "optimize",
+    args: "[status|on|off|coding|general] [tokens N] [filler on|off]",
+    group: "agents",
+    describe: "help.optimize",
+    // The conversation's prompt and context optimizer (.agents/specs/008
+    // OPT-09): shown, or changed from its next model call; turning it on
+    // says at once that it is experimental (OPT-10).
+    async run(c) {
+      if (!c.sessionId) return c.say(t("optimize.no_session"));
+      const was = optimizerOf((await sessions.getSessionOptimizer({ workspace: c.dir, sessionId: c.sessionId })).settings);
+      const next = parseOptimize(words(c.args), was);
+      if (!next) return c.say(t("optimize.usage"), "error");
+      let now = was;
+      if (!sameOptimizer(next, was)) now = optimizerOf((await sessions.setSessionOptimizer({ workspace: c.dir, sessionId: c.sessionId, settings: next })).settings);
+      c.say(optimizerStatus(now));
+      if (now.enabled && !was.enabled) c.say(t("optimize.experimental"));
     },
   },
   {

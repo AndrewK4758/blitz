@@ -22,7 +22,7 @@ import { FileService } from "./gen/blitz/v1/file_pb";
 import { SessionService } from "./gen/blitz/v1/session_pb";
 import { WorkspaceService } from "./gen/blitz/v1/workspace_pb";
 import { stopAllLoops } from "./loops";
-import { builtin, builtinCommands, builtinsInOrder, commandGroups, exportName, goalPrompt, searchStatusText, type CommandContext } from "./slashCommands";
+import { builtin, builtinCommands, builtinsInOrder, commandGroups, exportName, goalPrompt, parseOptimize, searchStatusText, type CommandContext } from "./slashCommands";
 
 vi.mock("./clipboard", () => ({ copyText: vi.fn(async () => {}) }));
 vi.mock("./events", () => ({ showLicense: vi.fn(), openDocs: vi.fn() }));
@@ -30,9 +30,12 @@ vi.mock("./events", () => ({ showLicense: vi.fn(), openDocs: vi.fn() }));
 // What the fake service was asked, as "method arg…".
 let calls: string[] = [];
 const rec = (s: string) => calls.push(s);
+// The conversation's optimizer, as the fake service keeps it.
+let optimizer = { enabled: false, mode: "general", maxToolTokens: 2000, stripFiller: true };
 
 beforeEach(() => {
   calls = [];
+  optimizer = { enabled: false, mode: "general", maxToolTokens: 2000, stripFiller: true };
   setTransport(
     createRouterTransport(({ service }) => {
       service(SessionService, {
@@ -46,6 +49,12 @@ beforeEach(() => {
         compact: (r) => (rec(`compact ${r.focus}`), { eventsCompacted: 3, summaryChars: 40 }),
         saveSnapshot: (r) => (rec(`snapshot ${r.name} ${r.force}`), { snapshot: { snapshot: r.name } }),
         searchSession: () => ({ found: 0 }),
+        getSessionOptimizer: () => ({ settings: optimizer }),
+        setSessionOptimizer: (r) => {
+          rec(`setOptimizer ${r.sessionId} ${r.settings?.enabled} ${r.settings?.mode} ${r.settings?.maxToolTokens} ${r.settings?.stripFiller}`);
+          optimizer = { enabled: !!r.settings?.enabled, mode: r.settings?.mode ?? "", maxToolTokens: r.settings?.maxToolTokens ?? 0, stripFiller: !!r.settings?.stripFiller };
+          return { settings: optimizer };
+        },
         setSessionModel: (r) => (rec(`setSessionModel ${r.sessionId} ${r.model}`), { preview: { model: r.model, tokens: 12_300n, costUsd: 0.04, priced: true, compacts: false, unseen: [], noTools: false, activePin: "" } }),
       });
       service(WorkspaceService, {
@@ -281,6 +290,11 @@ describe("commands", () => {
     ["/model openai/gpt-5 --new", "Started a new conversation on openai/gpt-5", ["setModel openai/gpt-5"], ["newSession", "settingsChanged"], []],
     ["/mode plan", "", ["mode plan"], ["settingsChanged"], []],
     ["/effort high", "high", ["set effort=high"], ["settingsChanged"], []],
+    ["/optimize", "Optimizer: off · mode general · tool output up to ~2000 tokens · filler on", [], [], []],
+    ["/optimize coding tokens 900", "Optimizer: on · mode coding · tool output up to ~900 tokens", ["setOptimizer s1 true coding 900 true"], [], []],
+    ["/optimize filler off", "filler off", ["setOptimizer s1 false general 2000 false"], [], []],
+    ["/optimize bogus", "error: Usage: /optimize", [], [], []],
+    ["/optimize tokens -3", "error: Usage: /optimize", [], [], []],
     ["/search session cart", "cart", [], [], []],
     ["/search", "error: usage", [], [], []],
     ["/search web", "error: usage", [], [], []],
@@ -335,6 +349,33 @@ describe("commands", () => {
       expect(sent).toHaveLength(2);
     } finally {
       vi.useRealTimers();
+    }
+  });
+});
+
+describe("/optimize", () => {
+  it("warns once, when it turns on (OPT-10)", async () => {
+    const on = await exec("/optimize on");
+    expect(on.said).toContain("Optimizer: on");
+    expect(on.said).toContain("Experimental");
+    const again = await exec("/optimize tokens 500");
+    expect(again.said).not.toContain("Experimental");
+    const shown = await exec("/optimize status");
+    expect(shown.said).not.toContain("Experimental");
+    expect(shown.calls).toEqual(["setOptimizer s1 true general 2000 true", "setOptimizer s1 true general 500 true"]);
+  });
+  it("needs a conversation", async () => {
+    const r = await exec("/optimize on", { sessionId: "" });
+    expect(r.said).toContain("No conversation yet");
+    expect(r.calls).toEqual([]);
+  });
+  it("reads its words as the terminal does", () => {
+    const base = { enabled: false, mode: "general", maxToolTokens: 2000, stripFiller: true };
+    expect(parseOptimize([], base)).toEqual(base);
+    expect(parseOptimize(["general", "tokens", "500", "filler", "off"], base)).toEqual({ enabled: true, mode: "general", maxToolTokens: 500, stripFiller: false });
+    expect(parseOptimize(["off"], { ...base, enabled: true })).toEqual(base);
+    for (const bad of [["tokens"], ["tokens", "x"], ["tokens", "1.5"], ["filler"], ["filler", "maybe"], ["telegraphic"]]) {
+      expect(parseOptimize(bad, base), bad.join(" ")).toBeUndefined();
     }
   });
 });

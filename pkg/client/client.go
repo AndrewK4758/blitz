@@ -527,6 +527,31 @@ func (r *Remote) SetSessionModel(ctx context.Context, id, ref string) (api.Model
 	return modelPreview(res.Msg.Preview), nil
 }
 
+// SessionOptimizer is conversation id's optimizer settings
+// (SessionService.GetSessionOptimizer).
+func (r *Remote) SessionOptimizer(ctx context.Context, id string) (api.OptimizerSettings, error) {
+	res, err := r.sessions.GetSessionOptimizer(ctx, connect.NewRequest(&pb.GetSessionOptimizerRequest{Workspace: r.dir, SessionId: id}))
+	if err != nil {
+		return api.OptimizerSettings{}, fromAPI(err)
+	}
+	return optimizerSettings(res.Msg.Settings), nil
+}
+
+// SetSessionOptimizer replaces conversation id's optimizer settings
+// (SessionService.SetSessionOptimizer).
+func (r *Remote) SetSessionOptimizer(ctx context.Context, id string, o api.OptimizerSettings) (api.OptimizerSettings, error) {
+	msg := &pb.OptimizerSettings{Enabled: o.Enabled, Mode: o.Mode, MaxToolTokens: int32(o.MaxToolTokens), StripFiller: o.StripFiller}
+	res, err := r.sessions.SetSessionOptimizer(ctx, connect.NewRequest(&pb.SetSessionOptimizerRequest{Workspace: r.dir, SessionId: id, Settings: msg}))
+	if err != nil {
+		return api.OptimizerSettings{}, fromAPI(err)
+	}
+	return optimizerSettings(res.Msg.Settings), nil
+}
+
+func optimizerSettings(m *pb.OptimizerSettings) api.OptimizerSettings {
+	return api.OptimizerSettings{Enabled: m.GetEnabled(), Mode: m.GetMode(), MaxToolTokens: int(m.GetMaxToolTokens()), StripFiller: m.GetStripFiller()}
+}
+
 // PreviewSessionModel says what moving conversation id to ref would mean
 // (SessionService.PreviewSessionModel).
 func (r *Remote) PreviewSessionModel(ctx context.Context, id, ref string) (api.ModelPreview, error) {

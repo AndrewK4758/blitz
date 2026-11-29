@@ -156,6 +156,11 @@ type SessionBackend interface {
 	// MoveSession carries session id into this workspace from the one it
 	// was in, and makes it active (/cd).
 	MoveSession(id string) (SessionInfo, error)
+	// SessionOptimizer is conversation id's optimizer settings, and
+	// SetSessionOptimizer replaces them from its next model call
+	// (.agents/specs/008 OPT-09; /optimize).
+	SessionOptimizer(ctx context.Context, id string) (OptimizerSettings, error)
+	SetSessionOptimizer(ctx context.Context, id string, s OptimizerSettings) (OptimizerSettings, error)
 }
 
 // AgentModelBackend manages agent definitions, models, model settings, and permission rules.

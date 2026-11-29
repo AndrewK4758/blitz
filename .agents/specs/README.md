@@ -11,3 +11,4 @@ Blitz is a zero-gimmick, high-performance Go coding agent (kind: software) compr
 - [005-service-daemon.md](005-service-daemon.md) — Background daemon (`blitzd`), Connect RPC protocol, multi-client session coordination, and scheduled workers.
 - [006-cli-tui.md](006-cli-tui.md) — Terminal interactive REPL (`blitz`), one-shot execution, slash commands, and streaming JSON scriptability.
 - [007-desktop-app.md](007-desktop-app.md) — Electron desktop IDE environment, file tree navigation, diff inspection, and session integration.
+- [008-prompt-optimizer.md](008-prompt-optimizer.md) — Per-session prompt and tool-output optimizer: coding and general profiles, request-time pruning, savings telemetry, `/optimize`.

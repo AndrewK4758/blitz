@@ -36,6 +36,7 @@ import (
 	"github.com/retail-cortex/blitz/pkg/config"
 	"github.com/retail-cortex/blitz/pkg/engine/agents"
 	"github.com/retail-cortex/blitz/pkg/engine/audit"
+	"github.com/retail-cortex/blitz/pkg/engine/optimizer"
 	"github.com/retail-cortex/blitz/pkg/engine/skills"
 	"github.com/retail-cortex/blitz/pkg/engine/tools"
 	"github.com/retail-cortex/blitz/pkg/i18n"
@@ -102,6 +103,9 @@ type runState struct {
 	// holds are the answers streaming in the run, held back while their
 	// end may be a secret still arriving (see guardOutput).
 	holds sync.Map
+	// optimizer is the conversation's optimizer settings (see
+	// WithOptimizer); off when unset.
+	optimizer optimizer.Settings
 	// parent is the run a sub-agent with its own budget was called from,
 	// or a budget several runs share (see Budget): its model calls count
 	// toward each run up the chain too.
@@ -110,13 +114,15 @@ type runState struct {
 
 // child is the state of a run started from st (nil: none): the same
 // session, the same restrictions (plan-only or read-only, allowed tools)
-// and overrides (agent, model, task), with its own model-call budget.
+// and overrides (agent, model, task, optimizer), with its own model-call
+// budget.
 // The caller sets parent when the calls should still count toward st's.
 func (st *runState) child(maxTurns int) *runState {
 	c := &runState{maxTurns: maxTurns}
 	if st != nil {
 		c.sessionID, c.planOnly, c.mode, c.allowed = st.sessionID, st.planOnly, st.mode, st.allowed
 		c.agent, c.model, c.models, c.taskID = st.agent, st.model, st.models, st.taskID
+		c.optimizer = st.optimizer
 	}
 	return c
 }
@@ -573,11 +579,7 @@ func distillSubagentReply(s, sessionID string) string {
 		return s
 	}
 	half := maxSubagentReplyChars / 2
-	head := textutil.TruncateUTF8(s, half)
-	tail := s[len(s)-half:]
-	for len(tail) > 0 && (tail[0]&0xC0) == 0x80 {
-		tail = tail[1:]
-	}
+	head, tail := textutil.HeadTail(s, half, half)
 	logName := "<session>.subagents.jsonl"
 	if sessionID != "" {
 		logName = sessionID + ".subagents.jsonl"

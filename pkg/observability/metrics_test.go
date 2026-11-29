@@ -48,6 +48,8 @@ func TestMetrics(t *testing.T) {
 	RecordToolCall(ctx, "read_file", "ok")
 	RecordApproval(ctx, "write_file", "rule-allow write(docs/**)")
 	RecordApproval(ctx, "write_file", "user")
+	RecordOptimized(ctx, "coding", "tool", 1200)
+	RecordOptimized(ctx, "coding", "prompt", 0) // nothing saved: not counted
 
 	var rm metricdata.ResourceMetrics
 	require.NoError(t, reader.Collect(ctx, &rm))
@@ -77,6 +79,7 @@ func TestMetrics(t *testing.T) {
 	assert.NotContains(t, sums["blitz.cost.usage"], "model=local", "unpriced: no cost")
 	assert.Equal(t, map[string]float64{"outcome=ok,tool=read_file": 1}, sums["blitz.tool.calls"])
 	assert.Equal(t, map[string]float64{"decision=rule-allow,kind=write_file": 1, "decision=user,kind=write_file": 1}, sums["blitz.approval.decisions"])
+	assert.Equal(t, map[string]float64{"kind=tool,mode=coding": 1200}, sums["blitz.optimizer.chars_saved"])
 	require.NoError(t, tel.Flush(ctx))
 }
 
@@ -112,7 +115,7 @@ func TestMetricAttributesFiltered(t *testing.T) {
 		{"an error's type", attribute.String("error.type", "*pgconn.PgError"), true},
 		{"an error's text", attribute.String("error.type", `ERROR: relation "customers" does not exist`), false},
 		{"a configured secret", attribute.String("dsn", "postgres://app:db-password-1234@host/db"), false},
-		{"a key by its format", attribute.String("note", "sk-ant-TESTSECRET0123456789abcdef"), false},
+		{"a key by its format", attribute.String("note", "sk-ant-TESTSECRET0123456789abcdef"), false}, // blitz:allow-secret (a made-up key)
 		{"a number", attribute.Int("rows", 3), true},
 	}
 	for _, tc := range cases {

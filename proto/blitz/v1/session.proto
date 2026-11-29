@@ -63,6 +63,13 @@ service SessionService {
   // Says what moving a conversation to a model would mean, without moving
   // it (CA-101).
   rpc PreviewSessionModel(PreviewSessionModelRequest) returns (PreviewSessionModelResponse);
+  // A conversation's prompt and context optimizer settings, resolved
+  // (.agents/specs/008 OPT-09; SESSION_NOT_FOUND).
+  rpc GetSessionOptimizer(GetSessionOptimizerRequest) returns (GetSessionOptimizerResponse);
+  // Replaces a conversation's optimizer settings from its next model call,
+  // and returns them resolved (OPT-09; SESSION_NOT_FOUND;
+  // an unknown mode is INVALID_SETTING).
+  rpc SetSessionOptimizer(SetSessionOptimizerRequest) returns (SetSessionOptimizerResponse);
   // Deletes a saved session or snapshot, by ID (another workspace's too):
   // its transcript and history. The workspace's active session, or one a
   // background run uses, is refused (SESSION_OPEN); an unknown ID is
@@ -284,6 +291,43 @@ message ModelPreview {
   bool no_tools = 7;
   // The active agent's pinned model, which it keeps.
   string active_pin = 8;
+}
+
+// A conversation's prompt and context optimizer settings
+// (.agents/specs/008 OPT-01).
+message OptimizerSettings {
+  // The master switch (opt:enabled).
+  bool enabled = 1;
+  // "general" or "coding" (opt:mode); "" for the default.
+  string mode = 2;
+  // The estimated-token budget of one tool output value
+  // (opt:max_tool_tokens); 0 for the default.
+  int32 max_tool_tokens = 3;
+  // Strip conversational filler from prompts (opt:strip_filler).
+  bool strip_filler = 4;
+}
+
+// Request message for SessionService.GetSessionOptimizer.
+message GetSessionOptimizerRequest {
+  string workspace = 1;
+  string session_id = 2;
+}
+
+// Response message for SessionService.GetSessionOptimizer.
+message GetSessionOptimizerResponse {
+  OptimizerSettings settings = 1;
+}
+
+// Request message for SessionService.SetSessionOptimizer.
+message SetSessionOptimizerRequest {
+  string workspace = 1;
+  string session_id = 2;
+  OptimizerSettings settings = 3;
+}
+
+// Response message for SessionService.SetSessionOptimizer.
+message SetSessionOptimizerResponse {
+  OptimizerSettings settings = 1;
 }
 
 // Request message for SessionService.SetSessionModel.

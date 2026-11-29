@@ -39,6 +39,7 @@ import (
 	"github.com/retail-cortex/blitz/pkg/api"
 
 	"github.com/retail-cortex/blitz/pkg/engine/jsonl"
+	"github.com/retail-cortex/blitz/pkg/engine/optimizer"
 
 	"github.com/retail-cortex/blitz/pkg/atomicfile"
 )
@@ -91,6 +92,10 @@ type SessionRecord struct {
 	// anthropic/claude-opus-5-5), set by /model; "" runs it on the
 	// workspace's (spec_056_conversation_adapters CA-100).
 	Model string `json:"model,omitempty"`
+	// Optimizer is the conversation's prompt and context optimizer
+	// settings, set by /optimize; nil leaves it off (.agents/specs/008
+	// OPT-01).
+	Optimizer *optimizer.Settings `json:"optimizer,omitempty"`
 	// Name labels a snapshot saved with /session save; "" otherwise.
 	Name string `json:"name,omitempty"`
 	// From is the session this one was copied from: the saved session for
@@ -638,6 +643,51 @@ func (s *Storage) SetModel(id, ref string) error {
 		return err
 	}
 	rec.Model = ref
+	return s.writeMeta(rec)
+}
+
+// Optimizer returns session id's optimizer settings (the zero value, off,
+// when none are set); fs.ErrNotExist when there is no such session.
+func (s *Storage) Optimizer(id string) (optimizer.Settings, error) {
+	if err := ValidateID(id); err != nil {
+		return optimizer.Settings{}, err
+	}
+	if o := s.ownerOf(id); o != nil {
+		return o.Optimizer(id)
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rec := s.active
+	if rec == nil || rec.ID != id {
+		var err error
+		if rec, err = s.readMeta(id); err != nil {
+			return optimizer.Settings{}, err
+		}
+	}
+	if rec.Optimizer == nil {
+		return optimizer.Settings{}, nil
+	}
+	return *rec.Optimizer, nil
+}
+
+// SetOptimizer saves session id's optimizer settings in its metadata.
+func (s *Storage) SetOptimizer(id string, o optimizer.Settings) error {
+	if err := ValidateID(id); err != nil {
+		return err
+	}
+	if other := s.ownerOf(id); other != nil {
+		return other.SetOptimizer(id, o)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec := s.active
+	if rec == nil || rec.ID != id {
+		var err error
+		if rec, err = s.readMeta(id); err != nil {
+			return err
+		}
+	}
+	rec.Optimizer = &o
 	return s.writeMeta(rec)
 }
 

@@ -418,6 +418,7 @@ func (w *Workspace) run(ctx context.Context, sessionID string, t turn, on func(a
 		if base, err = w.conversationModel(ctx, st, sessionID); err != nil {
 			return res, err
 		}
+		base = append(base, sessionOptimizer(st, sessionID)...)
 		base = append(base, extra...)
 		base = append(base, runtime.WithBudget(budget))
 		if t.ReadOnly != "" {
