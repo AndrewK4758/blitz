@@ -56,6 +56,25 @@ func TestNormalizeToolCall(t *testing.T) {
 			wantName:     "web_fetch",
 			wantContains: []string{`"query":"golang"`},
 		},
+		{
+			name:         "web_search alias",
+			inputName:    "web_search",
+			inputArgs:    `{"Query":"golang"}`,
+			wantName:     "web_fetch",
+			wantContains: []string{`"query":"golang"`},
+		},
+		{
+			name:      "empty args",
+			inputName: "foo",
+			inputArgs: "",
+			wantName:  "foo",
+		},
+		{
+			name:      "invalid json args",
+			inputName: "foo",
+			inputArgs: "{invalid",
+			wantName:  "foo",
+		},
 	}
 
 	for _, tt := range tests {
@@ -176,6 +195,41 @@ func TestIDEMCPServer(t *testing.T) {
 	assert.True(t, errCallRes["isError"].(bool))
 	errContentSlice := errCallRes["content"].([]any)
 	assert.Contains(t, errContentSlice[0].(map[string]any)["text"], "tool execution failure")
+
+	// 6. tools/call with handler error
+	srv.SetHandler(func(ctx context.Context, call ToolCall) (ToolResult, error) {
+		return ToolResult{}, fmt.Errorf("fatal handler crash")
+	})
+	crashResp := sendRPC(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      6,
+		"method":  "tools/call",
+		"params":  map[string]any{"name": "any"},
+	})
+	assert.Equal(t, float64(6), crashResp["id"])
+	crashRes := crashResp["result"].(map[string]any)
+	assert.True(t, crashRes["isError"].(bool))
+
+	// 7. tools/call without handler
+	srv.SetHandler(nil)
+	noHandlerResp := sendRPC(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      7,
+		"method":  "tools/call",
+		"params":  map[string]any{"name": "any"},
+	})
+	assert.Equal(t, float64(7), noHandlerResp["id"])
+	noHandlerRes := noHandlerResp["result"].(map[string]any)
+	assert.True(t, noHandlerRes["isError"].(bool))
+
+	// 8. Unknown method
+	unknownResp := sendRPC(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      8,
+		"method":  "unknown/method",
+	})
+	assert.Equal(t, float64(8), unknownResp["id"])
+	assert.NotNil(t, unknownResp["error"])
 }
 
 func TestIDEMCPServerClose(t *testing.T) {

@@ -33,6 +33,7 @@ go_test(
         "client_test.go",
         "mcp_server_test.go",
         "protocol_test.go",
+        "transport_test.go",
     ],
     embed = [":acp"],
     deps = [

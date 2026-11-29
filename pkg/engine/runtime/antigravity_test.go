@@ -508,3 +508,22 @@ func TestAntigravitySystemPromptAndSessionInvalidation(t *testing.T) {
 	assert.Equal(t, "Hey Bilby", receivedPrompts[0])
 	assert.Equal(t, "Now be Skippy", receivedPrompts[1])
 }
+
+func TestNewClaudeACPModel(t *testing.T) {
+	ctx := context.Background()
+	m, err := newClaudeACPModel(ctx, config.ClaudeACPConfig{}, "")
+	require.NoError(t, err)
+	assert.Equal(t, "claude-sonnet-4-6", m.Name())
+	assert.Equal(t, "claude", m.cfg.Path)
+	assert.Equal(t, []string{"--acp"}, m.cfg.Args)
+
+	m2, err := newClaudeACPModel(ctx, config.ClaudeACPConfig{
+		Model: "claude-opus-4",
+		Path:  "/usr/local/bin/claude",
+		Args:  []string{"acp", "--verbose"},
+	}, "custom-name")
+	require.NoError(t, err)
+	assert.Equal(t, "custom-name", m2.Name())
+	assert.Equal(t, "/usr/local/bin/claude", m2.cfg.Path)
+	assert.Equal(t, []string{"acp", "--verbose"}, m2.cfg.Args)
+}

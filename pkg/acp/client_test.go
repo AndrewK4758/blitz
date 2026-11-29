@@ -27,6 +27,7 @@ import (
 
 func TestClientInitializeAndPrompt(t *testing.T) {
 	clientTransport, serverTransport := NewPipePair()
+	t.Cleanup(func() { _ = serverTransport.Close() })
 
 	client := NewClient(clientTransport)
 	defer func() { _ = client.Close() }()
@@ -40,7 +41,6 @@ func TestClientInitializeAndPrompt(t *testing.T) {
 	// Mock ACP Server
 	go func() {
 		defer wg.Done()
-		defer func() { _ = serverTransport.Close() }()
 
 		// Handle initialize
 		msg, err := serverTransport.Receive(ctx)
@@ -149,6 +149,7 @@ func TestClientInitializeAndPrompt(t *testing.T) {
 
 func TestClientToolCallDelegation(t *testing.T) {
 	clientTransport, serverTransport := NewPipePair()
+	t.Cleanup(func() { _ = serverTransport.Close() })
 
 	client := NewClient(clientTransport)
 	defer func() { _ = client.Close() }()
@@ -170,7 +171,6 @@ func TestClientToolCallDelegation(t *testing.T) {
 
 	go func() {
 		defer wg.Done()
-		defer func() { _ = serverTransport.Close() }()
 
 		// Server issues tool/call to client
 		toolReq := Request{
@@ -207,6 +207,7 @@ func TestClientToolCallDelegation(t *testing.T) {
 
 func TestClientSessionUpdateNotifications(t *testing.T) {
 	clientTransport, serverTransport := NewPipePair()
+	t.Cleanup(func() { _ = serverTransport.Close() })
 
 	client := NewClient(clientTransport)
 	defer func() { _ = client.Close() }()
@@ -219,13 +220,10 @@ func TestClientSessionUpdateNotifications(t *testing.T) {
 
 	go func() {
 		defer wg.Done()
-		defer func() { _ = serverTransport.Close() }()
 
 		// Expect session/new
 		msg, err := serverTransport.Receive(ctx)
-		if err != nil {
-			return
-		}
+		require.NoError(t, err)
 		var req Request
 		_ = json.Unmarshal(msg, &req)
 		assert.Equal(t, "session/new", req.Method)
@@ -239,9 +237,7 @@ func TestClientSessionUpdateNotifications(t *testing.T) {
 
 		// Expect session/prompt
 		msg, err = serverTransport.Receive(ctx)
-		if err != nil {
-			return
-		}
+		require.NoError(t, err)
 		_ = json.Unmarshal(msg, &req)
 		assert.Equal(t, "session/prompt", req.Method)
 
@@ -332,6 +328,177 @@ func TestClientSessionUpdateNotifications(t *testing.T) {
 	require.Len(t, tools, 1)
 	assert.Equal(t, "test_tool", tools[0].Name)
 	assert.Contains(t, usages, int64(1234))
+
+	wg.Wait()
+}
+
+func TestClientSessionFallbacks(t *testing.T) {
+	clientTransport, serverTransport := NewPipePair()
+	t.Cleanup(func() { _ = serverTransport.Close() })
+
+	client := NewClient(clientTransport)
+	defer func() { _ = client.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+
+	go func() {
+		defer wg.Done()
+
+		// 1. NewSession sends session/new -> respond with CodeMethodNotFound
+		msg, err := serverTransport.Receive(ctx)
+		require.NoError(t, err)
+		var req Request
+		_ = json.Unmarshal(msg, &req)
+		assert.Equal(t, "session/new", req.Method)
+
+		errResp := Response{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Error:   &RPCError{Code: CodeMethodNotFound, Message: "Method not found"},
+		}
+		b, _ := json.Marshal(errResp)
+		_ = serverTransport.Send(ctx, b)
+
+		// 2. Client falls back to session/create -> respond with success
+		msg, err = serverTransport.Receive(ctx)
+		require.NoError(t, err)
+		_ = json.Unmarshal(msg, &req)
+		assert.Equal(t, "session/create", req.Method)
+
+		createRes, _ := json.Marshal(SessionCreateResult{SessionID: "fallback-sess-1", Status: "ok"})
+		b, _ = json.Marshal(Response{JSONRPC: "2.0", ID: req.ID, Result: createRes})
+		_ = serverTransport.Send(ctx, b)
+
+		// 3. CreateSession sends session/create -> respond with CodeMethodNotFound
+		msg, err = serverTransport.Receive(ctx)
+		require.NoError(t, err)
+		_ = json.Unmarshal(msg, &req)
+		assert.Equal(t, "session/create", req.Method)
+
+		errResp = Response{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Error:   &RPCError{Code: CodeMethodNotFound, Message: "Method not found"},
+		}
+		b, _ = json.Marshal(errResp)
+		_ = serverTransport.Send(ctx, b)
+
+		// 4. Client falls back to session/new -> respond with success
+		msg, err = serverTransport.Receive(ctx)
+		require.NoError(t, err)
+		_ = json.Unmarshal(msg, &req)
+		assert.Equal(t, "session/new", req.Method)
+
+		newRes, _ := json.Marshal(SessionNewResult{SessionID: "fallback-sess-2", Status: "ok"})
+		b, _ = json.Marshal(Response{JSONRPC: "2.0", ID: req.ID, Result: newRes})
+		_ = serverTransport.Send(ctx, b)
+	}()
+
+	res1, err := client.NewSession(ctx, SessionNewParams{SessionID: "s1"})
+	require.NoError(t, err)
+	assert.Equal(t, "fallback-sess-1", res1.SessionID)
+
+	res2, err := client.CreateSession(ctx, SessionCreateParams{SessionID: "s2"})
+	require.NoError(t, err)
+	assert.Equal(t, "fallback-sess-2", res2.SessionID)
+
+	wg.Wait()
+}
+
+func TestClientSetModelAndCancel(t *testing.T) {
+	clientTransport, serverTransport := NewPipePair()
+	t.Cleanup(func() { _ = serverTransport.Close() })
+
+	client := NewClient(clientTransport)
+	defer func() { _ = client.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+
+	go func() {
+		defer wg.Done()
+
+		// 1. SetModel
+		msg, err := serverTransport.Receive(ctx)
+		require.NoError(t, err)
+		var req Request
+		_ = json.Unmarshal(msg, &req)
+		assert.Equal(t, "session/set_model", req.Method)
+		b, _ := json.Marshal(Response{JSONRPC: "2.0", ID: req.ID, Result: json.RawMessage(`{}`)})
+		_ = serverTransport.Send(ctx, b)
+
+		// 2. Cancel
+		msg, err = serverTransport.Receive(ctx)
+		require.NoError(t, err)
+		_ = json.Unmarshal(msg, &req)
+		assert.Equal(t, "session/cancel", req.Method)
+		b, _ = json.Marshal(Response{JSONRPC: "2.0", ID: req.ID, Result: json.RawMessage(`{}`)})
+		_ = serverTransport.Send(ctx, b)
+	}()
+
+	require.NoError(t, client.SetModel(ctx, "sess-x", "model-y"))
+	require.NoError(t, client.Cancel(ctx, "sess-x"))
+
+	wg.Wait()
+}
+
+func TestClientServerErrors(t *testing.T) {
+	clientTransport, serverTransport := NewPipePair()
+	t.Cleanup(func() { _ = serverTransport.Close() })
+
+	client := NewClient(clientTransport)
+	defer func() { _ = client.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+
+	go func() {
+		defer wg.Done()
+
+		// 1. Tool call without handler -> client should send error response
+		req := Request{
+			JSONRPC: "2.0",
+			ID:      ID{Num: 101},
+			Method:  "tool/call",
+			Params:  json.RawMessage(`{"id":"call-1","name":"foo"}`),
+		}
+		b, _ := json.Marshal(req)
+		_ = serverTransport.Send(ctx, b)
+
+		respMsg, err := serverTransport.Receive(ctx)
+		require.NoError(t, err)
+		var resp Response
+		_ = json.Unmarshal(respMsg, &resp)
+		assert.Equal(t, int64(101), resp.ID.Num)
+		require.NotNil(t, resp.Error)
+		assert.Equal(t, CodeMethodNotFound, resp.Error.Code)
+
+		// 2. Unsupported method -> client should send method not supported error
+		req2 := Request{
+			JSONRPC: "2.0",
+			ID:      ID{Num: 102},
+			Method:  "some/unknown/method",
+		}
+		b, _ = json.Marshal(req2)
+		_ = serverTransport.Send(ctx, b)
+
+		respMsg, err = serverTransport.Receive(ctx)
+		require.NoError(t, err)
+		_ = json.Unmarshal(respMsg, &resp)
+		assert.Equal(t, int64(102), resp.ID.Num)
+		require.NotNil(t, resp.Error)
+		assert.Equal(t, CodeMethodNotFound, resp.Error.Code)
+	}()
 
 	wg.Wait()
 }

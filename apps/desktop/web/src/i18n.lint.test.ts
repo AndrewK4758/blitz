@@ -99,7 +99,7 @@ function usedKeys(): string[] {
 }
 
 // These parse every source file: past Vitest's 5 s on a loaded machine.
-const parsesEverything = 30_000;
+const parsesEverything = 60_000;
 
 describe("the page's text", () => {
   it("comes from the catalogs", () => {
