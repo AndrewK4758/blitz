@@ -565,3 +565,93 @@ func TestAntigravityEnsureClientAndMockContext(t *testing.T) {
 	// 6. Close terminates cleanly
 	assert.NoError(t, m.Close())
 }
+
+func TestConvertGenaiToACP(t *testing.T) {
+	contents := []*genai.Content{
+		{
+			Role: genai.RoleUser,
+			Parts: []*genai.Part{
+				{Text: "regular prompt"},
+				{Text: "thought content", Thought: true},
+				{
+					FunctionCall: &genai.FunctionCall{
+						ID:   "call-1",
+						Name: "grep",
+						Args: map[string]any{"pattern": "foo"},
+					},
+				},
+				{
+					FunctionResponse: &genai.FunctionResponse{
+						ID:       "call-1",
+						Name:     "grep",
+						Response: map[string]any{"output": "found foo"},
+					},
+				},
+			},
+		},
+	}
+
+	msgs := convertGenaiToACP(contents)
+	require.Len(t, msgs, 1)
+	assert.Equal(t, "regular prompt", msgs[0].Content)
+	assert.Equal(t, "thought content", msgs[0].Thought)
+	require.Len(t, msgs[0].ToolCalls, 1)
+	assert.Equal(t, "grep", msgs[0].ToolCalls[0].Name)
+	require.Len(t, msgs[0].ToolResults, 1)
+	assert.Equal(t, "grep", msgs[0].ToolResults[0].Name)
+	assert.Contains(t, msgs[0].ToolResults[0].Content, "found foo")
+}
+
+func TestAntigravityTargetModelSetModel(t *testing.T) {
+	clientTransport, serverTransport := acp.NewPipePair()
+	t.Cleanup(func() { _ = serverTransport.Close() })
+
+	client := acp.NewClient(clientTransport)
+	defer func() { _ = client.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+
+	go func() {
+		defer wg.Done()
+
+		// Expect session/new
+		msg, err := serverTransport.Receive(ctx)
+		require.NoError(t, err)
+		var req acp.Request
+		_ = json.Unmarshal(msg, &req)
+		assert.Equal(t, "session/new", req.Method)
+
+		newRes, _ := json.Marshal(acp.SessionNewResult{SessionID: "sess-target-model"})
+		b, _ := json.Marshal(acp.Response{JSONRPC: "2.0", ID: req.ID, Result: newRes})
+		_ = serverTransport.Send(ctx, b)
+
+		// Expect session/set_model
+		msg, err = serverTransport.Receive(ctx)
+		require.NoError(t, err)
+		_ = json.Unmarshal(msg, &req)
+		assert.Equal(t, "session/set_model", req.Method)
+		b, _ = json.Marshal(acp.Response{JSONRPC: "2.0", ID: req.ID, Result: json.RawMessage(`{}`)})
+		_ = serverTransport.Send(ctx, b)
+	}()
+
+	m := &antigravityModel{
+		name:          "antigravity/gemini-2.5-flash",
+		sessions:      make(map[string]string),
+		systemPrompts: make(map[string]string),
+	}
+
+	sid, err := m.getOrCreateSession(ctx, client, "System prompt")
+	require.NoError(t, err)
+	assert.Equal(t, "sess-target-model", sid)
+
+	// Calling again with the same prompt returns cached session
+	sid2, err := m.getOrCreateSession(ctx, client, "System prompt")
+	require.NoError(t, err)
+	assert.Equal(t, sid, sid2)
+
+	wg.Wait()
+}
