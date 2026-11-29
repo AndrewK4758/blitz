@@ -250,9 +250,21 @@ func TestIDEMCPServer(t *testing.T) {
 	assert.Equal(t, float64(10), invalidParamsResp["id"])
 	assert.NotNil(t, invalidParamsResp["error"])
 
-	// 11. Notification with no ID is ignored
+	// 11. Notification with no ID is ignored and empty line is skipped
+	_, err = conn.Write([]byte("\n"))
+	require.NoError(t, err)
 	_, err = conn.Write([]byte(`{"jsonrpc":"2.0","method":"some/notification"}` + "\n"))
 	require.NoError(t, err)
+
+	// 12. tools/list when tools is nil
+	srv.SetTools(nil)
+	nilToolsResp := sendRPC(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      12,
+		"method":  "tools/list",
+	})
+	assert.Equal(t, float64(12), nilToolsResp["id"])
+	require.Empty(t, nilToolsResp["result"].(map[string]any)["tools"])
 }
 
 func TestIDEMCPServerClose(t *testing.T) {

@@ -812,3 +812,397 @@ func TestAntigravityDirectToolCallAndSessionRetry(t *testing.T) {
 
 	wg.Wait()
 }
+
+func TestAntigravitySocketConfigErrors(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	m1 := &antigravityModel{
+		cfg: config.AntigravityConfig{Transport: "socket", SocketPath: ""},
+	}
+	_, err := m1.getClient(ctx)
+	assert.ErrorContains(t, err, "socket transport requires socket_path")
+
+	m2 := &antigravityModel{
+		cfg: config.AntigravityConfig{Transport: "socket", SocketPath: "/tmp/non_existent_antigravity_sock_9999.sock"},
+	}
+	_, err = m2.getClient(ctx)
+	assert.ErrorContains(t, err, "connect to antigravity socket")
+}
+
+func TestAntigravityCloseAndSetToolHandler(t *testing.T) {
+	p1, _ := acp.NewPipePair()
+	client := acp.NewClient(p1)
+	mcpSrv, err := acp.NewIDEMCPServer()
+	require.NoError(t, err)
+
+	m := &antigravityModel{
+		client:    client,
+		mcpServer: mcpSrv,
+	}
+
+	m.SetToolHandler(func(ctx context.Context, call acp.ToolCall) (acp.ToolResult, error) {
+		return acp.ToolResult{CallID: call.ID}, nil
+	})
+
+	err = m.Close()
+	assert.NoError(t, err)
+	assert.Nil(t, m.client)
+	assert.Nil(t, m.mcpServer)
+}
+
+func TestAntigravityGenerateContentSessionNotFoundRetry(t *testing.T) {
+	clientTransport, serverTransport := acp.NewPipePair()
+	defer func() { _ = serverTransport.Close() }()
+
+	client := acp.NewClient(clientTransport)
+	defer func() { _ = client.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	go func() {
+		// First session/new
+		msg, _ := serverTransport.Receive(ctx)
+		var req acp.Request
+		_ = json.Unmarshal(msg, &req)
+		assert.Equal(t, "session/new", req.Method)
+		newRes, _ := json.Marshal(acp.SessionNewResult{SessionID: "stale-session"})
+		b, _ := json.Marshal(acp.Response{JSONRPC: "2.0", ID: req.ID, Result: newRes})
+		_ = serverTransport.Send(ctx, b)
+
+		// First session/prompt -> return Session not found error
+		msg, _ = serverTransport.Receive(ctx)
+		_ = json.Unmarshal(msg, &req)
+		assert.Equal(t, "session/prompt", req.Method)
+		errResp := acp.Response{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Error:   &acp.RPCError{Code: acp.CodeInternalError, Message: "Session not found: stale-session"},
+		}
+		b, _ = json.Marshal(errResp)
+		_ = serverTransport.Send(ctx, b)
+
+		// Second session/new (re-created session)
+		msg, _ = serverTransport.Receive(ctx)
+		_ = json.Unmarshal(msg, &req)
+		assert.Equal(t, "session/new", req.Method)
+		newRes, _ = json.Marshal(acp.SessionNewResult{SessionID: "fresh-session"})
+		b, _ = json.Marshal(acp.Response{JSONRPC: "2.0", ID: req.ID, Result: newRes})
+		_ = serverTransport.Send(ctx, b)
+
+		// Second session/prompt -> success with alternate token usage fields
+		msg, _ = serverTransport.Receive(ctx)
+		_ = json.Unmarshal(msg, &req)
+		assert.Equal(t, "session/prompt", req.Method)
+		promptRes, _ := json.Marshal(acp.SessionPromptResult{
+			Message: acp.PromptMessage{
+				Role:    "assistant",
+				Content: "Recovered from stale session",
+			},
+			StopReason: "end_turn",
+			Usage: &acp.Usage{
+				InputTokens:      100,
+				OutputTokens:     20,
+				ThoughtTokens:    15,
+				CachedReadTokens: 50,
+			},
+		})
+		b, _ = json.Marshal(acp.Response{JSONRPC: "2.0", ID: req.ID, Result: promptRes})
+		_ = serverTransport.Send(ctx, b)
+	}()
+
+	m := &antigravityModel{
+		name:          "antigravity/default",
+		cfg:           config.AntigravityConfig{Model: "default"},
+		client:        client,
+		sessions:      make(map[string]string),
+		systemPrompts: make(map[string]string),
+	}
+
+	req := &model.LLMRequest{
+		Contents: []*genai.Content{
+			genai.NewContentFromText("Hello after reset", genai.RoleUser),
+		},
+	}
+
+	var responses []*model.LLMResponse
+	for resp, err := range m.GenerateContent(ctx, req, false) {
+		require.NoError(t, err)
+		responses = append(responses, resp)
+	}
+
+	require.Len(t, responses, 1)
+	require.NotNil(t, responses[0].Content)
+	assert.Equal(t, "Recovered from stale session", responses[0].Content.Parts[0].Text)
+	require.NotNil(t, responses[0].UsageMetadata)
+	assert.Equal(t, int32(15), responses[0].UsageMetadata.ThoughtsTokenCount)
+	assert.Equal(t, int32(50), responses[0].UsageMetadata.CachedContentTokenCount)
+}
+
+func TestAntigravityGenerateContentToolResults(t *testing.T) {
+	clientTransport, serverTransport := acp.NewPipePair()
+	defer func() { _ = serverTransport.Close() }()
+
+	client := acp.NewClient(clientTransport)
+	defer func() { _ = client.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	go func() {
+		// session/new
+		msg, _ := serverTransport.Receive(ctx)
+		var req acp.Request
+		_ = json.Unmarshal(msg, &req)
+		newRes, _ := json.Marshal(acp.SessionNewResult{SessionID: "tool-res-session"})
+		b, _ := json.Marshal(acp.Response{JSONRPC: "2.0", ID: req.ID, Result: newRes})
+		_ = serverTransport.Send(ctx, b)
+
+		// session/prompt
+		msg, _ = serverTransport.Receive(ctx)
+		_ = json.Unmarshal(msg, &req)
+		var promptParams acp.SessionPromptParams
+		_ = json.Unmarshal(req.Params, &promptParams)
+		assert.Contains(t, promptParams.Prompt[0].Text, `Tool my_tool result: {"result":"tool output"}`)
+
+		promptRes, _ := json.Marshal(acp.SessionPromptResult{
+			Message: acp.PromptMessage{
+				Role:    "assistant",
+				Content: "Processed tool result",
+			},
+			StopReason: "end_turn",
+		})
+		b, _ = json.Marshal(acp.Response{JSONRPC: "2.0", ID: req.ID, Result: promptRes})
+		_ = serverTransport.Send(ctx, b)
+	}()
+
+	m := &antigravityModel{
+		name:          "antigravity/default",
+		cfg:           config.AntigravityConfig{Model: "default"},
+		client:        client,
+		sessions:      make(map[string]string),
+		systemPrompts: make(map[string]string),
+	}
+
+	req := &model.LLMRequest{
+		Contents: []*genai.Content{
+			{
+				Role: genai.RoleUser,
+				Parts: []*genai.Part{
+					{
+						FunctionResponse: &genai.FunctionResponse{
+							Name: "my_tool",
+							Response: map[string]any{
+								"result": "tool output",
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	var responses []*model.LLMResponse
+	for resp, err := range m.GenerateContent(ctx, req, false) {
+		require.NoError(t, err)
+		responses = append(responses, resp)
+	}
+
+	require.Len(t, responses, 1)
+	assert.Equal(t, "Processed tool result", responses[0].Content.Parts[0].Text)
+}
+
+func TestConvertGenaiToACPNilElements(t *testing.T) {
+	contents := []*genai.Content{
+		nil,
+		{
+			Role: genai.RoleUser,
+			Parts: []*genai.Part{
+				nil,
+				{Text: "Valid text"},
+			},
+		},
+	}
+
+	res := convertGenaiToACP(contents)
+	require.Len(t, res, 1)
+	assert.Equal(t, "Valid text", res[0].Content)
+}
+
+func TestAntigravityGenerateContentFailurePaths(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// 1. getClient fails
+	mBadClient := &antigravityModel{
+		cfg: config.AntigravityConfig{Transport: "socket", SocketPath: ""},
+	}
+	for _, err := range mBadClient.GenerateContent(ctx, &model.LLMRequest{}, false) {
+		assert.Error(t, err)
+	}
+
+	// 2. getOrCreateSession fails
+	c1, s1 := acp.NewPipePair()
+	defer func() { _ = s1.Close() }()
+	cl1 := acp.NewClient(c1)
+	defer func() { _ = cl1.Close() }()
+
+	go func() {
+		msg, _ := s1.Receive(ctx)
+		var req acp.Request
+		_ = json.Unmarshal(msg, &req)
+		b, _ := json.Marshal(acp.Response{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Error:   &acp.RPCError{Code: acp.CodeInternalError, Message: "session create failed"},
+		})
+		_ = s1.Send(ctx, b)
+	}()
+
+	mBadSess := &antigravityModel{
+		client:        cl1,
+		sessions:      make(map[string]string),
+		systemPrompts: make(map[string]string),
+	}
+	for _, err := range mBadSess.GenerateContent(ctx, &model.LLMRequest{}, false) {
+		assert.ErrorContains(t, err, "session create failed")
+	}
+
+	// 3. Prompt returns error (non-session-not-found)
+	c2, s2 := acp.NewPipePair()
+	defer func() { _ = s2.Close() }()
+	cl2 := acp.NewClient(c2)
+	defer func() { _ = cl2.Close() }()
+
+	go func() {
+		// session/new
+		msg, _ := s2.Receive(ctx)
+		var req acp.Request
+		_ = json.Unmarshal(msg, &req)
+		b, _ := json.Marshal(acp.Response{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result:  json.RawMessage(`{"sessionId":"sess-err"}`),
+		})
+		_ = s2.Send(ctx, b)
+
+		// session/prompt -> error
+		msg, _ = s2.Receive(ctx)
+		_ = json.Unmarshal(msg, &req)
+		b, _ = json.Marshal(acp.Response{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Error:   &acp.RPCError{Code: acp.CodeInternalError, Message: "unhandled model failure"},
+		})
+		_ = s2.Send(ctx, b)
+	}()
+
+	mBadPrompt := &antigravityModel{
+		client:        cl2,
+		sessions:      make(map[string]string),
+		systemPrompts: make(map[string]string),
+	}
+	for _, err := range mBadPrompt.GenerateContent(ctx, &model.LLMRequest{}, false) {
+		assert.ErrorContains(t, err, "unhandled model failure")
+	}
+}
+
+func TestAntigravityGenerateContentWithoutMCPServer(t *testing.T) {
+	c, s := acp.NewPipePair()
+	defer func() { _ = s.Close() }()
+	cl := acp.NewClient(c)
+	defer func() { _ = cl.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	go func() {
+		// session/new
+		msg, _ := s.Receive(ctx)
+		var req acp.Request
+		_ = json.Unmarshal(msg, &req)
+		b, _ := json.Marshal(acp.Response{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result:  json.RawMessage(`{"sessionId":"no-mcp-sess"}`),
+		})
+		_ = s.Send(ctx, b)
+
+		// session/prompt
+		msg, _ = s.Receive(ctx)
+		_ = json.Unmarshal(msg, &req)
+
+		// Stream tool call event
+		tcArgs, _ := json.Marshal(map[string]any{"filepath": "main.go"})
+		_ = s.Send(ctx, []byte(fmt.Sprintf(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"no-mcp-sess","update":{"sessionUpdate":"tool_call","toolCallId":"call-99","name":"read_file","args":%s}}}`+"\n", string(tcArgs))))
+
+		// Finish prompt
+		b, _ = json.Marshal(acp.Response{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result:  json.RawMessage(`{"stopReason":"tool_use"}`),
+		})
+		_ = s.Send(ctx, b)
+	}()
+
+	m := &antigravityModel{
+		name:          "antigravity/default",
+		cfg:           config.AntigravityConfig{Model: "default"},
+		client:        cl,
+		mcpServer:     nil, // explicitly nil!
+		sessions:      make(map[string]string),
+		systemPrompts: make(map[string]string),
+	}
+
+	req := &model.LLMRequest{
+		Contents: []*genai.Content{
+			{
+				Role: genai.RoleUser,
+				Parts: []*genai.Part{
+					{
+						FunctionResponse: &genai.FunctionResponse{
+							Name:     "tool1",
+							Response: map[string]any{"k1": "v1"},
+						},
+					},
+					{
+						FunctionResponse: &genai.FunctionResponse{
+							Name:     "tool2",
+							Response: map[string]any{"k2": "v2"},
+						},
+					},
+				},
+			},
+		},
+		Config: &genai.GenerateContentConfig{
+			Tools: []*genai.Tool{
+				nil, // nil tool
+				{
+					FunctionDeclarations: []*genai.FunctionDeclaration{
+						nil, // nil fd
+					},
+				},
+			},
+		},
+	}
+
+	var responses []*model.LLMResponse
+	for resp, err := range m.GenerateContent(ctx, req, false) {
+		require.NoError(t, err)
+		responses = append(responses, resp)
+	}
+
+	require.Len(t, responses, 1)
+	require.NotNil(t, responses[0].Content)
+	var fc *genai.FunctionCall
+	for _, p := range responses[0].Content.Parts {
+		if p.FunctionCall != nil {
+			fc = p.FunctionCall
+			break
+		}
+	}
+	require.NotNil(t, fc)
+	assert.Equal(t, "read_file", fc.Name)
+	assert.Equal(t, "main.go", fc.Args["filepath"])
+}

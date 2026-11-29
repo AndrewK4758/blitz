@@ -15,7 +15,9 @@
 package acp
 
 import (
+	"bufio"
 	"context"
+	"io"
 	"net"
 	"testing"
 	"time"
@@ -36,6 +38,28 @@ func TestStdioTransport(t *testing.T) {
 	tr := &StdioTransport{closed: true}
 	assert.Error(t, tr.Send(ctx, []byte("test")))
 	assert.NoError(t, tr.Close())
+
+	// Real execution with cat in a temp directory
+	dir := t.TempDir()
+	catTr, err := NewStdioTransport(ctx, "cat", nil, dir)
+	require.NoError(t, err)
+	defer func() { _ = catTr.Close() }()
+
+	require.NoError(t, catTr.Send(ctx, []byte("echo line\n")))
+	msg, err := catTr.Receive(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "echo line\n", string(msg))
+
+	// Send without trailing newline
+	require.NoError(t, catTr.Send(ctx, []byte("no newline")))
+	msg, err = catTr.Receive(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "no newline\n", string(msg))
+
+	// Close
+	require.NoError(t, catTr.Close())
+	assert.NoError(t, catTr.Close()) // idempotent
+	assert.Error(t, catTr.Send(ctx, []byte("after close")))
 }
 
 func TestSocketTransport(t *testing.T) {
@@ -126,4 +150,51 @@ func TestPipeTransport(t *testing.T) {
 	require.NoError(t, p1.Close())
 	assert.NoError(t, p1.Close())
 	assert.Error(t, p1.Send(ctx, []byte("closed\n")))
+}
+
+func TestTransportErrorBranches(t *testing.T) {
+	ctx := context.Background()
+
+	// StdioTransport write error
+	r1, w1 := io.Pipe()
+	_ = r1.Close()
+	stdioTr := &StdioTransport{stdin: w1}
+	assert.Error(t, stdioTr.Send(ctx, []byte("msg\n")))
+	assert.Error(t, stdioTr.Send(ctx, []byte("msg")))
+
+	// StdioTransport receive error on EOF
+	r2, w2 := io.Pipe()
+	_ = w2.Close()
+	stdioTr2 := &StdioTransport{reader: bufio.NewReader(r2), closer: r2}
+	_, err := stdioTr2.Receive(ctx)
+	assert.Error(t, err)
+
+	// PipeTransport send error
+	r3, w3 := io.Pipe()
+	_ = r3.Close()
+	pipeTr := &PipeTransport{w: w3}
+	assert.Error(t, pipeTr.Send(ctx, []byte("msg\n")))
+	assert.Error(t, pipeTr.Send(ctx, []byte("msg")))
+
+	// SocketTransport receive error after remote close
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { _ = l.Close() }()
+
+	done := make(chan struct{})
+	go func() {
+		conn, aErr := l.Accept()
+		if aErr == nil {
+			_ = conn.Close()
+		}
+		close(done)
+	}()
+
+	sockTr, err := NewSocketTransport(ctx, "tcp", l.Addr().String())
+	require.NoError(t, err)
+	defer func() { _ = sockTr.Close() }()
+	<-done
+
+	_, err = sockTr.Receive(ctx)
+	assert.Error(t, err)
 }

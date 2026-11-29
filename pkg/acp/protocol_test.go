@@ -50,6 +50,12 @@ func TestIDSerialization(t *testing.T) {
 		assert.Equal(t, "req-1", unmarshaled.Str)
 		assert.Equal(t, "req-1", unmarshaled.String())
 	})
+
+	t.Run("invalid id", func(t *testing.T) {
+		var id ID
+		err := json.Unmarshal([]byte(`{"invalid": true}`), &id)
+		assert.Error(t, err)
+	})
 }
 
 func TestProtocolMessages(t *testing.T) {
@@ -125,6 +131,11 @@ func TestProtocolMessages(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, decodedLegacy.Prompt, 1)
 		assert.Equal(t, "hello legacy", decodedLegacy.Prompt[0].Text)
+
+		// Invalid prompt content format
+		var invalidContent PromptContent
+		err = json.Unmarshal([]byte(`12345`), &invalidContent)
+		assert.Error(t, err)
 	})
 
 	t.Run("session new and set model", func(t *testing.T) {

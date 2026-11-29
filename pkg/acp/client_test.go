@@ -551,3 +551,221 @@ func TestClientCallContextTimeoutAndErrors(t *testing.T) {
 
 	wg.Wait()
 }
+
+func TestClientClosedAndInvalidParams(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	p1, _ := NewPipePair()
+	client := NewClient(p1)
+	_ = client.Close()
+
+	assert.ErrorContains(t, client.Call(ctx, "test", nil, nil), "closed")
+	assert.Error(t, client.Call(ctx, "test", make(chan int), nil))
+	assert.Error(t, client.Notify(ctx, "test", make(chan int)))
+
+	cancCtx, cancelCanc := context.WithCancel(context.Background())
+	cancelCanc()
+	assert.ErrorIs(t, client.Notify(cancCtx, "test", nil), context.Canceled)
+}
+
+func TestClientInitializeAndFallbackErrors(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	clientTransport, serverTransport := NewPipePair()
+	defer func() { _ = serverTransport.Close() }()
+
+	client := NewClient(clientTransport)
+	defer func() { _ = client.Close() }()
+
+	go func() {
+		// Initialize failure
+		msg, _ := serverTransport.Receive(ctx)
+		var req Request
+		_ = json.Unmarshal(msg, &req)
+		b, _ := json.Marshal(Response{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Error:   &RPCError{Code: CodeInternalError, Message: "init failed"},
+		})
+		_ = serverTransport.Send(ctx, b)
+
+		// NewSession -> MethodNotFound -> CreateSession -> error
+		msg, _ = serverTransport.Receive(ctx)
+		_ = json.Unmarshal(msg, &req)
+		b, _ = json.Marshal(Response{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Error:   &RPCError{Code: CodeMethodNotFound, Message: "method not found"},
+		})
+		_ = serverTransport.Send(ctx, b)
+
+		msg, _ = serverTransport.Receive(ctx)
+		_ = json.Unmarshal(msg, &req)
+		b, _ = json.Marshal(Response{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Error:   &RPCError{Code: CodeInternalError, Message: "create failed"},
+		})
+		_ = serverTransport.Send(ctx, b)
+
+		// CreateSession -> MethodNotFound -> NewSession -> error
+		msg, _ = serverTransport.Receive(ctx)
+		_ = json.Unmarshal(msg, &req)
+		b, _ = json.Marshal(Response{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Error:   &RPCError{Code: CodeMethodNotFound, Message: "method not found"},
+		})
+		_ = serverTransport.Send(ctx, b)
+
+		msg, _ = serverTransport.Receive(ctx)
+		_ = json.Unmarshal(msg, &req)
+		b, _ = json.Marshal(Response{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Error:   &RPCError{Code: CodeInternalError, Message: "new failed"},
+		})
+		_ = serverTransport.Send(ctx, b)
+
+		// Unmarshal result error
+		msg, _ = serverTransport.Receive(ctx)
+		_ = json.Unmarshal(msg, &req)
+		b, _ = json.Marshal(Response{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result:  json.RawMessage(`"not-an-int"`),
+		})
+		_ = serverTransport.Send(ctx, b)
+	}()
+
+	_, err := client.Initialize(ctx, ClientInfo{Name: "test"})
+	assert.ErrorContains(t, err, "init failed")
+
+	_, err = client.NewSession(ctx, SessionNewParams{SessionID: "s1"})
+	assert.ErrorContains(t, err, "create failed")
+
+	_, err = client.CreateSession(ctx, SessionCreateParams{SessionID: "s2"})
+	assert.ErrorContains(t, err, "new failed")
+
+	var intRes int
+	err = client.Call(ctx, "give/int", nil, &intRes)
+	assert.ErrorContains(t, err, "unmarshal acp result")
+}
+
+func TestClientToolCallErrors(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	clientTransport, serverTransport := NewPipePair()
+	defer func() { _ = serverTransport.Close() }()
+
+	client := NewClient(clientTransport)
+	defer func() { _ = client.Close() }()
+
+	client.SetToolHandler(func(_ context.Context, call ToolCall) (ToolResult, error) {
+		if call.Name == "failing_tool" {
+			return ToolResult{}, assert.AnError
+		}
+		return ToolResult{CallID: call.ID, Name: call.Name}, nil
+	})
+
+	// Send malformed JSON line (ignored by client)
+	require.NoError(t, serverTransport.Send(ctx, []byte("{invalid-json\n")))
+
+	// Tool call with invalid params
+	b, _ := json.Marshal(Request{
+		JSONRPC: "2.0",
+		ID:      ID{Num: 501},
+		Method:  "tool/call",
+		Params:  json.RawMessage(`"not an object"`),
+	})
+	require.NoError(t, serverTransport.Send(ctx, b))
+
+	respMsg, err := serverTransport.Receive(ctx)
+	require.NoError(t, err)
+	var resp Response
+	require.NoError(t, json.Unmarshal(respMsg, &resp))
+	assert.Equal(t, int64(501), resp.ID.Num)
+	require.NotNil(t, resp.Error)
+	assert.Equal(t, CodeInvalidParams, resp.Error.Code)
+
+	// Tool call where handler fails
+	b, _ = json.Marshal(Request{
+		JSONRPC: "2.0",
+		ID:      ID{Num: 502},
+		Method:  "tool/call",
+		Params:  json.RawMessage(`{"id":"err-call","name":"failing_tool"}`),
+	})
+	require.NoError(t, serverTransport.Send(ctx, b))
+
+	respMsg, err = serverTransport.Receive(ctx)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(respMsg, &resp))
+	assert.Equal(t, int64(502), resp.ID.Num)
+	require.NotNil(t, resp.Error)
+	assert.Equal(t, CodeInternalError, resp.Error.Code)
+}
+
+func TestClientPromptNotifications(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	clientTransport, serverTransport := NewPipePair()
+	defer func() { _ = serverTransport.Close() }()
+
+	client := NewClient(clientTransport)
+	defer func() { _ = client.Close() }()
+
+	var receivedEvents []SessionEvent
+	var evMu sync.Mutex
+
+	go func() {
+		// Read prompt request
+		pMsg, pErr := serverTransport.Receive(ctx)
+		if pErr != nil {
+			return
+		}
+		var pReq Request
+		_ = json.Unmarshal(pMsg, &pReq)
+
+		// Notifications: invalid JSON and unknown actions (all ignored)
+		_ = serverTransport.Send(ctx, []byte(`{"jsonrpc":"2.0","method":"session/event","params":"bad"}`+"\n"))
+		_ = serverTransport.Send(ctx, []byte(`{"jsonrpc":"2.0","method":"session/update","params":"bad"}`+"\n"))
+		_ = serverTransport.Send(ctx, []byte(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"unknown","update":{"sessionUpdate":"default"}}}`+"\n"))
+		_ = serverTransport.Send(ctx, []byte(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"notif-sess","update":{"sessionUpdate":"unknown_action"}}}`+"\n"))
+
+		// Stream valid notifications
+		_ = serverTransport.Send(ctx, []byte(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"notif-sess","update":{"sessionUpdate":"usage_update","used":10}}}`+"\n"))
+		_ = serverTransport.Send(ctx, []byte(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"notif-sess","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"thinking"}}}}`+"\n"))
+		_ = serverTransport.Send(ctx, []byte(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"notif-sess","update":{"sessionUpdate":"tool_call","toolCallId":"tc-1","name":"toolA","args":{"k":"v"}}}}`+"\n"))
+
+		// Complete prompt
+		b, _ := json.Marshal(Response{
+			JSONRPC: "2.0",
+			ID:      pReq.ID,
+			Result:  json.RawMessage(`{"stopReason":"end_turn"}`),
+		})
+		_ = serverTransport.Send(ctx, b)
+	}()
+
+	res, err := client.Prompt(ctx, SessionPromptParams{SessionID: "notif-sess"}, func(ev SessionEvent) {
+		evMu.Lock()
+		receivedEvents = append(receivedEvents, ev)
+		evMu.Unlock()
+	})
+	require.NoError(t, err)
+	require.NotNil(t, res)
+
+	evMu.Lock()
+	types := make([]EventType, len(receivedEvents))
+	for i, ev := range receivedEvents {
+		types[i] = ev.Type
+	}
+	evMu.Unlock()
+
+	assert.Contains(t, types, EventUsage)
+	assert.Contains(t, types, EventThoughtDelta)
+	assert.Contains(t, types, EventToolCall)
+}
