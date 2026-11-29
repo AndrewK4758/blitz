@@ -28,6 +28,7 @@ go_library(
         "extensions.go",
         "ledger.go",
         "models.go",
+        "optimizer.go",
         "permissions.go",
         "reasoning.go",
         "search.go",

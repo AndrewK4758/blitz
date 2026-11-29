@@ -51,6 +51,18 @@ func TestRemoteSessionModelAndLedger(t *testing.T) {
 
 	_, err = r.SetSessionModel(ctx, "session-20200101-000000-00000000", "x")
 	assert.ErrorIs(t, err, api.ErrSessionNotFound)
+
+	// The conversation's optimizer (.agents/specs/008 OPT-09).
+	o, err := r.SetSessionOptimizer(ctx, s.ID, api.OptimizerSettings{Enabled: true, Mode: "coding", MaxToolTokens: 900})
+	require.NoError(t, err)
+	assert.Equal(t, api.OptimizerSettings{Enabled: true, Mode: "coding", MaxToolTokens: 900}, o)
+	o, err = r.SessionOptimizer(ctx, s.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 900, o.MaxToolTokens)
+	_, err = r.SessionOptimizer(ctx, "../bad")
+	assert.ErrorIs(t, err, api.ErrSessionNotFound)
+	_, err = r.SetSessionOptimizer(ctx, "../bad", api.OptimizerSettings{})
+	assert.ErrorIs(t, err, api.ErrSessionNotFound)
 	_, err = r.PreviewSessionModel(ctx, "../bad", "x")
 	assert.ErrorIs(t, err, api.ErrSessionNotFound)
 

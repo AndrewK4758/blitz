@@ -461,11 +461,7 @@ const (
 )
 
 func pruneLargeText(s string) string {
-	head := textutil.TruncateUTF8(s, prunedShellKeepBytes)
-	tail := s[len(s)-prunedShellKeepBytes:]
-	for len(tail) > 0 && (tail[0]&0xC0) == 0x80 {
-		tail = tail[1:]
-	}
+	head, tail := textutil.HeadTail(s, prunedShellKeepBytes, prunedShellKeepBytes)
 	return head + "\n… [pruned] …\n" + tail
 }
 

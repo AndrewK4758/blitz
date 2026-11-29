@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/retail-cortex/blitz/pkg/api"
+	"github.com/retail-cortex/blitz/pkg/engine/optimizer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -353,6 +354,43 @@ func TestModelPersists(t *testing.T) {
 	assert.Empty(t, s2.Model("session-20200101-000000-00000000"))
 	assert.Error(t, s2.SetModel("../bad", "x"))
 	assert.ErrorIs(t, s2.SetModel("session-20200101-000000-00000000", "x"), os.ErrNotExist)
+}
+
+// A conversation's optimizer settings are kept in its metadata, active or
+// not, read back by a later process, and carried by a snapshot
+// (.agents/specs/008 OPT-01).
+func TestOptimizerPersists(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewStorage(dir)
+	require.NoError(t, err)
+	get := func(s *Storage, id string) optimizer.Settings {
+		t.Helper()
+		o, err := s.Optimizer(id)
+		require.NoError(t, err)
+		return o
+	}
+	a, _ := s.CreateSession("a", "A", "blitz")
+	require.NoError(t, s.AddMessage("user", "hi"))
+	assert.Equal(t, optimizer.Settings{}, get(s, a.ID), "off until set")
+	require.NoError(t, s.SetOptimizer(a.ID, optimizer.Settings{Enabled: true, Mode: optimizer.ModeCoding})) // while active
+	b, _ := s.CreateSession("b", "B", "blitz")
+	require.NoError(t, s.AddMessage("user", "hi"))
+	assert.Equal(t, optimizer.ModeCoding, get(s, a.ID).Mode, "read from its metadata")
+	require.NoError(t, s.SetOptimizer(a.ID, optimizer.Settings{Enabled: true, MaxToolTokens: 500})) // no longer active
+	assert.Equal(t, optimizer.Settings{}, get(s, b.ID))
+
+	s2, _ := NewStorage(dir) // a later process
+	assert.Equal(t, optimizer.Settings{Enabled: true, MaxToolTokens: 500}, get(s2, a.ID))
+	snap, err := s2.Snapshot(a.ID, "saved", false)
+	require.NoError(t, err)
+	assert.True(t, get(s2, snap.ID).Enabled, "a snapshot keeps its optimizer")
+
+	_, err = s2.Optimizer("../bad")
+	assert.Error(t, err)
+	_, err = s2.Optimizer("session-20200101-000000-00000000")
+	assert.ErrorIs(t, err, os.ErrNotExist)
+	assert.Error(t, s2.SetOptimizer("../bad", optimizer.Settings{}))
+	assert.ErrorIs(t, s2.SetOptimizer("session-20200101-000000-00000000", optimizer.Settings{}), os.ErrNotExist)
 }
 
 func TestUsagePersists(t *testing.T) {

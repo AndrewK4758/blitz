@@ -68,6 +68,14 @@ The key is the model name. Every model uses its own settings: the main model, pi
 
 `/effort high` (or `--effort high`) sets the reasoning effort for every model call in the session, over each model's own; `/effort auto` goes back to them.
 
+## The optimizer
+
+The optimizer is experimental and off by default. `/optimize coding` (or `/optimize on`), in the terminal or the desktop app, turns it on for the current conversation, and Blitz warns that it may reduce the agent's accuracy. From the next model call it sends less:
+- **Prompts** lose filler such as "Hi, could you please…", "Thanks so much!" and a closing ", please". In `general` mode, runs of whitespace in prose also collapse and JSON is minified. In `coding` mode only trailing spaces go besides the filler. Code blocks, inline code, stack traces, file paths and pasted content are never changed.
+- **Tool output** from shell commands, background processes, `web_fetch` and MCP tools loses terminal colour codes, progress-bar redraws, extra blank lines and repeated lines. Output over the budget keeps its first 30% and last 70%, so an error at the end survives. `read_file`, search and edit results are left alone.
+
+`/optimize tokens 4000` sets the tool output budget in estimated tokens (2000 by default), `/optimize filler off` keeps prompts' wording, and `/optimize` shows the settings. Only what is sent changes: the conversation keeps everything, so `/optimize off` restores the full context from the next call. Each conversation keeps its own settings, and snapshots carry them. With telemetry on, `blitz.optimizer.chars_saved` counts what was saved.
+
 ## What Blitz learns about a model
 
 Blitz knows the main families (Claude, Gemini, GPT, o-series): their context windows, maximum output, whether they think and which settings they take. Claude through Bedrock or Vertex AI counts as the Claude model it names. For Ollama, Blitz asks Ollama itself whether a model calls tools or reads images, and how much context it holds. For your organization's models, the organization's catalog says.

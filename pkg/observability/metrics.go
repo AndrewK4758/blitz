@@ -37,6 +37,7 @@ var (
 		cost      metric.Float64Counter
 		toolCalls metric.Int64Counter
 		approvals metric.Int64Counter
+		optimized metric.Int64Counter
 	}
 )
 
@@ -50,6 +51,7 @@ func meter() {
 		instruments.tokens, _ = m.Int64Counter("blitz.token.usage", metric.WithDescription("Model tokens, by model and type"), metric.WithUnit("{token}"))
 		instruments.cost, _ = m.Float64Counter("blitz.cost.usage", metric.WithDescription("Estimated model cost, by model"), metric.WithUnit("USD"))
 		instruments.toolCalls, _ = m.Int64Counter("blitz.tool.calls", metric.WithDescription("Tool calls, by tool and outcome"), metric.WithUnit("{call}"))
+		instruments.optimized, _ = m.Int64Counter("blitz.optimizer.chars_saved", metric.WithDescription("Characters the session optimizer kept out of model requests, by mode and kind"), metric.WithUnit("{char}"))
 		instruments.approvals, _ = m.Int64Counter("blitz.approval.decisions", metric.WithDescription("Approval decisions, by action kind and how they were made"), metric.WithUnit("{decision}"))
 	})
 }
@@ -87,6 +89,17 @@ func RecordTokens(ctx context.Context, model string, input, output, cached int64
 func RecordToolCall(ctx context.Context, tool, outcome string) {
 	meter()
 	instruments.toolCalls.Add(ctx, 1, metric.WithAttributes(attribute.String("tool", tool), attribute.String("outcome", outcome)))
+}
+
+// RecordOptimized counts the characters the session optimizer saved from a
+// model request, by mode (general, coding) and kind (prompt, tool)
+// (.agents/specs/008 OPT-08).
+func RecordOptimized(ctx context.Context, mode, kind string, chars int64) {
+	if chars <= 0 {
+		return
+	}
+	meter()
+	instruments.optimized.Add(ctx, chars, metric.WithAttributes(attribute.String("mode", mode), attribute.String("kind", kind)))
 }
 
 // RecordApproval counts an approval decision by action kind and how it was

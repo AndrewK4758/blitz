@@ -188,6 +188,40 @@ func (h sessionService) PreviewSessionModel(ctx context.Context, r req[pb.Previe
 	return ok(&pb.PreviewSessionModelResponse{Preview: modelPreviewMsg(p)})
 }
 
+func (h sessionService) GetSessionOptimizer(ctx context.Context, r req[pb.GetSessionOptimizerRequest]) (*connect.Response[pb.GetSessionOptimizerResponse], error) {
+	w, err := h.s.workspace(ctx, r.Msg.Workspace)
+	if err != nil {
+		return nil, err
+	}
+	o, err := w.SessionOptimizer(ctx, r.Msg.SessionId)
+	if err != nil {
+		return nil, toAPI(err)
+	}
+	return ok(&pb.GetSessionOptimizerResponse{Settings: optimizerMsg(o)})
+}
+
+func (h sessionService) SetSessionOptimizer(ctx context.Context, r req[pb.SetSessionOptimizerRequest]) (*connect.Response[pb.SetSessionOptimizerResponse], error) {
+	w, err := h.s.workspace(ctx, r.Msg.Workspace)
+	if err != nil {
+		return nil, err
+	}
+	o, err := w.SetSessionOptimizer(ctx, r.Msg.SessionId, optimizerFromMsg(r.Msg.Settings))
+	if err != nil {
+		return nil, toAPI(err)
+	}
+	return ok(&pb.SetSessionOptimizerResponse{Settings: optimizerMsg(o)})
+}
+
+// optimizerMsg is o on the wire.
+func optimizerMsg(o api.OptimizerSettings) *pb.OptimizerSettings {
+	return &pb.OptimizerSettings{Enabled: o.Enabled, Mode: o.Mode, MaxToolTokens: int32(o.MaxToolTokens), StripFiller: o.StripFiller}
+}
+
+// optimizerFromMsg is m off the wire (nil: the zero value, off).
+func optimizerFromMsg(m *pb.OptimizerSettings) api.OptimizerSettings {
+	return api.OptimizerSettings{Enabled: m.GetEnabled(), Mode: m.GetMode(), MaxToolTokens: int(m.GetMaxToolTokens()), StripFiller: m.GetStripFiller()}
+}
+
 func (h sessionService) DeleteSession(ctx context.Context, r req[pb.DeleteSessionRequest]) (*connect.Response[pb.DeleteSessionResponse], error) {
 	w, err := h.s.workspace(ctx, r.Msg.Workspace)
 	if err != nil {

@@ -120,6 +120,9 @@ func HandleCommand(ctx context.Context, input string, app *App) (bool, error) {
 	case "effort":
 		cmdEffort(ctx, args, app)
 
+	case "optimize":
+		cmdOptimize(ctx, args, app)
+
 	case "permissions", "perms":
 		cmdPermissions(args, app)
 

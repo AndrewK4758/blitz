@@ -102,6 +102,7 @@ var Commands = []*Command{
 	{Name: "effort", Group: "help.group.agents", Usage: "[minimal|low|medium|high|max|auto]", Help: "help.effort", Choices: efforts},
 	{Name: "model", Group: "help.group.agents", Usage: "[name] [--new] | --refresh", Help: "help.model", Args: []Source{SrcModels}, Flags: []string{"--new", "--refresh"}},
 	{Name: "model_settings", Group: "help.group.agents", Usage: "[<model> [key=value…|reset]]", Help: "help.model_settings", Args: []Source{SrcModelSettings}},
+	{Name: "optimize", Group: "help.group.agents", Usage: "[status|on|off|coding|general] [tokens N] [filler on|off]", Help: "help.optimize", Choices: []string{"status", "on", "off", "coding", "general", "tokens", "filler"}},
 	{Name: "pin_model", Aliases: []string{"pin"}, Group: "help.group.agents", Usage: "[<agent> <model>]", Help: "help.pin", Args: []Source{SrcAgents, SrcModels}},
 	{Name: "personality", Group: "help.group.agents", Usage: "[name]", Help: "help.personality", Args: []Source{SrcPersonalities}},
 	{Name: "style", Group: "help.group.agents", Usage: "[name]", Help: "help.style", Args: []Source{SrcStyles}},
