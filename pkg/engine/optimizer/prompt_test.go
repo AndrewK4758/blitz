@@ -32,7 +32,7 @@ func TestStripFiller(t *testing.T) {
 		{"I'd like you to refactor the parser", "refactor the parser"},
 		{"Would you mind running the tests", "running the tests"},
 		{"If possible, keep the API stable", "keep the API stable"},
-		{"Do me a favour and bump the version", "bump the version"},
+		{"Do me a favor and bump the version", "bump the version"},
 		// Openers at every sentence, not just the first.
 		{"Fix the race. Could you also add a test? Please keep it short.", "Fix the race. also add a test? keep it short."},
 		{"first line\nI need you to check the second", "first line\ncheck the second"},
@@ -133,13 +133,13 @@ func TestOptimizeCodingProtects(t *testing.T) {
 }
 
 func TestOptimizeGeneral(t *testing.T) {
-	in := "Hello, could you   summarise\n\nthis   for me?\n" +
+	in := "Hello, could you   summarize\n\nthis   for me?\n" +
 		"```\nkeep   this\n  indented\n```\n" +
 		"and   `a  b`   too.\n" +
 		"  {\"a\": 1,\n  \"b\": [1, 2]}  \n" +
 		"/etc/hosts\n" +
 		"end   "
-	want := "summarise this for me?\n" +
+	want := "summarize this for me?\n" +
 		"```\nkeep   this\n  indented\n```\n" +
 		"and `a  b` too. {\"a\":1,\"b\":[1,2]}\n" +
 		"/etc/hosts\n" +

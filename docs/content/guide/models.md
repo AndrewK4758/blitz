@@ -72,7 +72,7 @@ The key is the model name. Every model uses its own settings: the main model, pi
 
 The optimizer is experimental and off by default. `/optimize coding` (or `/optimize on`), in the terminal or the desktop app, turns it on for the current conversation, and Blitz warns that it may reduce the agent's accuracy. From the next model call it sends less:
 - **Prompts** lose filler such as "Hi, could you please…", "Thanks so much!" and a closing ", please". In `general` mode, runs of whitespace in prose also collapse and JSON is minified. In `coding` mode only trailing spaces go besides the filler. Code blocks, inline code, stack traces, file paths and pasted content are never changed.
-- **Tool output** from shell commands, background processes, `web_fetch` and MCP tools loses terminal colour codes, progress-bar redraws, extra blank lines and repeated lines. Output over the budget keeps its first 30% and last 70%, so an error at the end survives. `read_file`, search and edit results are left alone.
+- **Tool output** from shell commands, background processes, `web_fetch` and MCP tools loses terminal color codes, progress-bar redraws, extra blank lines and repeated lines. Output over the budget keeps its first 30% and last 70%, so an error at the end survives. `read_file`, search and edit results are left alone.
 
 `/optimize tokens 4000` sets the tool output budget in estimated tokens (2000 by default), `/optimize filler off` keeps prompts' wording, and `/optimize` shows the settings. Only what is sent changes: the conversation keeps everything, so `/optimize off` restores the full context from the next call. Each conversation keeps its own settings, and snapshots carry them. With telemetry on, `blitz.optimizer.chars_saved` counts what was saved.
 

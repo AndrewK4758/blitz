@@ -24,7 +24,7 @@ import (
 
 func TestStripANSI(t *testing.T) {
 	assert.Equal(t, "plain", StripANSI("plain"), "text without ESC is returned as is")
-	assert.Equal(t, "FAIL ok", StripANSI("\x1b[31;1mFAIL\x1b[0m \x1b[32mok\x1b[m"), "SGR colours go")
+	assert.Equal(t, "FAIL ok", StripANSI("\x1b[31;1mFAIL\x1b[0m \x1b[32mok\x1b[m"), "SGR colors go")
 	assert.Equal(t, "ab", StripANSI("a\x1b[2K\x1b[1Gb"), "erase and cursor moves go")
 	assert.Equal(t, "title gone", StripANSI("\x1b]0;my title\x07title gone"), "OSC ended by BEL goes")
 	assert.Equal(t, "link", StripANSI("\x1b]8;;https://x\x1b\\link\x1b]8;;\x1b\\"), "OSC ended by ST goes")

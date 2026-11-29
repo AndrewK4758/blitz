@@ -11,7 +11,7 @@ The API is defined in `proto/blitz/v1` (package `blitz.v1`) and served with [Con
 
 | Proto | Service | RPCs |
 |---|---|---|
-| `session.proto`, `turn.proto` | `SessionService` | 32 |
+| `session.proto`, `turn.proto` | `SessionService` | 34 |
 | `workspace.proto` | `WorkspaceService` | 175 |
 | `config.proto` | `ConfigService` | 97 |
 | `file.proto` | `FileService` | 20 |

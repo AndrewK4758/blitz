@@ -4,7 +4,7 @@ Status: draft (experimental feature)
 Depends on: 001-overview.md, 004-engine-core.md, 005-service-daemon.md, 006-cli-tui.md
 
 ## Context
-Every model call resends the conversation, so verbose prompts and noisy tool output (shell logs with ANSI colour codes, long test runs, fetched pages) are paid for again on every turn. The engine already prunes stale tool results, windows file reads and compacts history (`ENG-04`). The optimizer adds a user-controlled, per-session layer on top: it shrinks what is sent to the model just before each call, with a `coding` profile that never alters code and a `general` profile that compresses prose more aggressively. It works on a copy of the request in the engine's `beforeModel` callback, so the stored history keeps the full content and switching the optimizer off restores full fidelity on the next call.
+Every model call resends the conversation, so verbose prompts and noisy tool output (shell logs with ANSI color codes, long test runs, fetched pages) are paid for again on every turn. The engine already prunes stale tool results, windows file reads and compacts history (`ENG-04`). The optimizer adds a user-controlled, per-session layer on top: it shrinks what is sent to the model just before each call, with a `coding` profile that never alters code and a `general` profile that compresses prose more aggressively. It works on a copy of the request in the engine's `beforeModel` callback, so the stored history keeps the full content and switching the optimizer off restores full fidelity on the next call.
 
 ## Goals
 - Reduce input tokens per model call for sessions that opt in.
@@ -30,7 +30,7 @@ Settings are kept in the session's metadata, alongside its own model, and are re
 
 ## Filler
 Filler is politeness that carries no instruction. It is matched only at sentence boundaries and as whole words, in prose, in both profiles:
-- **Openers** at the start of every sentence, stacked up to four deep: greetings ("Hi there!", "Good morning,"), requests ("could/can/would/will you (please)", "would you mind", "I was wondering if you could", "I'd like you to", "I need you to", "if possible,", "do me a favour and"), and a leading "please" or "kindly".
+- **Openers** at the start of every sentence, stacked up to four deep: greetings ("Hi there!", "Good morning,"), requests ("could/can/would/will you (please)", "would you mind", "I was wondering if you could", "I'd like you to", "I need you to", "if possible,", "do me a favor and"), and a leading "please" or "kindly".
 - **Sign-offs** that end a line: "thanks", "thank you", "cheers", "much appreciated", "let me know if you have any questions", "hope this helps", with tails such as "so much" and "in advance".
 - A sentence-closing ", please".
 
@@ -47,7 +47,7 @@ For software engineering, debugging and repository navigation.
 - No article or stop-word removal, so constraints such as *only*, *unless*, *without*, *except*, *before* and *after* survive.
 
 ### `general`
-For Q&A, summarisation and conversation.
+For Q&A, summarization and conversation.
 - Filler is stripped and runs of whitespace in prose collapse to a single space.
 - A run of prose lines that parses as a JSON object or array is minified and then protected, so spaces inside its strings survive.
 - Fenced and inline code are protected exactly as in `coding`, because users paste code in any mode.

@@ -20,7 +20,7 @@ import (
 	"unicode/utf8"
 )
 
-// ansiRE matches terminal escape sequences: CSI (colours, cursor moves,
+// ansiRE matches terminal escape sequences: CSI (colors, cursor moves,
 // erase), OSC (window titles, hyperlinks, clipboard) ended by BEL or ST, and
 // two-byte ESC sequences.
 var ansiRE = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]`)

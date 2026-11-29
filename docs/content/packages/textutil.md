@@ -14,6 +14,7 @@ Small string helpers. Source: [`pkg/textutil`](https://github.com/retail-cortex/
 | `TruncateUTF8`, `TrimPartialRune`, `Ellipsize` | Cutting text safely |
 | `GlobToRegex` | Globs for rules and matches |
 | `SanitizeTerminal` | Strip escape sequences from untrusted output |
+| `StripANSI`, `CollapseNewlines`, `HeadTail`, `EstimateTokens` | Terminal ANSI sequence stripping, newline collapsing, byte-safe rune splitting, and token estimation |
 
 ## Used by
 

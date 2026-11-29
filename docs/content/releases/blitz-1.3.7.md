@@ -13,7 +13,7 @@ Blitz 1.3.7 adds an experimental optimizer for each conversation. It sends the m
 ### What's better
 
 - **Leaner prompts.** Openers like "Hi, could you please…", "I'd like you to…" and "Would you mind…", sign-offs like "Thanks so much in advance!" and a closing ", please" are left out of what the model reads, at every sentence, not just the first. In `general` mode, runs of whitespace also collapse and JSON is minified. Code blocks, inline code, stack traces, file paths and pasted content are never changed.
-- **Quieter tool output.** Results from shell commands, background processes, `web_fetch` and MCP tools lose terminal colour codes, progress-bar redraws, runs of blank lines and repeated lines. Output over the budget keeps its first 30% and its last 70%, so the error at the end of a long test run survives. `/optimize tokens 4000` sets the budget (2000 estimated tokens by default).
+- **Quieter tool output.** Results from shell commands, background processes, `web_fetch` and MCP tools lose terminal color codes, progress-bar redraws, runs of blank lines and repeated lines. Output over the budget keeps its first 30% and its last 70%, so the error at the end of a long test run survives. `/optimize tokens 4000` sets the budget (2000 estimated tokens by default).
 - **Nothing lost.** Only what is sent changes. The conversation keeps the full prompts and output, so `/optimize off` restores the full context from the next model call. `read_file`, search and edit results are never trimmed.
 - **Per conversation.** Each conversation keeps its own settings, and snapshots carry them. With telemetry on, `blitz.optimizer.chars_saved` counts what the optimizer saved.
 

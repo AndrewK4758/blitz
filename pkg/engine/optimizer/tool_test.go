@@ -23,7 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-// goTestLog is a long, coloured `go test` run whose failure is at the end.
+// goTestLog is a long, colored `go test` run whose failure is at the end.
 func goTestLog() string {
 	var b strings.Builder
 	b.WriteString("\x1b[1m=== RUN   TestEverything\x1b[0m\n")
