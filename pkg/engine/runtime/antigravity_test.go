@@ -35,6 +35,7 @@ import (
 
 func TestAntigravityModelAdapter(t *testing.T) {
 	clientTransport, serverTransport := acp.NewPipePair()
+	t.Cleanup(func() { _ = serverTransport.Close() })
 
 	client := acp.NewClient(clientTransport)
 	defer func() { _ = client.Close() }()
@@ -56,7 +57,6 @@ func TestAntigravityModelAdapter(t *testing.T) {
 	// Mock Antigravity ACP Host
 	go func() {
 		defer wg.Done()
-		defer func() { _ = serverTransport.Close() }()
 
 		// Expect session/new request
 		msg, err := serverTransport.Receive(ctx)
@@ -210,6 +210,7 @@ func (d *testCustomTool) Run(_ agent.Context, args any) (map[string]any, error) 
 
 func TestAntigravityModelWithIDEMCPServer(t *testing.T) {
 	clientTransport, serverTransport := acp.NewPipePair()
+	t.Cleanup(func() { _ = serverTransport.Close() })
 
 	client := acp.NewClient(clientTransport)
 	defer func() { _ = client.Close() }()
@@ -271,7 +272,6 @@ func TestAntigravityModelWithIDEMCPServer(t *testing.T) {
 
 	go func() {
 		defer wg.Done()
-		defer func() { _ = serverTransport.Close() }()
 
 		// Expect session/new
 		msg, rErr := serverTransport.Receive(ctx)
@@ -349,6 +349,7 @@ func TestAntigravityModelWithIDEMCPServer(t *testing.T) {
 
 func TestAntigravitySystemPromptAndSessionInvalidation(t *testing.T) {
 	clientTransport, serverTransport := acp.NewPipePair()
+	t.Cleanup(func() { _ = serverTransport.Close() })
 
 	client := acp.NewClient(clientTransport)
 	defer func() { _ = client.Close() }()
@@ -374,7 +375,6 @@ func TestAntigravitySystemPromptAndSessionInvalidation(t *testing.T) {
 
 	go func() {
 		defer wg.Done()
-		defer func() { _ = serverTransport.Close() }()
 
 		// Turn 1: session/new for Bilby persona
 		msg, err := serverTransport.Receive(ctx)
@@ -526,4 +526,42 @@ func TestNewClaudeACPModel(t *testing.T) {
 	assert.Equal(t, "custom-name", m2.Name())
 	assert.Equal(t, "/usr/local/bin/claude", m2.cfg.Path)
 	assert.Equal(t, []string{"acp", "--verbose"}, m2.cfg.Args)
+}
+
+func TestAntigravityEnsureClientAndMockContext(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. mockInvocationContext methods
+	mockCtx := &mockInvocationContext{ctx: ctx}
+	_, hasDl := mockCtx.Deadline()
+	assert.False(t, hasDl)
+	assert.Nil(t, mockCtx.Done())
+	assert.Nil(t, mockCtx.Err())
+	assert.Nil(t, mockCtx.Value("key"))
+	assert.Nil(t, mockCtx.Artifacts())
+
+	// 2. newAntigravityModel
+	m, err := newAntigravityModel(ctx, config.AntigravityConfig{Model: "custom-ag"}, "")
+	require.NoError(t, err)
+	assert.Equal(t, "custom-ag", m.Name())
+
+	// 3. getClient errors: socket without socket_path
+	m.cfg.Transport = "socket"
+	m.cfg.SocketPath = ""
+	_, err = m.getClient(ctx)
+	assert.ErrorContains(t, err, "socket transport requires socket_path")
+
+	// 4. getClient errors: socket dial fail
+	m.cfg.SocketPath = "/tmp/nonexistent_socket_12345.sock"
+	_, err = m.getClient(ctx)
+	assert.ErrorContains(t, err, "connect to antigravity socket")
+
+	// 5. getClient errors: stdio command not found
+	m.cfg.Transport = "stdio"
+	m.cfg.Path = "non_existent_binary_98765"
+	_, err = m.getClient(ctx)
+	assert.ErrorContains(t, err, "start antigravity acp process")
+
+	// 6. Close terminates cleanly
+	assert.NoError(t, m.Close())
 }
