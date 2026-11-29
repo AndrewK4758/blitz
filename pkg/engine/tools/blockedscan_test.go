@@ -285,3 +285,15 @@ func TestBlockedScanVendoredFoldersAndLimitNote(t *testing.T) {
 	assert.Contains(t, note, "aren't hidden from commands", "the fixture goes past the depth limit")
 	assert.Empty(t, s.limitNote(), "told once")
 }
+
+func TestIsBlockedScanSkip(t *testing.T) {
+	assert.True(t, isBlockedScanSkip(".git"))
+	assert.True(t, isBlockedScanSkip("node_modules"))
+	assert.True(t, isBlockedScanSkip("bazel-bin"))
+	assert.True(t, isBlockedScanSkip("bazel-out"))
+	assert.True(t, isBlockedScanSkip("bazel-test"))
+	assert.True(t, isBlockedScanSkip(".cache"))
+	assert.True(t, isBlockedScanSkip(".cache_dir"))
+	assert.False(t, isBlockedScanSkip("src"))
+	assert.False(t, isBlockedScanSkip("pkg"))
+}

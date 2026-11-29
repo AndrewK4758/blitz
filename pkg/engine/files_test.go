@@ -205,6 +205,22 @@ func TestCreateRenameDelete(t *testing.T) {
 	assert.ErrorIs(t, err, fs.ErrNotExist, "delete missing: %v", err)
 }
 
+func TestClutterDirAndPath(t *testing.T) {
+	assert.True(t, isClutterDir("node_modules"))
+	assert.True(t, isClutterDir("bazel-bin"))
+	assert.True(t, isClutterDir("bazel-mybuild"))
+	assert.True(t, isClutterDir(".cache"))
+	assert.True(t, isClutterDir(".cache_dir"))
+	assert.False(t, isClutterDir("src"))
+	assert.False(t, isClutterDir("pkg"))
+
+	assert.True(t, isClutterPath("node_modules/foo/index.js"))
+	assert.True(t, isClutterPath("src/bazel-bin/out.a"))
+	assert.True(t, isClutterPath(".cache/sub/data"))
+	assert.False(t, isClutterPath("src/main.go"))
+	assert.False(t, isClutterPath("pkg/engine/files.go"))
+}
+
 // The agent is told once about the user's edits, and the note isn't shown
 // as part of the user's prompt.
 func TestUserEditsReachTheNextTurn(t *testing.T) {

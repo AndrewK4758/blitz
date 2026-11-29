@@ -230,6 +230,29 @@ func TestIDEMCPServer(t *testing.T) {
 	})
 	assert.Equal(t, float64(8), unknownResp["id"])
 	assert.NotNil(t, unknownResp["error"])
+
+	// 9. Parse error on invalid JSON
+	_, err = conn.Write([]byte("not valid json\n"))
+	require.NoError(t, err)
+	errLine, err := reader.ReadBytes('\n')
+	require.NoError(t, err)
+	var parseErrResp map[string]any
+	require.NoError(t, json.Unmarshal(errLine, &parseErrResp))
+	assert.NotNil(t, parseErrResp["error"])
+
+	// 10. Invalid params in tools/call
+	invalidParamsResp := sendRPC(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      10,
+		"method":  "tools/call",
+		"params":  "invalid-not-object",
+	})
+	assert.Equal(t, float64(10), invalidParamsResp["id"])
+	assert.NotNil(t, invalidParamsResp["error"])
+
+	// 11. Notification with no ID is ignored
+	_, err = conn.Write([]byte(`{"jsonrpc":"2.0","method":"some/notification"}` + "\n"))
+	require.NoError(t, err)
 }
 
 func TestIDEMCPServerClose(t *testing.T) {
@@ -242,6 +265,7 @@ func TestIDEMCPServerClose(t *testing.T) {
 
 	err = srv.Close()
 	require.NoError(t, err)
+	assert.NoError(t, srv.Close()) // idempotent
 
 	_ = conn.Close()
 	_, err = net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 100*time.Millisecond)

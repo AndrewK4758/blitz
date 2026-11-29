@@ -170,6 +170,9 @@ func (c *Client) Cancel(ctx context.Context, sessionID string) error {
 
 // Call performs a synchronous JSON-RPC request and unmarshals result.
 func (c *Client) Call(ctx context.Context, method string, params any, result any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	rawParams, err := json.Marshal(params)
 	if err != nil {
 		return fmt.Errorf("marshal acp params: %w", err)
@@ -233,6 +236,9 @@ func (c *Client) Call(ctx context.Context, method string, params any, result any
 
 // Notify sends a one-way JSON-RPC notification.
 func (c *Client) Notify(ctx context.Context, method string, params any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	rawParams, err := json.Marshal(params)
 	if err != nil {
 		return fmt.Errorf("marshal acp notification params: %w", err)

@@ -502,3 +502,52 @@ func TestClientServerErrors(t *testing.T) {
 
 	wg.Wait()
 }
+
+func TestClientCallContextTimeoutAndErrors(t *testing.T) {
+	clientTransport, serverTransport := NewPipePair()
+	t.Cleanup(func() { _ = serverTransport.Close() })
+
+	client := NewClient(clientTransport)
+	defer func() { _ = client.Close() }()
+
+	// 1. Pre-canceled context returns error immediately
+	cancCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := client.Call(cancCtx, "test", nil, nil)
+	assert.ErrorIs(t, err, context.Canceled)
+
+	// 2. Notify
+	ctx, cancel2 := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel2()
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+
+	go func() {
+		defer wg.Done()
+		msg, rErr := serverTransport.Receive(ctx)
+		require.NoError(t, rErr)
+		assert.Contains(t, string(msg), "custom/notify")
+
+		// Expect Call that returns error
+		msg, rErr = serverTransport.Receive(ctx)
+		require.NoError(t, rErr)
+		var req Request
+		_ = json.Unmarshal(msg, &req)
+
+		errResp := Response{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Error:   &RPCError{Code: -32000, Message: "custom server error"},
+		}
+		b, _ := json.Marshal(errResp)
+		_ = serverTransport.Send(ctx, b)
+	}()
+
+	require.NoError(t, client.Notify(ctx, "custom/notify", map[string]string{"foo": "bar"}))
+
+	err = client.Call(ctx, "custom/call", nil, nil)
+	assert.ErrorContains(t, err, "custom server error")
+
+	wg.Wait()
+}

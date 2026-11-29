@@ -208,6 +208,15 @@ func (d *testCustomTool) Run(_ agent.Context, args any) (map[string]any, error) 
 	return map[string]any{"result": "success"}, nil
 }
 
+type testErrorTool struct{}
+
+func (d *testErrorTool) Name() string        { return "error_tool" }
+func (d *testErrorTool) Description() string { return "a failing tool" }
+func (d *testErrorTool) IsLongRunning() bool { return false }
+func (d *testErrorTool) Run(_ agent.Context, args any) (map[string]any, error) {
+	return nil, fmt.Errorf("tool failed intentionally")
+}
+
 func TestAntigravityModelWithIDEMCPServer(t *testing.T) {
 	clientTransport, serverTransport := acp.NewPipePair()
 	t.Cleanup(func() { _ = serverTransport.Close() })
@@ -230,6 +239,7 @@ func TestAntigravityModelWithIDEMCPServer(t *testing.T) {
 	assert.Positive(t, mcpSrv.Port())
 
 	tool := &testCustomTool{}
+	errTool := &testErrorTool{}
 	req := &model.LLMRequest{
 		Contents: []*genai.Content{
 			genai.NewContentFromText("Run tool", genai.RoleUser),
@@ -245,12 +255,20 @@ func TestAntigravityModelWithIDEMCPServer(t *testing.T) {
 								"type": "object",
 							},
 						},
+						{
+							Name:        "error_tool",
+							Description: "a failing tool",
+							ParametersJsonSchema: map[string]any{
+								"type": "object",
+							},
+						},
 					},
 				},
 			},
 		},
 		Tools: map[string]any{
 			"custom_tool": tool,
+			"error_tool":  errTool,
 		},
 	}
 
@@ -307,6 +325,48 @@ func TestAntigravityModelWithIDEMCPServer(t *testing.T) {
 			cb, _ := json.Marshal(callReq)
 			_, _ = mcpConn.Write(append(cb, '\n'))
 
+			reader := bufio.NewReader(mcpConn)
+			line, _ := reader.ReadBytes('\n')
+			var mcpCallRes map[string]any
+			_ = json.Unmarshal(line, &mcpCallRes)
+			_ = mcpConn.Close()
+		}
+
+		// Call failing tool
+		mcpConn, dErr = net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", mcpSrv.Port()))
+		if dErr == nil {
+			callReq := map[string]any{
+				"jsonrpc": "2.0",
+				"id":      101,
+				"method":  "tools/call",
+				"params": map[string]any{
+					"name":      "error_tool",
+					"arguments": map[string]any{},
+				},
+			}
+			cb, _ := json.Marshal(callReq)
+			_, _ = mcpConn.Write(append(cb, '\n'))
+			reader := bufio.NewReader(mcpConn)
+			line, _ := reader.ReadBytes('\n')
+			var mcpCallRes map[string]any
+			_ = json.Unmarshal(line, &mcpCallRes)
+			_ = mcpConn.Close()
+		}
+
+		// Call missing tool
+		mcpConn, dErr = net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", mcpSrv.Port()))
+		if dErr == nil {
+			callReq := map[string]any{
+				"jsonrpc": "2.0",
+				"id":      102,
+				"method":  "tools/call",
+				"params": map[string]any{
+					"name":      "non_existent_tool",
+					"arguments": map[string]any{},
+				},
+			}
+			cb, _ := json.Marshal(callReq)
+			_, _ = mcpConn.Write(append(cb, '\n'))
 			reader := bufio.NewReader(mcpConn)
 			line, _ := reader.ReadBytes('\n')
 			var mcpCallRes map[string]any
@@ -652,6 +712,103 @@ func TestAntigravityTargetModelSetModel(t *testing.T) {
 	sid2, err := m.getOrCreateSession(ctx, client, "System prompt")
 	require.NoError(t, err)
 	assert.Equal(t, sid, sid2)
+
+	wg.Wait()
+}
+
+func TestAntigravityDirectToolCallAndSessionRetry(t *testing.T) {
+	clientTransport, serverTransport := acp.NewPipePair()
+	t.Cleanup(func() { _ = serverTransport.Close() })
+
+	client := acp.NewClient(clientTransport)
+	defer func() { _ = client.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+
+	go func() {
+		defer wg.Done()
+
+		// 1. Expect session/new
+		msg, err := serverTransport.Receive(ctx)
+		require.NoError(t, err)
+		var req acp.Request
+		_ = json.Unmarshal(msg, &req)
+		assert.Equal(t, "session/new", req.Method)
+
+		newRes, _ := json.Marshal(acp.SessionNewResult{SessionID: "sess-direct-call"})
+		b, _ := json.Marshal(acp.Response{JSONRPC: "2.0", ID: req.ID, Result: newRes})
+		_ = serverTransport.Send(ctx, b)
+
+		// 2. Expect session/prompt -> Send ToolCall notification during prompt
+		msg, err = serverTransport.Receive(ctx)
+		require.NoError(t, err)
+		_ = json.Unmarshal(msg, &req)
+		assert.Equal(t, "session/prompt", req.Method)
+
+		toolCallEvent, _ := json.Marshal(acp.SessionEvent{
+			ToolCall: &acp.ToolCall{
+				ID:        "direct-call-1",
+				Name:      "direct_tool",
+				Arguments: json.RawMessage(`{"key":"value"}`),
+			},
+		})
+		notif := acp.Notification{
+			JSONRPC: "2.0",
+			Method:  "session/event",
+			Params:  toolCallEvent,
+		}
+		nb, _ := json.Marshal(notif)
+		_ = serverTransport.Send(ctx, nb)
+
+		// Prompt reply with tool call
+		promptRes, _ := json.Marshal(acp.SessionPromptResult{
+			Message: acp.PromptMessage{
+				Role: "assistant",
+				ToolCalls: []acp.ToolCall{
+					{
+						ID:        "direct-call-1",
+						Name:      "direct_tool",
+						Arguments: json.RawMessage(`{"key":"value"}`),
+					},
+				},
+			},
+			StopReason: "end_turn",
+		})
+		resp := acp.Response{JSONRPC: "2.0", ID: req.ID, Result: promptRes}
+		b, _ = json.Marshal(resp)
+		_ = serverTransport.Send(ctx, b)
+	}()
+
+	m := &antigravityModel{
+		name:      "antigravity/default",
+		cfg:       config.AntigravityConfig{Model: "default"},
+		client:    client,
+		mcpServer: nil, // no embedded MCP server
+	}
+
+	req := &model.LLMRequest{
+		Contents: []*genai.Content{
+			genai.NewContentFromText("Hello direct tool", genai.RoleUser),
+		},
+	}
+
+	var responses []*model.LLMResponse
+	for resp, err := range m.GenerateContent(ctx, req, false) {
+		require.NoError(t, err)
+		responses = append(responses, resp)
+	}
+
+	require.Len(t, responses, 1)
+	require.NotNil(t, responses[0].Content)
+	require.NotEmpty(t, responses[0].Content.Parts)
+	fc := responses[0].Content.Parts[0].FunctionCall
+	require.NotNil(t, fc)
+	assert.Equal(t, "direct_tool", fc.Name)
+	assert.Equal(t, "value", fc.Args["key"])
 
 	wg.Wait()
 }
