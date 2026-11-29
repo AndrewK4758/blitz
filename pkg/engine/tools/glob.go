@@ -156,7 +156,7 @@ func globWorkspace(ctx interface{ Err() error }, ws *Workspace, in GlobInput) (G
 			// Dot and dependency directories are skipped, as grep does,
 			// unless the pattern names them.
 			name := d.Name()
-			if (strings.HasPrefix(name, ".") || grepSkipDirs[name]) && !patternNames(alts, name) {
+			if (strings.HasPrefix(name, ".") || isGrepSkip(name)) && !patternNames(alts, name) {
 				return fs.SkipDir
 			}
 			return nil

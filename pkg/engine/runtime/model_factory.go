@@ -121,7 +121,7 @@ func ParseModelRef(ref, defaultProvider string) (provider, name string) {
 // so a name typed with capitals is lowered rather than refused. Others
 // (Ollama tags, OpenAI-compatible servers, Azure deployments, Bedrock IDs)
 // may differ by case and are kept as written.
-var lowercaseNames = map[string]bool{"gemini": true, "anthropic": true, "vertex-anthropic": true}
+var lowercaseNames = map[string]bool{"gemini": true, "anthropic": true, "vertex-anthropic": true, "antigravity": true}
 
 const (
 	defaultOpenAIBaseURL = "https://api.openai.com/v1"
@@ -239,6 +239,8 @@ func providerOf(m model.LLM) string {
 	switch m := m.(type) {
 	case *anthropicModel:
 		return "anthropic"
+	case *antigravityModel:
+		return "antigravity"
 	case *apiModel:
 		// The settings the API the gateway's model speaks takes (MDL-107).
 		switch {
@@ -307,6 +309,12 @@ func buildProviderModel(ctx context.Context, cfg *config.Config, provider, model
 
 	case "api":
 		return newAPIModel(ctx, cfg.LLM.API, modelName, pol)
+
+	case "antigravity":
+		return newAntigravityModel(ctx, cfg.LLM.Antigravity, modelName)
+
+	case "claude-acp":
+		return newClaudeACPModel(ctx, cfg.LLM.ClaudeACP, modelName)
 
 	case "enterprise":
 		return newEnterpriseModel(ctx, cfg, modelName, pol)

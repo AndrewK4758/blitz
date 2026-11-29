@@ -27,7 +27,7 @@ import { modelNotice } from "./slashCommands";
 import { publishStatus } from "./status";
 
 /** How providers are named in the menu. */
-const providerNames: Record<string, string> = { gemini: "Gemini", anthropic: "Anthropic", openai: "OpenAI", ollama: "Ollama", bedrock: "Bedrock", azure: "Azure" };
+const providerNames: Record<string, string> = { gemini: "Gemini", anthropic: "Anthropic", openai: "OpenAI", ollama: "Ollama", bedrock: "Bedrock", azure: "Azure", antigravity: "Google Antigravity", "claude-acp": "Claude Code (ACP)" };
 
 /** A provider's name as people know it. */
 export function providerName(p: string): string {

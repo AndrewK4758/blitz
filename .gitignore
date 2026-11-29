@@ -1,3 +1,5 @@
+.blitz 
+
 # A developer's own environment (direnv, dotenv) and Claude Code settings.
 .envrc
 .env
@@ -75,3 +77,9 @@ pnpm-debug.log*
 # The latest release, which the docs workflow writes for the release
 # shortcode (docs/layouts/shortcodes/release.html).
 /docs/data/release.json
+
+# Personal agent overrides
+*.local.md
+BLITZ.local.md
+CLAUDE.local.md
+

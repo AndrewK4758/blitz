@@ -175,3 +175,10 @@ func TestBackgroundLifetimeNotice(t *testing.T) {
 	}
 	<-bp.done
 }
+
+// Default background process lifetime is 24 hours.
+func TestDefaultBackgroundLifetime24h(t *testing.T) {
+	pm := NewProcessManager(0, 0)
+	t.Cleanup(pm.Shutdown)
+	assert.Equal(t, 24*time.Hour, pm.maxLifetime)
+}

@@ -38,7 +38,7 @@ import (
 
 const (
 	defaultMaxBackground     = 8
-	defaultBackgroundLife    = time.Hour
+	defaultBackgroundLife    = 24 * time.Hour
 	backgroundOutputLimit    = 256 * 1024
 	maxFinishedProcsRetained = 16
 )

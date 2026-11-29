@@ -75,7 +75,7 @@ type DialogOpen = "delete" | "promote" | "build" | null;
  * is dropped. extra goes under the categories (Settings' MCP servers);
  * connect opens a new connection for a URL or a file (/connect).
  */
-export function ConnectorsPane({ workspace, onDirty, extra, connect }: { workspace?: string; onDirty?: (dirty: boolean) => void; extra?: ReactNode; connect?: string }) {
+export function ConnectorsPane({ workspace, onDirty, extra, connect, onRestartNeeded }: { workspace?: string; onDirty?: (dirty: boolean) => void; extra?: ReactNode; connect?: string; onRestartNeeded?: () => void }) {
   useLanguage();
   const api = useMemo(() => (workspace ? workspaceApi(workspace) : globalApi), [workspace]);
   const studio = !api.global;
@@ -188,6 +188,7 @@ export function ConnectorsPane({ workspace, onDirty, extra, connect }: { workspa
       const r = await api.save({ previousName: file?.name ?? "", connection, secretValues });
       if (!stamps.current(s)) return void refresh();
       if (r.problems.length || !r.connection) return setProblems(r.problems);
+      if (api.global) onRestartNeeded?.();
       if (isNew) return void (await opened(s, r.connection));
       done(s, t("desktop.connectors.saved", { name: r.connection.name }));
     } catch (e) {
@@ -213,6 +214,7 @@ export function ConnectorsPane({ workspace, onDirty, extra, connect }: { workspa
     const s = stamps.stamp();
     try {
       await api.remove(file);
+      if (api.global) onRestartNeeded?.();
       done(s, t("desktop.connectors.deleted", { name: file.name }));
     } catch (e) {
       snack(message(e), { error: true });
@@ -230,6 +232,7 @@ export function ConnectorsPane({ workspace, onDirty, extra, connect }: { workspa
         if (stamps.current(s)) setProblems(r.problems);
         return;
       }
+      onRestartNeeded?.();
       done(s, t("desktop.connectors.made_global", { name: file.name }));
     } catch (e) {
       if (stamps.current(s)) setProblems([message(e)]);

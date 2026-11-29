@@ -218,3 +218,60 @@ func TestActiveProviders(t *testing.T) {
 	cfg.LLM.Providers = []string{"openai", "ollama"}
 	assert.Equal(t, []string{"openai"}, ConfiguredProviders(cfg), "active and set up")
 }
+
+// Antigravity is listed when configured or answering on this machine.
+func TestListModelsAntigravity(t *testing.T) {
+	was := antigravityAnswers
+	t.Cleanup(func() { antigravityAnswers = was })
+	antigravityAnswers = func(cfg *config.Config) bool { return true }
+
+	cfg := config.DefaultConfig()
+	cfg.LLM.Gemini.APIKey = ""
+	assert.Contains(t, ConfiguredProviders(cfg), "antigravity", "antigravity is configured when it answers")
+
+	got, err := listAntigravityModels(context.Background(), config.AntigravityConfig{Transport: "socket", Model: "custom-agy"})
+	assert.NoError(t, err)
+	assert.Equal(t, []string{"custom-agy"}, got)
+
+	got, err = listAntigravityModels(context.Background(), config.AntigravityConfig{Transport: "socket"})
+	assert.NoError(t, err)
+	assert.Contains(t, got, "gemini-4-hydrogen-high")
+
+	// Binary not found on PATH with custom model fallback
+	got, err = listAntigravityModels(context.Background(), config.AntigravityConfig{Path: "non_existent_agy_binary_9999", Model: "custom-fallback"})
+	assert.NoError(t, err)
+	assert.Equal(t, []string{"custom-fallback"}, got)
+
+	// Binary not found on PATH without model -> error
+	_, err = listAntigravityModels(context.Background(), config.AntigravityConfig{Path: "non_existent_agy_binary_9999"})
+	assert.ErrorContains(t, err, "not found on PATH")
+
+	// Binary found (e.g. "true"), but models output empty -> fallback to defaultAntigravityModels
+	got, err = listAntigravityModels(context.Background(), config.AntigravityConfig{Path: "true", Model: "claude-sonnet-4-6"})
+	assert.NoError(t, err)
+	assert.Equal(t, defaultAntigravityModels, got)
+
+	got, err = listAntigravityModels(context.Background(), config.AntigravityConfig{Path: "true", Model: "custom-model"})
+	assert.NoError(t, err)
+	assert.Equal(t, "custom-model", got[0])
+}
+
+func TestListClaudeACPModels(t *testing.T) {
+	ctx := context.Background()
+
+	// Default models
+	got, err := listClaudeACPModels(ctx, config.ClaudeACPConfig{})
+	assert.NoError(t, err)
+	assert.Equal(t, defaultClaudeACPModels, got)
+
+	// Model in default list
+	got, err = listClaudeACPModels(ctx, config.ClaudeACPConfig{Model: "claude-sonnet-4-6"})
+	assert.NoError(t, err)
+	assert.Equal(t, defaultClaudeACPModels, got)
+
+	// Custom model
+	got, err = listClaudeACPModels(ctx, config.ClaudeACPConfig{Model: "claude-custom-future"})
+	assert.NoError(t, err)
+	assert.Equal(t, "claude-custom-future", got[0])
+	assert.Len(t, got, len(defaultClaudeACPModels)+1)
+}

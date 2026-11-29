@@ -278,3 +278,16 @@ func TestGrepModesAndDefaultLimit(t *testing.T) {
 		assert.Contains(t, errOf(out), "unknown mode")
 	})
 }
+
+func TestIsGrepSkip(t *testing.T) {
+	assert.True(t, isGrepSkip("node_modules"))
+	assert.True(t, isGrepSkip("bazel-bin"))
+	assert.True(t, isGrepSkip("bazel-out"))
+	assert.True(t, isGrepSkip("bazel-custom"))
+	assert.True(t, isGrepSkip(".cache"))
+	assert.True(t, isGrepSkip(".cache_dir"))
+	assert.True(t, isGrepSkip(".venv"))
+	assert.True(t, isGrepSkip("__pycache__"))
+	assert.False(t, isGrepSkip("src"))
+	assert.False(t, isGrepSkip("pkg"))
+}

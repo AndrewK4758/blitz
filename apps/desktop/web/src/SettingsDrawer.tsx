@@ -140,9 +140,12 @@ const entryIcons: Record<EntryId, string> = {
  * Show advanced settings and, with them, the settings file (</>):
  * Settings turns over to show it, as a page's source, and back.
  */
-export function SettingsDrawer({ onClose, initial = "providers", scope: initialScope = "", connect }: { onClose: () => void; initial?: Section; scope?: string; connect?: string }) {
+export function SettingsDrawer({ onClose, initial = "providers", scope: initialScope = "", connect }: { onClose: (restartNeeded: boolean) => void; initial?: Section; scope?: string; connect?: string }) {
   const advanced = useAdvanced();
   const { update, prefs } = useApp();
+  const [restartNeeded, setRestartNeeded] = useState(false);
+  const markRestartNeeded = () => setRestartNeeded(true);
+  const handleClose = () => onClose(restartNeeded);
   const [asked, setSection] = useState<SectionId>(initial === "file" ? "providers" : initial);
   // Whether a section's form holds unsaved changes (Connectors): closing
   // or picking another section asks first, as Studio does.
@@ -183,7 +186,7 @@ export function SettingsDrawer({ onClose, initial = "providers", scope: initialS
     </>
   );
   return (
-    <Drawer title={t("desktop.settings")} icon={mdiCogOutline} onClose={onClose} className="settings-drawer" headerActions={actions} dirty={dirty}>
+    <Drawer title={t("desktop.settings")} icon={mdiCogOutline} onClose={handleClose} className="settings-drawer" headerActions={actions} dirty={dirty}>
       <div className={`settings-flip ${flip.turning}`} onAnimationEnd={flip.turned}>
         <div className="settings" hidden={showFile}>
           <div className="settings-nav list" role="tablist">
@@ -244,16 +247,16 @@ export function SettingsDrawer({ onClose, initial = "providers", scope: initialS
                 <OrgItems kind="skill" />
               </>
             )}
-            {section === "workers" && <WorkersSettings onLeave={onClose} worker={scope} />}
+            {section === "workers" && <WorkersSettings onLeave={handleClose} worker={scope} />}
             {section === "browser" && <BrowserSettings />}
             {section === "personality" && <PersonalitySettings voiceOn={voiceOn} />}
             {section === "voice" && <VoiceSettings />}
             {tabOf(section) === "connectors" && (
               <div className="slide-box">
-                <ConnectorsPane onDirty={setDirty} connect={connect} extra={advanced && <McpSettings embedded />} />
+                <ConnectorsPane onDirty={setDirty} connect={connect} onRestartNeeded={markRestartNeeded} extra={advanced && <McpSettings embedded onRestartNeeded={markRestartNeeded} />} />
               </div>
             )}
-            {section === "workspaces" && <Workspaces onLeave={onClose} />}
+            {section === "workspaces" && <Workspaces onLeave={handleClose} />}
             {section === "permissions" && <PermissionSettings workspace="" />}
             {section === "service" && <Service />}
             {section === "logs" && <LogViewer />}
@@ -263,7 +266,7 @@ export function SettingsDrawer({ onClose, initial = "providers", scope: initialS
         {/* Kept once shown, so turning back and forth keeps what's typed. */}
         {advanced && flip.shown && (
           <div className="settings-file-side" hidden={!showFile}>
-            <FileSection key={scope} scope={scope} />
+            <FileSection key={scope} scope={scope} onRestartNeeded={markRestartNeeded} />
           </div>
         )}
       </div>
@@ -534,9 +537,9 @@ function Appearance() {
 }
 
 // The settings file of the global scope or of an open or known workspace.
-function FileSection({ scope }: { scope: string }) {
+function FileSection({ scope, onRestartNeeded }: { scope: string; onRestartNeeded?: () => void }) {
   const { prefs } = useApp();
-  return <SettingsFile scopes={prefs.workspaces.map((w) => ({ dir: w.dir, name: displayName(w) }))} initial={scope} />;
+  return <SettingsFile scopes={prefs.workspaces.map((w) => ({ dir: w.dir, name: displayName(w) }))} initial={scope} onRestartNeeded={onRestartNeeded} />;
 }
 
 // The workspaces the window knows. An open one's settings are in its

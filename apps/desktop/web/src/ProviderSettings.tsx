@@ -39,11 +39,9 @@ import { ApiProviderForm } from "./ApiProviderForm";
 const keyed3 = ["gemini", "anthropic", "openai"];
 /** The providers that list their models, activated rather than used (spec_061 MOD-40, MOD-42). */
 const menuProviders = ["gemini", "anthropic", "openai", "ollama"];
-const providerNames: Record<string, string> = { gemini: "Gemini", anthropic: "Anthropic", openai: "OpenAI", ollama: "Ollama" };
+const providerNames: Record<string, string> = { gemini: "Gemini", anthropic: "Anthropic", openai: "OpenAI", ollama: "Ollama", antigravity: "Google Antigravity", "claude-acp": "Claude Code (ACP)" };
 /** A provider's name in the list (the api provider's is a description: a custom gateway). */
 const nameOf = (p: string) => (p === "api" ? t("desktop.keys.provider.api") : (providerNames[p] ?? p));
-/** The models a provider's sign-in notes speak of. */
-const modelNames: Record<string, string> = { gemini: "Gemini", anthropic: "Claude" };
 
 const sourceKeys: Record<KeySource, string> = {
   [KeySource.UNSPECIFIED]: "none",
@@ -73,6 +71,9 @@ const methodLabel = (provider: string, m: string) => t(m === "oauth" ? `desktop.
 
 /** Whether a method signs in on Vertex AI (a project and location). */
 const onVertex = (provider: string, m: string) => m === "adc" || (m === "oauth" && provider === "gemini");
+
+/** Logical provider tabs for reduced complexity on screen. */
+export type ProviderTab = "general" | "google" | "anthropic" | "openai" | "ollama" | "org";
 
 /**
  * What the form saves as one change: the provider, the default model, and
@@ -184,28 +185,56 @@ function useKeyCheck(workspace: string, provider: string, method: string, typed:
 const keyCheckDelay = 500;
 
 /**
- * A scope's provider and its sign-in: the global settings (workspace "")
- * or one workspace's own, which override the global ones. The provider,
- * its default model and its key or sign-in are one change, saved together;
- * the chosen provider's form also says where its key comes from, and can
- * secure, remove or point it elsewhere (base URL). Keys go to the OS
- * keychain; the page never sees them.
+ * Maps a provider to its logical settings tab.
+ */
+function tabForProvider(p: string): ProviderTab {
+  switch (p) {
+    case "gemini":
+    case "antigravity":
+      return "google";
+    case "anthropic":
+    case "claude-acp":
+      return "anthropic";
+    case "openai":
+      return "openai";
+    case "ollama":
+      return "ollama";
+    case "api":
+      return "org";
+    default:
+      return "general";
+  }
+}
+
+/**
+ * A scope's provider and its sign-in with logical groupings for General,
+ * Google (Gemini & Antigravity), Anthropic, OpenAI, Ollama, and Organization.
  */
 export function ProviderSettings({ workspace, compact }: { workspace: string; compact?: boolean }) {
   const snack = useSnackbar();
   const advanced = useAdvanced();
+  const [tab, setTab] = useState<ProviderTab>("general");
+  const [googleSubTab, setGoogleSubTab] = useState<"gemini" | "antigravity">("gemini");
+  const [anthropicSubTab, setAnthropicSubTab] = useState<"api" | "acp">("api");
   const [desc, setDesc] = useState<DescribeConfigResponse>();
   const [error, setError] = useState("");
   const [modelError, setModelError] = useState("");
   const [busy, setBusy] = useState(false);
   const [choice, setChoice] = useState<Choice>({ provider: "", model: "", method: "api_key", key: "", projectId: "", location: "", profile: "", api: toApiForm() });
+
+  // Antigravity settings state
+  const [agPath, setAgPath] = useState("agy");
+  const [agTransport, setAgTransport] = useState("stdio");
+  const [agSocket, setAgSocket] = useState("");
+  const [claudePath, setClaudePath] = useState("claude");
+  const [claudeTransport, setClaudeTransport] = useState("stdio");
+  const [claudeSocket, setClaudeSocket] = useState("");
+
   // The chosen provider's own models: the field never offers another's.
   const catalog = useModelCatalog(workspace, choice.provider);
   const [facts, refreshFacts] = useProviderFacts(workspace, desc);
   const keyCheck = useKeyCheck(workspace, choice.provider, choice.method, choice.key);
-  // Connected to an organization, its models are the models (spec_053
-  // EN-20): the page offers its models, and the person's own providers
-  // wait, kept, until they disconnect.
+  // Connected to an organization, its models are the models (spec_053 EN-20).
   const [org, setOrg] = useState<EnterpriseState | null>(null);
   useEffect(() => {
     config.getEnterprise({ check: false }).then(
@@ -232,8 +261,7 @@ export function ProviderSettings({ workspace, compact }: { workspace: string; co
     load(true);
   }, [load]);
 
-  // Runs one change, reloads, and tells the workspaces. A model that still
-  // can't be built is said in the form, where it stays until the next change.
+  // Runs one change, reloads, and tells the workspaces.
   const act = async (f: () => Promise<{ change?: ConfigChange }>, done?: string, fresh?: boolean) => {
     setBusy(true);
     setError("");
@@ -241,7 +269,7 @@ export function ProviderSettings({ workspace, compact }: { workspace: string; co
       const { change } = await f();
       setModelError(change?.modelError ?? "");
       if (done && !change?.modelError) snack(done);
-      refreshModelCatalog(workspace); // a new provider or key lists other models
+      refreshModelCatalog(workspace);
       configChanged({ dir: workspace });
       refreshFacts();
       await load(fresh);
@@ -255,15 +283,10 @@ export function ProviderSettings({ workspace, compact }: { workspace: string; co
   };
 
   if (!desc) return <p className="muted">{error || t("desktop.checking")}</p>;
-  // Connected to an organization, its models; and the providers of their
-  // own its policy allows, below them (EN-35).
   const orgModels = org?.url ? <OrganizationModels workspace={workspace} org={org} desc={desc} onSaved={() => void load()} /> : null;
-  if (org?.url && org.ownProviders.length === 0) return orgModels;
   const allowedOwn = org?.url ? org.ownProviders : null;
   const shownProviders = allowedOwn ? listedProviders.filter((p) => allowedOwn.some((o) => o.provider === p)) : listedProviders;
-  // A provider the policy doesn't allow isn't set up here, though it was
-  // chosen before the organization: the person picks one it allows.
-  const choiceShown = !allowedOwn || shownProviders.some((p) => p === choice.provider);
+
   const keyed = desc.providers.find((p) => p.name === choice.provider);
   const others = authMethods[choice.provider] ?? [];
   const saved = savedChoice(desc, effectiveProvider(desc.provider, workspace));
@@ -271,13 +294,10 @@ export function ProviderSettings({ workspace, compact }: { workspace: string; co
   const modelCheck = checkModelRef(choice.model, catalog, choice.provider || desc.provider);
   const isAPI = choice.provider === "api";
   const apiProblems = isAPI ? apiFormProblems(choice.api) : [];
-  // The gateway's problems show once its form is changed, not on opening it.
   const apiTouched = isAPI && !sameApiForm(choice.api, saved.api);
   const blocked = !!modelCheck.error || apiProblems.length > 0;
-  // A provider that lists its models is saved alone and made active; the
-  // default model is the top's (spec_061 MOD-40, MOD-41). The others (a
-  // gateway, a cloud's deployment) are saved with their model, and used.
   const listsModels = menuProviders.includes(choice.provider);
+
   const save = () =>
     dirty &&
     !busy &&
@@ -296,15 +316,22 @@ export function ProviderSettings({ workspace, compact }: { workspace: string; co
       t("desktop.keys.provider_saved"),
       true,
     );
-  // A row picked: its form, as saved, with its own model.
-  const pick = (p: string, method?: string) => !busy && setChoice({ ...savedChoice(desc, p, savedModel(desc, p, p === saved.provider)), ...(method ? { method } : {}) });
-  // Use: a provider ready as it is becomes the scope's, on the model saved
-  // for it (each provider keeps its own), else its default.
+
+  const pick = (p: string, method?: string) => {
+    if (busy) return;
+    setChoice({ ...savedChoice(desc, p, savedModel(desc, p, p === saved.provider)), ...(method ? { method } : {}) });
+    const targetTab = tabForProvider(p);
+    setTab(targetTab);
+    if (targetTab === "google") {
+      setGoogleSubTab(p === "antigravity" ? "antigravity" : "gemini");
+    } else if (targetTab === "anthropic") {
+      setAnthropicSubTab(p === "claude-acp" ? "acp" : "api");
+    }
+  };
+
   const use = (p: string) =>
     act(() => config.setProvider({ workspace, provider: p, defaultModel: desc.models[p] ?? "" }), p ? t("desktop.keys.now_using", { provider: nameOf(p) }) : t("desktop.keys.now_global"), true);
-  // Activate makes a provider available; Deactivate takes it back, unless
-  // the default model is its (spec_061 MOD-40). With no list, every one
-  // set up is active, so the first change lists them.
+
   const ready = (p: string) => !!facts && providerState(p, facts).ready;
   const isActive = (p: string) => (desc.activeProviders.length ? desc.activeProviders.includes(p) : ready(p));
   const defaultProvider = effectiveProvider(desc.provider, workspace);
@@ -317,6 +344,93 @@ export function ProviderSettings({ workspace, compact }: { workspace: string; co
     const next = on ? [...new Set([...base, p])] : base.filter((x) => x !== p);
     void act(() => config.setConfigValue({ workspace, key: "llm.providers", value: next.join(",") }), t(on ? "desktop.keys.activated" : "desktop.keys.deactivated", { provider: nameOf(p) }));
   };
+
+  const isAntigravityActive = saved.provider === "antigravity" || desc.activeProviders.includes("antigravity");
+  const disableAntigravity = async () => {
+    await act(async () => {
+      if (saved.provider === "antigravity") {
+        await config.setProvider({
+          workspace,
+          provider: "gemini",
+          defaultModel: desc.models["gemini"] ?? "",
+        });
+      }
+      if (desc.activeProviders.includes("antigravity")) {
+        const next = desc.activeProviders.filter((x) => x !== "antigravity");
+        await config.setConfigValue({ workspace, key: "llm.providers", value: next.join(",") });
+      }
+      return { change: undefined };
+    }, t("desktop.keys.deactivated", { provider: nameOf("antigravity") }), true);
+    pick("gemini");
+  };
+
+  const saveAntigravity = async (asActive = false) => {
+    await act(async () => {
+      if (asActive) {
+        await config.setProvider({
+          workspace,
+          provider: "antigravity",
+          defaultModel: choice.provider === "antigravity" && choice.model ? choice.model : desc.models["antigravity"] || "default",
+        });
+      } else if (choice.provider === "antigravity" && choice.model) {
+        await config.setConfigValue({ workspace, key: "llm.antigravity.model", value: choice.model.trim() });
+      }
+      if (agPath && agPath !== "agy") {
+        await config.setConfigValue({ workspace, key: "llm.antigravity.path", value: agPath.trim() });
+      }
+      if (agTransport) {
+        await config.setConfigValue({ workspace, key: "llm.antigravity.transport", value: agTransport });
+      }
+      if (agSocket) {
+        await config.setConfigValue({ workspace, key: "llm.antigravity.socket_path", value: agSocket.trim() });
+      }
+      return { change: undefined };
+    }, t("desktop.keys.provider_saved"), true);
+  };
+
+  const isClaudeACPActive = saved.provider === "claude-acp" || desc.activeProviders.includes("claude-acp");
+  const disableClaudeACP = async () => {
+    await act(async () => {
+      if (saved.provider === "claude-acp") {
+        await config.setProvider({
+          workspace,
+          provider: "anthropic",
+          defaultModel: desc.models["anthropic"] ?? "",
+        });
+      }
+      if (desc.activeProviders.includes("claude-acp")) {
+        const next = desc.activeProviders.filter((x) => x !== "claude-acp");
+        await config.setConfigValue({ workspace, key: "llm.providers", value: next.join(",") });
+      }
+      return { change: undefined };
+    }, t("desktop.keys.deactivated", { provider: nameOf("claude-acp") }), true);
+    pick("anthropic");
+  };
+
+  const saveClaudeACP = async (asActive = false) => {
+    await act(async () => {
+      if (asActive) {
+        await config.setProvider({
+          workspace,
+          provider: "claude-acp",
+          defaultModel: choice.provider === "claude-acp" && choice.model ? choice.model : desc.models["claude-acp"] || "claude-sonnet-4-6",
+        });
+      } else if (choice.provider === "claude-acp" && choice.model) {
+        await config.setConfigValue({ workspace, key: "llm.claude_acp.model", value: choice.model.trim() });
+      }
+      if (claudePath && claudePath !== "claude") {
+        await config.setConfigValue({ workspace, key: "llm.claude_acp.path", value: claudePath.trim() });
+      }
+      if (claudeTransport) {
+        await config.setConfigValue({ workspace, key: "llm.claude_acp.transport", value: claudeTransport });
+      }
+      if (claudeSocket) {
+        await config.setConfigValue({ workspace, key: "llm.claude_acp.socket_path", value: claudeSocket.trim() });
+      }
+      return { change: undefined };
+    }, t("desktop.keys.provider_saved"), true);
+  };
+
   const onEnter = (e: KeyboardEvent) => e.key === "Enter" && save();
   const set = (field: keyof Choice) => (e: { target: { value: string } }) => setChoice({ ...choice, [field]: e.target.value });
   const text = (field: "projectId" | "location" | "profile", label: string, placeholder: string) => (
@@ -325,160 +439,525 @@ export function ProviderSettings({ workspace, compact }: { workspace: string; co
       <input className="input mono" value={choice[field]} placeholder={t(placeholder)} spellCheck={false} disabled={busy} onChange={set(field)} onKeyDown={onEnter} />
     </label>
   );
-  // Simple mode signs in with an API key: the other ways (Google Cloud, an
-  // Anthropic account) and the base URL show with advanced settings, and
-  // whenever the provider already signs in another way.
   const signIn = showsSignIn(advanced, choice.method);
+
+  const providerTabs = [
+    { value: "general" as const, label: t("desktop.keys.tabs.general") },
+    { value: "google" as const, label: t("desktop.keys.tabs.google") },
+    { value: "anthropic" as const, label: t("desktop.keys.tabs.anthropic") },
+    { value: "openai" as const, label: t("desktop.keys.tabs.openai") },
+    { value: "ollama" as const, label: t("desktop.keys.tabs.ollama") },
+    { value: "org" as const, label: t("desktop.keys.tabs.org") },
+  ];
+
   return (
     <div className="stack provider-settings" style={{ gap: 12 }}>
-      {orgModels}
-      {allowedOwn && (
-        <div className="stack own-providers-note" style={{ gap: 4 }}>
-          <span className="t-title-sm">{t("desktop.org.own_title")}</span>
-          <span className="t-body-sm muted">
-            {t("desktop.org.own_allowed", {
-              providers: allowedOwn.map((o) => (o.models.length ? t("desktop.org.own_models", { provider: nameOf(o.provider), models: o.models.join(", ") }) : nameOf(o.provider))).join("; "),
-            })}
-          </span>
-        </div>
-      )}
-      <p className="t-body-sm muted">
-        <Icon path={mdiLockOutline} size="sm" /> {t(workspace ? "desktop.keys.intro_workspace" : "desktop.keys.intro", { store: desc.secretStore })}
-      </p>
-      {!allowedOwn && <DefaultModel workspace={workspace} desc={desc} busy={busy} act={act} />}
-      <div className="list provider-list" role="radiogroup" aria-label={t("desktop.keys.provider")}>
-        {workspace && (
-          <ProviderRow
-            name={t("desktop.keys.use_global")}
-            state={{ key: "global", tone: "none", ready: true }}
-            selected={choice.provider === ""}
-            inUse={saved.provider === ""}
-            busy={busy}
-            onSelect={() => pick("")}
-            onUse={() => use("")}
-          />
-        )}
-        {shownProviders.map((p) => (
-          <ProviderRow
-            key={p}
-            name={nameOf(p)}
-            state={facts ? providerState(p, facts) : { key: "checking", tone: "checking", ready: false }}
-            selected={choice.provider === p}
-            inUse={menuProviders.includes(p) ? isActive(p) : saved.provider === p}
-            active={menuProviders.includes(p)}
-            busy={busy}
-            onSelect={() => pick(p)}
-            onUse={() => (menuProviders.includes(p) ? setActive(p, true) : use(p))}
-            onDeactivate={menuProviders.includes(p) ? () => setActive(p, false) : undefined}
-            onSetUp={(method) => pick(p, method)}
-          />
-        ))}
-      </div>
-      {choiceShown && (
-      <section className={`card provider-choice ${compact ? "compact" : ""}`}>
-        <div className="row" style={{ gap: 8 }}>
-          <span className="t-title-sm spacer">{choice.provider ? nameOf(choice.provider) : t("desktop.keys.use_global")}</span>
-          {keyPages[choice.provider] && (choice.provider === "ollama" ? !facts?.ollama?.running : choice.method === "api_key" && !hasKey(keyed)) && (
-            <Button small icon={mdiOpenInNew} onClick={() => void openURL(keyPages[choice.provider])}>
-              {t(choice.provider === "ollama" ? "desktop.keys.get_ollama" : "desktop.keys.get_key")}
-            </Button>
-          )}
-        </div>
-        {listsModels ? (
-          <MenuModels key={choice.provider} workspace={workspace} provider={choice.provider} desc={desc} busy={busy} act={act} />
-        ) : (
-          <label className="field single">
-            <span className="t-label">{t("desktop.keys.default_model")}</span>
-            <ModelInput
-              value={choice.model}
-              onChange={(model) => setChoice((c) => ({ ...c, model }))}
-              catalog={catalog}
-              provider={choice.provider || desc.provider}
-              placeholder={t(workspace && !choice.provider ? "desktop.keys.use_global" : "desktop.keys.model_placeholder")}
-              disabled={busy}
-              onKeyDown={onEnter}
-            />
-          </label>
-        )}
-        {keyed && others.length > 0 && signIn && (
-          <div className="field">
-            <span className="t-label">{t("desktop.keys.sign_in")}</span>
-            {compact ? (
-              <select className="select" aria-label={t("desktop.keys.sign_in")} value={choice.method} disabled={busy} onChange={set("method")}>
-                {["api_key", ...others].map((m) => (
-                  <option key={m} value={m}>
-                    {methodLabel(choice.provider, m)}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <Segmented
-                small
-                label={t("desktop.keys.sign_in")}
-                value={choice.method}
-                options={["api_key", ...others].map((m) => ({ value: m, label: methodLabel(choice.provider, m) }))}
-                onChange={(method) => !busy && setChoice({ ...choice, method })}
+      <Segmented<ProviderTab>
+        label={t("desktop.keys.provider")}
+        value={tab}
+        onChange={(nextTab) => {
+          setTab(nextTab);
+          if (nextTab === "google" && choice.provider !== "gemini" && choice.provider !== "antigravity") {
+            setGoogleSubTab("gemini");
+            pick("gemini");
+          } else if (nextTab === "anthropic" && choice.provider !== "anthropic" && choice.provider !== "claude-acp") {
+            setAnthropicSubTab("api");
+            pick("anthropic");
+          } else if (nextTab === "openai" && choice.provider !== "openai") pick("openai");
+          else if (nextTab === "ollama" && choice.provider !== "ollama") pick("ollama");
+          else if (nextTab === "org" && choice.provider !== "api") pick("api");
+        }}
+        options={providerTabs}
+      />
+
+      {/* GENERAL TAB */}
+      {tab === "general" && (
+        <div className="stack" style={{ gap: 12 }}>
+          <p className="t-body-sm muted">
+            <Icon path={mdiLockOutline} size="sm" /> {t(workspace ? "desktop.keys.intro_workspace" : "desktop.keys.intro", { store: desc.secretStore })}
+          </p>
+          {!allowedOwn && <DefaultModel workspace={workspace} desc={desc} busy={busy} act={act} />}
+          <div className="list provider-list" role="radiogroup" aria-label={t("desktop.keys.provider")}>
+            {workspace && (
+              <ProviderRow
+                name={t("desktop.keys.use_global")}
+                state={{ key: "global", tone: "none", ready: true }}
+                selected={choice.provider === ""}
+                inUse={saved.provider === ""}
+                busy={busy}
+                onSelect={() => pick("")}
+                onUse={() => use("")}
               />
             )}
+            {shownProviders.map((p) => (
+              <ProviderRow
+                key={p}
+                name={nameOf(p)}
+                state={facts ? providerState(p, facts) : { key: "checking", tone: "checking", ready: false }}
+                selected={choice.provider === p}
+                inUse={menuProviders.includes(p) ? isActive(p) : saved.provider === p}
+                active={menuProviders.includes(p)}
+                busy={busy}
+                onSelect={() => pick(p)}
+                onUse={() => (menuProviders.includes(p) ? setActive(p, true) : use(p))}
+                onDeactivate={
+                  menuProviders.includes(p)
+                    ? () => setActive(p, false)
+                    : p === "antigravity" && isAntigravityActive
+                    ? disableAntigravity
+                    : p === "claude-acp" && isClaudeACPActive
+                    ? disableClaudeACP
+                    : undefined
+                }
+                onSetUp={(method) => pick(p, method)}
+              />
+            ))}
           </div>
-        )}
-        {keyed && onVertex(choice.provider, choice.method) && (
-          <div className="pair even">
-            {text("projectId", "desktop.keys.project", "desktop.keys.project_placeholder")}
-            {text("location", "desktop.keys.location", "desktop.keys.location_placeholder")}
-          </div>
-        )}
-        {keyed && choice.method === "oauth" && choice.provider === "anthropic" && <div className="single">{text("profile", "desktop.keys.profile", "desktop.keys.profile_placeholder")}</div>}
-        {keyed && choice.method === "api_key" && (
-          <label className="field single">
-            <span className="t-label">{t("desktop.keys.key_label", { provider: providerNames[keyed.name] ?? keyed.name })}</span>
-            <input
-              className="input mono"
-              type="password"
-              autoComplete="off"
-              spellCheck={false}
-              value={choice.key}
-              placeholder={t(hasKey(keyed) ? "desktop.keys.key_keep" : "desktop.keys.key_placeholder")}
-              disabled={busy}
-              onChange={set("key")}
-              onKeyDown={onEnter}
-            />
-            {keyCheck && <KeyCheckLine check={keyCheck} />}
-          </label>
-        )}
-        {keyed && choice.method !== "api_key" && (
-          <SignInPanel workspace={workspace} provider={signInProvider(choice.method, choice.provider)} profile={choice.method === "oauth" ? choice.profile : ""} />
-        )}
-        {!keyed && signInProvider("", saved.provider) && <SignInPanel workspace={workspace} provider={signInProvider("", saved.provider)} />}
-        {keyed && choice.method !== "api_key" && (
-          <p className="t-body-sm muted">{t(choice.method === "oauth" && choice.provider === "gemini" ? "desktop.keys.google_oauth_hint" : `desktop.keys.${choice.method}_hint`, { provider: modelNames[choice.provider] ?? choice.provider })}</p>
-        )}
-        {choice.provider === "openai" && <p className="t-body-sm muted">{t("desktop.keys.openai_key_only")}</p>}
-        {choice.provider === "ollama" && <p className="t-body-sm muted">{t("desktop.keys.ollama_limits")}</p>}
-        {isAPI && (
-          <ApiProviderForm
-            form={choice.api}
-            onChange={(api) => setChoice((c) => ({ ...c, api }))}
-            problems={apiTouched ? apiProblems : []}
-            busy={busy}
-            onEnter={onEnter}
-            advanced={advanced}
-            listed={saved.api.baseUrl && saved.api.listsModels ? () => gatewayModels(workspace) : undefined}
-          />
-        )}
-        {isAPI && saved.provider === "api" && saved.api.baseUrl && <MenuModels workspace={workspace} provider="api" desc={desc} busy={busy} act={act} />}
-        {keyed && choice.method === "api_key" && <KeyStatus workspace={workspace} p={keyed} busy={busy} act={act} />}
-        {keyed && !compact && advanced && keyed.name !== "gemini" && <BaseURL workspace={workspace} p={keyed} busy={busy} act={act} />}
-        <div className="row" style={{ justifyContent: "flex-end", gap: 8 }}>
-          <Button small disabled={!dirty || busy} onClick={() => setChoice(saved)}>
-            {t("desktop.file.revert")}
-          </Button>
-          <Button small variant="filled" disabled={!dirty || busy || blocked} onClick={save}>
-            {t(choice.provider !== saved.provider && !listsModels ? "desktop.keys.save_use" : "desktop.keys.save")}
-          </Button>
         </div>
-      </section>
       )}
+
+      {/* GOOGLE TAB (Gemini & Antigravity) */}
+      {tab === "google" && (
+        <div className="stack" style={{ gap: 12 }}>
+          <Segmented<"gemini" | "antigravity">
+            small
+            label={t("desktop.keys.provider")}
+            value={googleSubTab}
+            onChange={(sub) => {
+              setGoogleSubTab(sub);
+              pick(sub);
+            }}
+            options={[
+              { value: "gemini", label: nameOf("gemini") },
+              { value: "antigravity", label: t("desktop.keys.antigravity_title") },
+            ]}
+          />
+
+          {/* Gemini Card */}
+          {googleSubTab === "gemini" && (
+            <section className={`card provider-choice ${compact ? "compact" : ""}`}>
+              <div className="row" style={{ gap: 8, alignItems: "center" }}>
+                <span className="t-title-sm spacer">{nameOf("gemini")}</span>
+                {saved.provider === "gemini" ? (
+                  <Chip className="static" selected icon={mdiCheckCircleOutline}>
+                    {t(menuProviders.includes("gemini") ? "desktop.keys.active" : "desktop.keys.in_use")}
+                  </Chip>
+                ) : (
+                  <Button small variant="tonal" disabled={busy} onClick={() => use("gemini")}>
+                    {t("desktop.keys.use")}
+                  </Button>
+                )}
+                {keyPages["gemini"] && choice.method === "api_key" && !hasKey(desc.providers.find((p) => p.name === "gemini")) && (
+                  <Button small icon={mdiOpenInNew} onClick={() => void openURL(keyPages["gemini"])}>
+                    {t("desktop.keys.get_key")}
+                  </Button>
+                )}
+              </div>
+              {choice.provider === "gemini" && (
+                <>
+                  <MenuModels workspace={workspace} provider="gemini" desc={desc} busy={busy} act={act} />
+                  {keyed && others.length > 0 && signIn && (
+                    <div className="field">
+                      <span className="t-label">{t("desktop.keys.sign_in")}</span>
+                      <Segmented
+                        small
+                        label={t("desktop.keys.sign_in")}
+                        value={choice.method}
+                        options={["api_key", ...others].map((m) => ({ value: m, label: methodLabel("gemini", m) }))}
+                        onChange={(method) => !busy && setChoice({ ...choice, method })}
+                      />
+                    </div>
+                  )}
+                  {keyed && onVertex("gemini", choice.method) && (
+                    <div className="pair even">
+                      {text("projectId", "desktop.keys.project", "desktop.keys.project_placeholder")}
+                      {text("location", "desktop.keys.location", "desktop.keys.location_placeholder")}
+                    </div>
+                  )}
+                  {keyed && choice.method === "api_key" && (
+                    <label className="field single">
+                      <span className="t-label">{t("desktop.keys.key_label", { provider: "Gemini" })}</span>
+                      <input
+                        className="input mono"
+                        type="password"
+                        autoComplete="off"
+                        spellCheck={false}
+                        value={choice.key}
+                        placeholder={t(hasKey(keyed) ? "desktop.keys.key_keep" : "desktop.keys.key_placeholder")}
+                        disabled={busy}
+                        onChange={set("key")}
+                        onKeyDown={onEnter}
+                      />
+                      {keyCheck && <KeyCheckLine check={keyCheck} />}
+                    </label>
+                  )}
+                  {keyed && choice.method !== "api_key" && (
+                    <SignInPanel workspace={workspace} provider={signInProvider(choice.method, "gemini")} profile={choice.method === "oauth" ? choice.profile : ""} />
+                  )}
+                  {keyed && choice.method === "api_key" && <KeyStatus workspace={workspace} p={keyed} busy={busy} act={act} />}
+                  <div className="row" style={{ justifyContent: "flex-end", gap: 8 }}>
+                    <Button small disabled={!dirty || busy} onClick={() => setChoice(saved)}>
+                      {t("desktop.file.revert")}
+                    </Button>
+                    <Button small variant="filled" disabled={!dirty || busy || blocked} onClick={save}>
+                      {t("desktop.keys.save")}
+                    </Button>
+                  </div>
+                </>
+              )}
+            </section>
+          )}
+
+          {/* Antigravity Card */}
+          {googleSubTab === "antigravity" && (
+            <section className={`card provider-choice ${compact ? "compact" : ""}`}>
+              <div className="row" style={{ gap: 8, alignItems: "center" }}>
+                <span className="t-title-sm spacer">{t("desktop.keys.antigravity_title")}</span>
+                <Chip className="static" selected icon={mdiCheckCircleOutline}>
+                  {t("desktop.keys.antigravity_license_tag")}
+                </Chip>
+                {isAntigravityActive ? (
+                  <>
+                    <Chip className="static" selected icon={mdiCheckCircleOutline}>
+                      {t(saved.provider === "antigravity" ? "desktop.keys.in_use" : "desktop.keys.active")}
+                    </Chip>
+                    <Button small variant="text" disabled={busy} onClick={disableAntigravity}>
+                      {t("desktop.keys.deactivate")}
+                    </Button>
+                  </>
+                ) : (
+                  <Button small variant="tonal" disabled={busy} onClick={() => saveAntigravity(true)}>
+                    {t("desktop.keys.use")}
+                  </Button>
+                )}
+              </div>
+              <p className="t-body-sm muted">{t("desktop.keys.antigravity_desc")}</p>
+              <label className="field single">
+                <span className="t-label">{t("desktop.keys.default_model")}</span>
+                <ModelInput
+                  value={choice.provider === "antigravity" ? choice.model : desc.models["antigravity"] || "default"}
+                  onChange={(model) => setChoice((c) => ({ ...c, provider: "antigravity", model }))}
+                  catalog={catalog}
+                  provider="antigravity"
+                  placeholder={t("desktop.keys.model_placeholder")}
+                  disabled={busy}
+                  onKeyDown={onEnter}
+                />
+              </label>
+              <label className="field single">
+                <span className="t-label">{t("desktop.keys.antigravity_path")}</span>
+                <input className="input mono" value={agPath} placeholder={t("desktop.keys.antigravity_path_placeholder")} disabled={busy} onChange={(e) => setAgPath(e.target.value)} />
+              </label>
+              <div className="field single">
+                <span className="t-label">{t("desktop.keys.antigravity_transport")}</span>
+                <select className="select" value={agTransport} disabled={busy} onChange={(e) => setAgTransport(e.target.value)}>
+                  <option value="stdio">{t("desktop.keys.antigravity_transport_stdio")}</option>
+                  <option value="socket">{t("desktop.keys.antigravity_transport_socket")}</option>
+                </select>
+              </div>
+              {agTransport === "socket" && (
+                <label className="field single">
+                  <span className="t-label">{t("desktop.keys.antigravity_socket")}</span>
+                  <input className="input mono" value={agSocket} placeholder={t("desktop.keys.antigravity_socket_placeholder")} disabled={busy} onChange={(e) => setAgSocket(e.target.value)} />
+                </label>
+              )}
+              <div className="row" style={{ justifyContent: "flex-end", gap: 8 }}>
+                <Button small variant="filled" disabled={busy} onClick={() => saveAntigravity(saved.provider === "antigravity")}>
+                  {t("desktop.keys.save")}
+                </Button>
+              </div>
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* ANTHROPIC TAB */}
+      {tab === "anthropic" && (
+        <div className="stack" style={{ gap: 12 }}>
+          <Segmented<"api" | "acp">
+            small
+            label={t("desktop.keys.provider")}
+            value={anthropicSubTab}
+            onChange={(sub) => {
+              setAnthropicSubTab(sub);
+              pick(sub === "api" ? "anthropic" : "claude-acp");
+            }}
+            options={[
+              { value: "api", label: t("desktop.keys.anthropic_api_title") },
+              { value: "acp", label: t("desktop.keys.claude_acp_title") },
+            ]}
+          />
+
+          {/* Claude API Card */}
+          {anthropicSubTab === "api" && (
+            <section className={`card provider-choice ${compact ? "compact" : ""}`}>
+              <div className="row" style={{ gap: 8, alignItems: "center" }}>
+                <span className="t-title-sm spacer">{nameOf("anthropic")}</span>
+                {saved.provider === "anthropic" ? (
+                  <Chip className="static" selected icon={mdiCheckCircleOutline}>
+                    {t(menuProviders.includes("anthropic") ? "desktop.keys.active" : "desktop.keys.in_use")}
+                  </Chip>
+                ) : (
+                  <Button small variant="tonal" disabled={busy} onClick={() => use("anthropic")}>
+                    {t("desktop.keys.use")}
+                  </Button>
+                )}
+                {keyPages["anthropic"] && choice.method === "api_key" && !hasKey(desc.providers.find((p) => p.name === "anthropic")) && (
+                  <Button small icon={mdiOpenInNew} onClick={() => void openURL(keyPages["anthropic"])}>
+                    {t("desktop.keys.get_key")}
+                  </Button>
+                )}
+              </div>
+              <MenuModels workspace={workspace} provider="anthropic" desc={desc} busy={busy} act={act} />
+              {keyed && others.length > 0 && signIn && (
+                <div className="field">
+                  <span className="t-label">{t("desktop.keys.sign_in")}</span>
+                  <Segmented
+                    small
+                    label={t("desktop.keys.sign_in")}
+                    value={choice.method}
+                    options={["api_key", ...others].map((m) => ({ value: m, label: methodLabel("anthropic", m) }))}
+                    onChange={(method) => !busy && setChoice({ ...choice, method })}
+                  />
+                </div>
+              )}
+              {keyed && onVertex("anthropic", choice.method) && (
+                <div className="pair even">
+                  {text("projectId", "desktop.keys.project", "desktop.keys.project_placeholder")}
+                  {text("location", "desktop.keys.location", "desktop.keys.location_placeholder")}
+                </div>
+              )}
+              {keyed && choice.method === "oauth" && <div className="single">{text("profile", "desktop.keys.profile", "desktop.keys.profile_placeholder")}</div>}
+              {keyed && choice.method === "api_key" && (
+                <label className="field single">
+                  <span className="t-label">{t("desktop.keys.key_label", { provider: "Anthropic" })}</span>
+                  <input
+                    className="input mono"
+                    type="password"
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={choice.key}
+                    placeholder={t(hasKey(keyed) ? "desktop.keys.key_keep" : "desktop.keys.key_placeholder")}
+                    disabled={busy}
+                    onChange={set("key")}
+                    onKeyDown={onEnter}
+                  />
+                  {keyCheck && <KeyCheckLine check={keyCheck} />}
+                </label>
+              )}
+              {keyed && choice.method !== "api_key" && (
+                <SignInPanel workspace={workspace} provider={signInProvider(choice.method, "anthropic")} profile={choice.method === "oauth" ? choice.profile : ""} />
+              )}
+              {keyed && choice.method === "api_key" && <KeyStatus workspace={workspace} p={keyed} busy={busy} act={act} />}
+              {keyed && !compact && advanced && <BaseURL workspace={workspace} p={keyed} busy={busy} act={act} />}
+              <div className="row" style={{ justifyContent: "flex-end", gap: 8 }}>
+                <Button small disabled={!dirty || busy} onClick={() => setChoice(saved)}>
+                  {t("desktop.file.revert")}
+                </Button>
+                <Button small variant="filled" disabled={!dirty || busy || blocked} onClick={save}>
+                  {t("desktop.keys.save")}
+                </Button>
+              </div>
+            </section>
+          )}
+
+          {/* Claude Code (ACP) Card */}
+          {anthropicSubTab === "acp" && (
+            <section className={`card provider-choice ${compact ? "compact" : ""}`}>
+              <div className="row" style={{ gap: 8, alignItems: "center" }}>
+                <span className="t-title-sm spacer">{t("desktop.keys.claude_acp_title")}</span>
+                <Chip className="static" selected icon={mdiCheckCircleOutline}>
+                  {t("desktop.keys.claude_acp_license_tag")}
+                </Chip>
+                {isClaudeACPActive ? (
+                  <>
+                    <Chip className="static" selected icon={mdiCheckCircleOutline}>
+                      {t(saved.provider === "claude-acp" ? "desktop.keys.in_use" : "desktop.keys.active")}
+                    </Chip>
+                    <Button small variant="text" disabled={busy} onClick={disableClaudeACP}>
+                      {t("desktop.keys.deactivate")}
+                    </Button>
+                  </>
+                ) : (
+                  <Button small variant="tonal" disabled={busy} onClick={() => saveClaudeACP(true)}>
+                    {t("desktop.keys.use")}
+                  </Button>
+                )}
+              </div>
+              <p className="t-body-sm muted">{t("desktop.keys.claude_acp_desc")}</p>
+              <label className="field single">
+                <span className="t-label">{t("desktop.keys.default_model")}</span>
+                <ModelInput
+                  value={choice.provider === "claude-acp" ? choice.model : desc.models["claude-acp"] || "claude-sonnet-4-6"}
+                  onChange={(model) => setChoice((c) => ({ ...c, provider: "claude-acp", model }))}
+                  catalog={catalog}
+                  provider="claude-acp"
+                  placeholder={t("desktop.keys.model_placeholder")}
+                  disabled={busy}
+                  onKeyDown={onEnter}
+                />
+              </label>
+              <label className="field single">
+                <span className="t-label">{t("desktop.keys.claude_acp_path")}</span>
+                <input className="input mono" value={claudePath} placeholder={t("desktop.keys.claude_acp_path_placeholder")} disabled={busy} onChange={(e) => setClaudePath(e.target.value)} />
+              </label>
+              <div className="field single">
+                <span className="t-label">{t("desktop.keys.claude_acp_transport")}</span>
+                <select className="select" value={claudeTransport} disabled={busy} onChange={(e) => setClaudeTransport(e.target.value)}>
+                  <option value="stdio">{t("desktop.keys.claude_acp_transport_stdio")}</option>
+                  <option value="socket">{t("desktop.keys.claude_acp_transport_socket")}</option>
+                </select>
+              </div>
+              {claudeTransport === "socket" && (
+                <label className="field single">
+                  <span className="t-label">{t("desktop.keys.claude_acp_socket")}</span>
+                  <input className="input mono" value={claudeSocket} placeholder={t("desktop.keys.claude_acp_socket_placeholder")} disabled={busy} onChange={(e) => setClaudeSocket(e.target.value)} />
+                </label>
+              )}
+              <div className="row" style={{ justifyContent: "flex-end", gap: 8 }}>
+                <Button small variant="filled" disabled={busy} onClick={() => saveClaudeACP(saved.provider === "claude-acp")}>
+                  {t("desktop.keys.save")}
+                </Button>
+              </div>
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* OPENAI TAB */}
+      {tab === "openai" && (
+        <section className={`card provider-choice ${compact ? "compact" : ""}`}>
+          <div className="row" style={{ gap: 8, alignItems: "center" }}>
+            <span className="t-title-sm spacer">{nameOf("openai")}</span>
+            {saved.provider === "openai" ? (
+              <Chip className="static" selected icon={mdiCheckCircleOutline}>
+                {t(menuProviders.includes("openai") ? "desktop.keys.active" : "desktop.keys.in_use")}
+              </Chip>
+            ) : (
+              <Button small variant="tonal" disabled={busy} onClick={() => use("openai")}>
+                {t("desktop.keys.use")}
+              </Button>
+            )}
+            {keyPages["openai"] && !hasKey(desc.providers.find((p) => p.name === "openai")) && (
+              <Button small icon={mdiOpenInNew} onClick={() => void openURL(keyPages["openai"])}>
+                {t("desktop.keys.get_key")}
+              </Button>
+            )}
+          </div>
+          <MenuModels workspace={workspace} provider="openai" desc={desc} busy={busy} act={act} />
+          {keyed && (
+            <label className="field single">
+              <span className="t-label">{t("desktop.keys.key_label", { provider: "OpenAI" })}</span>
+              <input
+                className="input mono"
+                type="password"
+                autoComplete="off"
+                spellCheck={false}
+                value={choice.key}
+                placeholder={t(hasKey(keyed) ? "desktop.keys.key_keep" : "desktop.keys.key_placeholder")}
+                disabled={busy}
+                onChange={set("key")}
+                onKeyDown={onEnter}
+              />
+              {keyCheck && <KeyCheckLine check={keyCheck} />}
+            </label>
+          )}
+          {keyed && <KeyStatus workspace={workspace} p={keyed} busy={busy} act={act} />}
+          {keyed && !compact && advanced && <BaseURL workspace={workspace} p={keyed} busy={busy} act={act} />}
+          <div className="row" style={{ justifyContent: "flex-end", gap: 8 }}>
+            <Button small disabled={!dirty || busy} onClick={() => setChoice(saved)}>
+              {t("desktop.file.revert")}
+            </Button>
+            <Button small variant="filled" disabled={!dirty || busy || blocked} onClick={save}>
+              {t("desktop.keys.save")}
+            </Button>
+          </div>
+        </section>
+      )}
+
+      {/* OLLAMA TAB */}
+      {tab === "ollama" && (
+        <section className={`card provider-choice ${compact ? "compact" : ""}`}>
+          <div className="row" style={{ gap: 8, alignItems: "center" }}>
+            <span className="t-title-sm spacer">{nameOf("ollama")}</span>
+            {saved.provider === "ollama" ? (
+              <Chip className="static" selected icon={mdiCheckCircleOutline}>
+                {t(menuProviders.includes("ollama") ? "desktop.keys.active" : "desktop.keys.in_use")}
+              </Chip>
+            ) : (
+              <Button small variant="tonal" disabled={busy} onClick={() => (menuProviders.includes("ollama") ? setActive("ollama", true) : use("ollama"))}>
+                {t("desktop.keys.use")}
+              </Button>
+            )}
+            {keyPages["ollama"] && !facts?.ollama?.running && (
+              <Button small icon={mdiOpenInNew} onClick={() => void openURL(keyPages["ollama"])}>
+                {t("desktop.keys.get_ollama")}
+              </Button>
+            )}
+          </div>
+          <p className="t-body-sm muted">{t("desktop.keys.ollama_limits")}</p>
+          <MenuModels workspace={workspace} provider="ollama" desc={desc} busy={busy} act={act} />
+          {keyed && !compact && advanced && <BaseURL workspace={workspace} p={keyed} busy={busy} act={act} />}
+          <div className="row" style={{ justifyContent: "flex-end", gap: 8 }}>
+            <Button small disabled={!dirty || busy} onClick={() => setChoice(saved)}>
+              {t("desktop.file.revert")}
+            </Button>
+            <Button small variant="filled" disabled={!dirty || busy || blocked} onClick={save}>
+              {t("desktop.keys.save")}
+            </Button>
+          </div>
+        </section>
+      )}
+
+      {/* ORGANIZATION TAB */}
+      {tab === "org" && (
+        <div className="stack" style={{ gap: 12 }}>
+          {orgModels}
+          {allowedOwn && (
+            <div className="stack own-providers-note" style={{ gap: 4 }}>
+              <span className="t-title-sm">{t("desktop.org.own_title")}</span>
+              <span className="t-body-sm muted">
+                {t("desktop.org.own_allowed", {
+                  providers: allowedOwn.map((o) => (o.models.length ? t("desktop.org.own_models", { provider: nameOf(o.provider), models: o.models.join(", ") }) : nameOf(o.provider))).join("; "),
+                })}
+              </span>
+            </div>
+          )}
+          <section className={`card provider-choice ${compact ? "compact" : ""}`}>
+            <div className="row" style={{ gap: 8, alignItems: "center" }}>
+              <span className="t-title-sm spacer">{t("desktop.keys.provider.api")}</span>
+              {saved.provider === "api" ? (
+                <Chip className="static" selected icon={mdiCheckCircleOutline}>
+                  {t("desktop.keys.in_use")}
+                </Chip>
+              ) : (
+                <Button small variant="tonal" disabled={busy} onClick={() => use("api")}>
+                  {t("desktop.keys.use")}
+                </Button>
+              )}
+            </div>
+            <ApiProviderForm
+              form={choice.api}
+              onChange={(api) => setChoice((c) => ({ ...c, provider: "api", api }))}
+              problems={apiTouched ? apiProblems : []}
+              busy={busy}
+              onEnter={onEnter}
+              advanced={advanced}
+              listed={saved.api.baseUrl && saved.api.listsModels ? () => gatewayModels(workspace) : undefined}
+            />
+            {saved.provider === "api" && saved.api.baseUrl && <MenuModels workspace={workspace} provider="api" desc={desc} busy={busy} act={act} />}
+            <div className="row" style={{ justifyContent: "flex-end", gap: 8 }}>
+              <Button small disabled={!dirty || busy} onClick={() => setChoice(saved)}>
+                {t("desktop.file.revert")}
+              </Button>
+              <Button small variant="filled" disabled={!dirty || busy || blocked} onClick={save}>
+                {t("desktop.keys.save")}
+              </Button>
+            </div>
+          </section>
+        </div>
+      )}
+
       {modelError && (
         <p className="card warn row t-body-sm">
           <Icon path={mdiAlertCircleOutline} size="sm" />
@@ -493,8 +972,7 @@ export function ProviderSettings({ workspace, compact }: { workspace: string; co
 type Act = (f: () => Promise<{ change?: ConfigChange }>, done?: string, fresh?: boolean) => Promise<boolean>;
 
 // What can be done about the chosen provider's key, when anything can:
-// secure one written in the file, or remove one kept here (the list says
-// where it comes from).
+// secure one written in the file, or remove one kept here.
 function KeyStatus({ workspace, p, busy, act }: { workspace: string; p: ProviderConfig; busy: boolean; act: Act }) {
   const insecure = p.keySource === KeySource.PLAIN || p.keySource === KeySource.OBFUSCATED;
   const name = providerNames[p.name] ?? p.name;
@@ -525,7 +1003,6 @@ const toneClasses: Record<ProviderState["tone"], string> = { ok: "signin-ok", wa
 /**
  * A provider in the list: where it stands, and what's quickest from
  * there: In use, Use (ready as it is) or Set up (found on this machine).
- * Picking the row opens its form below.
  */
 function ProviderRow({
   name,
@@ -542,9 +1019,7 @@ function ProviderRow({
   name: string;
   state: ProviderState;
   selected: boolean;
-  /** In use, or for a provider that lists its models (active), active. */
   inUse: boolean;
-  /** Its buttons say Activate and Active, not Use and In use (spec_061 MOD-40). */
   active?: boolean;
   busy: boolean;
   onSelect: () => void;
@@ -552,7 +1027,6 @@ function ProviderRow({
   onDeactivate?: () => void;
   onSetUp?: (method: string) => void;
 }) {
-  // The one in use but not set up is what to fix first.
   const tone = inUse && state.tone === "none" ? "warn" : state.tone;
   return (
     <div className={`list-item provider-row ${selected ? "active" : ""}`}>
@@ -590,9 +1064,7 @@ function ProviderRow({
 }
 
 /**
- * The organization's models, while Blitz is connected to its service: the
- * organization as the one provider, and its models to choose the default
- * from ("" for the organization's own default).
+ * The organization's models, while Blitz is connected to its service.
  */
 function OrganizationModels({ workspace, org, desc, onSaved }: { workspace: string; org: EnterpriseState; desc: DescribeConfigResponse; onSaved: () => void }) {
   const snack = useSnackbar();
@@ -707,10 +1179,7 @@ function BaseURL({ workspace, p, busy, act }: { workspace: string; p: ProviderCo
 }
 
 /**
- * The welcome page's card when no provider can be used yet: Blitz needs
- * one before the first message, so it says so before then, with the way
- * to set one up. It goes once any provider is ready (a change in Settings
- * asks again).
+ * The welcome page's card when no provider can be used yet.
  */
 export function ConnectModelCard({ onSetUp }: { onSetUp: () => void }) {
   const [desc, setDesc] = useState<DescribeConfigResponse>();
@@ -719,7 +1188,7 @@ export function ConnectModelCard({ onSetUp }: { onSetUp: () => void }) {
     let live = true;
     config.describeConfig({ workspace: "" }).then(
       (d) => live && setDesc(d),
-      () => undefined, // no card when the settings can't be read: the service says why elsewhere
+      () => undefined,
     );
     return () => {
       live = false;
@@ -749,10 +1218,6 @@ export function ConnectModelCard({ onSetUp }: { onSetUp: () => void }) {
   );
 }
 
-/**
- * What the organization says one of its models can do, and its price
- * (spec_053 EN-21): "Uses tools · Reads images · 200K context · …".
- */
 function modelFacts(m: ListedModel): string {
   const c = m.capabilities;
   const parts: string[] = [];
@@ -765,9 +1230,7 @@ function modelFacts(m: ListedModel): string {
 }
 
 /**
- * The default model (spec_061 MOD-41): one choice of every active
- * provider's models, by provider, which sets the provider and the model
- * together. A model chosen elsewhere that isn't listed stays shown.
+ * The default model: one choice of every active provider's models.
  */
 function DefaultModel({ workspace, desc, busy, act }: { workspace: string; desc: DescribeConfigResponse; busy: boolean; act: Act }) {
   const [list, setList] = useState<ListModelsResponse | null>(null);
@@ -775,7 +1238,6 @@ function DefaultModel({ workspace, desc, busy, act }: { workspace: string; desc:
     config.listModels({ workspace, chatOnly: true, menu: true }).then(setList, () => setList(null));
   }, [workspace, desc]);
   const provider = effectiveProvider(desc.provider, workspace);
-  // The model as provider/name; "" when the provider's own default is used.
   const name = desc.defaultModel || desc.models[provider] || "";
   const current = name.includes("/") || !name ? name : `${provider}/${name}`;
   const refs = list?.providers.flatMap((p) => p.models.map((m) => `${p.provider}/${m.id}`)) ?? [];
@@ -810,17 +1272,12 @@ function DefaultModel({ workspace, desc, busy, act }: { workspace: string; desc:
   );
 }
 
-/** The models the gateway lists with the saved settings (MDL-114); its error when it can't. */
 async function gatewayModels(workspace: string): Promise<string[]> {
   const pm = (await config.listModels({ workspace, providers: ["api"] })).providers.find((p) => p.provider === "api");
   if (pm?.error) throw new Error(pm.error);
   return pm?.models.map((m) => m.id) ?? [];
 }
 
-/**
- * A provider's models in the menus (spec_061 MOD-42): several of all its
- * chat models; none chosen, its latest.
- */
 function MenuModels({ workspace, provider, desc, busy, act }: { workspace: string; provider: string; desc: DescribeConfigResponse; busy: boolean; act: Act }) {
   const [models, setModels] = useState<ListedModel[]>([]);
   useEffect(() => {

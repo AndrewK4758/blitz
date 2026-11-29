@@ -45,4 +45,3 @@ The `browser` tool drove a headless Chrome of its own: nothing to see, and none 
 ## 4. Not in scope
 
 - A chip in the chat that opens a silent view as a tab: the tool calls (and their screenshots) show what it did.
-- Driving the user's own Chrome (an extension and native messaging): left out of v0.8.4.

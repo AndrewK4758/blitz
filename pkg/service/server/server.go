@@ -56,7 +56,7 @@ type Server struct {
 	configDir string      // the settings directory (--config; \"\" for ~/.blitz)
 	started   time.Time   // when New ran
 	program   os.FileInfo // the executable as it was then (nil if unknown)
-	settings  string      // the global settings as they were then (config.SettingsStamp)
+	settings  string      // the global settings as they were then (config.RestartStamp)
 	logDir    string      // where the diagnostic log is written ("": off)
 	shutdown  func()      // stops the service, for Shutdown (nil: it can't)
 	sched     *scheduler  // nil: workers aren't run
@@ -111,7 +111,7 @@ func New(open Opener, opts ...Option) *Server {
 	for _, o := range opts {
 		o(s)
 	}
-	s.settings = config.SettingsStamp(config.GlobalSettingsFiles(s.configDir))
+	s.settings = config.RestartStamp(s.configDir)
 	return s
 }
 

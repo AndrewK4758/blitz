@@ -20,10 +20,10 @@
 import type { ListModelsResponse } from "./gen/blitz/v1/config_pb";
 
 /** Providers a "provider/" prefix may name. */
-export const knownProviders = ["gemini", "anthropic", "openai", "ollama", "bedrock", "azure", "vertex-anthropic", "api", "enterprise"];
+export const knownProviders = ["gemini", "anthropic", "openai", "ollama", "bedrock", "azure", "vertex-anthropic", "api", "enterprise", "antigravity", "claude-acp"];
 
 /** Providers whose model names are always lowercase. */
-const lowercaseProviders = new Set(["gemini", "anthropic", "vertex-anthropic"]);
+const lowercaseProviders = new Set(["gemini", "anthropic", "vertex-anthropic", "antigravity", "claude-acp"]);
 
 /**
  * Splits "provider/model" as the service does: a prefix counts only when

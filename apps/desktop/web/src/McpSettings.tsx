@@ -37,7 +37,7 @@ import { Button, Dialog, Icon, IconButton, Segmented, Switch, useSnackbar } from
  * alone and Edit in Settings (Studio never changes what other workspaces
  * use); a trusted project's are shown as they are.
  */
-export function McpSettings({ embedded, workspace = "" }: { embedded?: boolean; workspace?: string } = {}) {
+export function McpSettings({ embedded, workspace = "", onRestartNeeded }: { embedded?: boolean; workspace?: string; onRestartNeeded?: () => void } = {}) {
   const snack = useSnackbar();
   const [configs, setConfigs] = useState<MCPServerConfig[]>([]);
   const [path, setPath] = useState("");
@@ -66,6 +66,7 @@ export function McpSettings({ embedded, workspace = "" }: { embedded?: boolean; 
     try {
       snack(await run());
       configChanged({ dir: workspace });
+      if (!workspace) onRestartNeeded?.();
       await load();
       return true;
     } catch (e) {

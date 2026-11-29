@@ -205,6 +205,22 @@ func TestCreateRenameDelete(t *testing.T) {
 	assert.ErrorIs(t, err, fs.ErrNotExist, "delete missing: %v", err)
 }
 
+func TestClutterDirAndPath(t *testing.T) {
+	assert.True(t, isClutterDir("node_modules"))
+	assert.True(t, isClutterDir("bazel-bin"))
+	assert.True(t, isClutterDir("bazel-mybuild"))
+	assert.True(t, isClutterDir(".cache"))
+	assert.True(t, isClutterDir(".cache_dir"))
+	assert.False(t, isClutterDir("src"))
+	assert.False(t, isClutterDir("pkg"))
+
+	assert.True(t, isClutterPath("node_modules/foo/index.js"))
+	assert.True(t, isClutterPath("src/bazel-bin/out.a"))
+	assert.True(t, isClutterPath(".cache/sub/data"))
+	assert.False(t, isClutterPath("src/main.go"))
+	assert.False(t, isClutterPath("pkg/engine/files.go"))
+}
+
 // The agent is told once about the user's edits, and the note isn't shown
 // as part of the user's prompt.
 func TestUserEditsReachTheNextTurn(t *testing.T) {
@@ -475,8 +491,8 @@ func TestFindFilesInARepository(t *testing.T) {
 	assert.Equal(t, "renamed", entry(t, l, "new.go").Git)
 }
 
-// A listing past its limit says so, and the limit counts files kept: dot
-// and blocked paths left out don't use it up (N26 engine-top-1#14).
+// A listing past its limit says so, and the limit counts files kept: dot,
+// blocked and clutter paths left out don't use it up (N26 engine-top-1#14).
 func TestFilesTruncated(t *testing.T) {
 	was := maxWalked
 	maxWalked = 3
@@ -485,6 +501,9 @@ func TestFilesTruncated(t *testing.T) {
 	ctx := context.Background()
 	write(t, w.Dir(), ".hidden/a", "x")
 	write(t, w.Dir(), ".hidden/b", "x")
+	write(t, w.Dir(), "node_modules/pkg/a.js", "x")
+	write(t, w.Dir(), "__pycache__/mod.pyc", "x")
+	write(t, w.Dir(), "bazel-bin/out.bin", "x")
 	write(t, w.Dir(), "a.go", "x")
 	write(t, w.Dir(), "b.go", "x")
 	_, err := w.FindFiles(ctx, "", 10)

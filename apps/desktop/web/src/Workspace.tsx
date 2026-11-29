@@ -279,7 +279,9 @@ export function Workspace({
   // shelf never floats over the others: in a narrow window they all shrink
   // to their minimums, and it can be minimized to the rail.
   const chatMax = (w: number) => w - (prefs.files ? filesWidth : 56) - 400;
-  const chatWidth = panelWidth(prefs.chat_width, Math.max(380, Math.min(520, Math.round(win * 0.32))), 320, chatMax(win));
+  const pinnedWidth = prefs.chat_sidebar_pinned ? 280 : 0;
+  const chatWidth = panelWidth(prefs.chat_width, Math.max(380, Math.min(520, Math.round(win * 0.32))), 320, Math.max(320, chatMax(win) - pinnedWidth));
+  const effectiveChatWidth = chatWidth + pinnedWidth;
   // The chat or the editor expanded over the other (each one's button), to
   // read a long answer or a file at full width; the other stays as it
   // was, hidden behind a rail that says it's there, until it's shrunk
@@ -374,15 +376,15 @@ export function Workspace({
         )}
         {chatWide && <PaneRail side="left" icon={mdiCodeBraces} name={t("desktop.pane.editor")} label={t("desktop.pane.show_editor", { n: editor.tabs.length })} badge={editor.tabs.length} onShow={() => setWide("")} />}
         {editorWide && <PaneRail side="right" icon={mdiMessageTextOutline} name={t("desktop.pane.chat")} label={t("desktop.pane.show_chat")} waiting={!!activity[dir]?.waiting} onShow={() => setWide("")} />}
-        <aside hidden={editorWide} className={`chat-panel ${chatCenter ? "center" : ""}`} style={chatCenter ? undefined : { width: chatWidth }} aria-label={t("desktop.view.chat")}>
+        <aside hidden={editorWide} className={`chat-panel ${chatCenter ? "center" : ""}`} style={chatCenter ? undefined : { width: effectiveChatWidth }} aria-label={t("desktop.view.chat")}>
           {!chatCenter && (
             <ResizeHandle
-              width={chatWidth}
+              width={effectiveChatWidth}
               edge="left"
-              min={320}
+              min={320 + pinnedWidth}
               max={() => chatMax(window.innerWidth)}
               label={t("desktop.chat.resize")}
-              onResize={(w) => update((p) => ({ ...p, chat_width: w }))}
+              onResize={(w) => update((p) => ({ ...p, chat_width: Math.max(320, w - pinnedWidth) }))}
             />
           )}
           <FileLinksProvider dir={dir} refresh={touched + tick}>

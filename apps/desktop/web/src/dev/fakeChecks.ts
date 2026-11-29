@@ -285,6 +285,10 @@ const settable = [
   "llm.anthropic.base_url",
   "llm.openai.model",
   "llm.openai.base_url",
+  "llm.antigravity.model",
+  "llm.antigravity.path",
+  "llm.antigravity.transport",
+  "llm.antigravity.socket_path",
   "audio.model",
   "audio.voice",
   "images.model",
@@ -348,6 +352,7 @@ export function configValueProblem(key: string, value: string): string {
   const kind = typed[key];
   if (!settable.includes(key) && !kind) return `${JSON.stringify(key)} isn't one of the settings set this way (${[...settable, ...Object.keys(typed)].sort().join(", ")}); edit the file for the rest`;
   if (key === "llm.provider" && value && !providers.includes(value)) return `unknown provider ${JSON.stringify(value)} (${providers.slice(0, -1).join(", ")} or ${providers.at(-1)})`;
+  if (key === "llm.antigravity.transport" && value && value !== "stdio" && value !== "socket") return `${key} is stdio or socket, not ${JSON.stringify(value)}`;
   const auth = /^llm\.(.+)\.auth$/.exec(key);
   if (auth) {
     const why = authProblem(auth[1], value);

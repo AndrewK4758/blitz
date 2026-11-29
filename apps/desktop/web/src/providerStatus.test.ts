@@ -45,6 +45,10 @@ describe("providerState", () => {
     ["Ollama still being asked", "ollama", facts([], { ollama: undefined }), { key: "checking", tone: "checking", ready: false }],
     ["a gateway", "api", facts([], { gateway: "https://gw.example.com" }), { key: "gateway", params: { url: "https://gw.example.com" }, tone: "ok", ready: true }],
     ["no gateway", "api", facts([]), { key: "not_set", tone: "none", ready: false }],
+    ["Antigravity license", "antigravity", { ...facts([]), desc: create(DescribeConfigResponseSchema, { provider: "antigravity" }) }, { key: "antigravity_license", tone: "ok", ready: true }],
+    ["Antigravity not set", "antigravity", facts([]), { key: "not_set", tone: "none", ready: false }],
+    ["Claude ACP license", "claude-acp", { ...facts([]), desc: create(DescribeConfigResponseSchema, { provider: "claude-acp" }) }, { key: "claude_acp_license", tone: "ok", ready: true }],
+    ["Claude ACP not set", "claude-acp", facts([]), { key: "not_set", tone: "none", ready: false }],
   ])("%s", (_, provider, f, want) => {
     expect(providerState(provider, f)).toEqual(want);
   });

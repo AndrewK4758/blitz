@@ -27,6 +27,7 @@ import { ApprovalCard, QuestionCard } from "./conversation/ApprovalCards";
 import { Composer } from "./conversation/Composer";
 import { executeSlashCommand } from "./conversation/executeSlashCommand";
 import { DeleteSessionsDialog, EmptyState, ForceRewindDialog, SessionBar } from "./conversation/SessionChrome";
+import { HistoryContent } from "./HistoryMenu";
 import { TaskList } from "./conversation/StatusCards";
 import { useAttachments } from "./conversation/useAttachments";
 import { useBackgroundTasks } from "./conversation/useBackgroundTasks";
@@ -478,82 +479,102 @@ export function Conversation({
           <span className="t-title">{t("desktop.drop")}</span>
         </div>
       )}
-      <SessionBar
-        session={session}
-        list={list}
-        running={running}
-        onNew={newSession}
-        onLoad={load}
-        onRename={rename}
-        onDelete={setDeleting}
-        expand={expand}
-        reasoning={{ open: reasoningOpen, toggle: () => setReasoningOpen((o) => !o) }}
-      />
-      <div className="chat-scroll" ref={scroller} onScroll={onScroll}>
-        <ShellRunContext.Provider value={putShell}>
-          <div className="chat-column">
-            {modelProblem && (
-              <div className="card warn row">
-                <Icon path={mdiAlertCircleOutline} />
-                <span style={{ flex: 1 }}>{t("desktop.model_unavailable", { reason: plainReason(modelProblem) })}</span>
-                <Button small onClick={onSettingsChanged}>
-                  {t("desktop.model_check_again")}
-                </Button>
-                <Button small variant="tonal" onClick={() => openSettings({ section: "providers" })}>
-                  {t("desktop.model_set_up")}
-                </Button>
+      <div className="chat-layout">
+        <div className="chat-main">
+          <SessionBar
+            session={session}
+            list={list}
+            running={running}
+            onNew={newSession}
+            onLoad={load}
+            onRename={rename}
+            onDelete={setDeleting}
+            expand={expand}
+            reasoning={{ open: reasoningOpen, toggle: () => setReasoningOpen((o) => !o) }}
+            sidebar={{
+              pinned: prefs.chat_sidebar_pinned,
+              toggle: () => update((p) => ({ ...p, chat_sidebar_pinned: !p.chat_sidebar_pinned })),
+            }}
+          />
+          <div className="chat-scroll" ref={scroller} onScroll={onScroll}>
+            <ShellRunContext.Provider value={putShell}>
+              <div className="chat-column">
+                {modelProblem && (
+                  <div className="card warn row">
+                    <Icon path={mdiAlertCircleOutline} />
+                    <span style={{ flex: 1 }}>{t("desktop.model_unavailable", { reason: plainReason(modelProblem) })}</span>
+                    <Button small onClick={onSettingsChanged}>
+                      {t("desktop.model_check_again")}
+                    </Button>
+                    <Button small variant="tonal" onClick={() => openSettings({ section: "providers" })}>
+                      {t("desktop.model_set_up")}
+                    </Button>
+                  </div>
+                )}
+                <RepoCodeNotice dir={dir} />
+                {projectWaiting > 0 && (
+                  <div className="card warn row">
+                    <Icon path={mdiAlertCircleOutline} />
+                    <span style={{ flex: 1 }}>{tn("desktop.project.bar", projectWaiting)}</span>
+                    <Button small onClick={onReviewProject}>
+                      {t("desktop.project.review")}
+                    </Button>
+                  </div>
+                )}
+                {empty && <EmptyState dir={dir} name={name} onDraft={setDraft} onSend={(text) => void submit(text)} onOpen={(id) => void load(id)} />}
+                <ConversationStream
+                  shown={shown}
+                  running={running}
+                  turnStart={turnStart}
+                  dir={dir}
+                  sessionId={session?.id ?? ""}
+                  answers={answers}
+                  stopShell={stopShell}
+                  rewind={rewind}
+                  setDraft={setDraft}
+                />
+                {running && !pending && (
+                  <div className="working">
+                    <Icon path={mdiProgressClock} className="pulse" />
+                    <span className="muted">{t("desktop.working")}</span>
+                  </div>
+                )}
+                <div className="pending" ref={pendingRef}>
+                  {pending?.kind === "approval" && <ApprovalCard req={pending.req} onDecide={decide} />}
+                  {pending?.kind === "question" && <QuestionCard q={pending.q} onAnswer={answer} />}
+                  {taskRequests.map((r) =>
+                    r.approval ? (
+                      <ApprovalCard key={r.id} who={r.who} req={r.approval} autoFocus={false} onDecide={(decision) => answerTask(r, { decision })} />
+                    ) : (
+                      <QuestionCard key={r.id} who={r.who} q={r.question!} autoFocus={false} onAnswer={(text) => answerTask(r, { text })} />
+                    ),
+                  )}
+                </div>
+                {error && (
+                  <div className="card error row">
+                    <Icon path={mdiAlertCircleOutline} />
+                    <span className="spacer">{error}</span>
+                    <IconButton icon={mdiClose} label={t("desktop.dismiss")} small onClick={() => setError("")} />
+                  </div>
+                )}
               </div>
-            )}
-            <RepoCodeNotice dir={dir} />
-            {projectWaiting > 0 && (
-              <div className="card warn row">
-                <Icon path={mdiAlertCircleOutline} />
-                <span style={{ flex: 1 }}>{tn("desktop.project.bar", projectWaiting)}</span>
-                <Button small onClick={onReviewProject}>
-                  {t("desktop.project.review")}
-                </Button>
-              </div>
-            )}
-            {empty && <EmptyState dir={dir} name={name} onDraft={setDraft} onSend={(text) => void submit(text)} onOpen={(id) => void load(id)} />}
-            <ConversationStream
-              shown={shown}
-              running={running}
-              turnStart={turnStart}
-              dir={dir}
-              sessionId={session?.id ?? ""}
-              answers={answers}
-              stopShell={stopShell}
-              rewind={rewind}
-              setDraft={setDraft}
-            />
-            {running && !pending && (
-              <div className="working">
-                <Icon path={mdiProgressClock} className="pulse" />
-                <span className="muted">{t("desktop.working")}</span>
-              </div>
-            )}
-            <div className="pending" ref={pendingRef}>
-              {pending?.kind === "approval" && <ApprovalCard req={pending.req} onDecide={decide} />}
-              {pending?.kind === "question" && <QuestionCard q={pending.q} onAnswer={answer} />}
-              {taskRequests.map((r) =>
-                r.approval ? (
-                  <ApprovalCard key={r.id} who={r.who} req={r.approval} autoFocus={false} onDecide={(decision) => answerTask(r, { decision })} />
-                ) : (
-                  <QuestionCard key={r.id} who={r.who} q={r.question!} autoFocus={false} onAnswer={(text) => answerTask(r, { text })} />
-                ),
-              )}
-            </div>
-            {error && (
-              <div className="card error row">
-                <Icon path={mdiAlertCircleOutline} />
-                <span className="spacer">{error}</span>
-                <IconButton icon={mdiClose} label={t("desktop.dismiss")} small onClick={() => setError("")} />
-              </div>
-            )}
+            </ShellRunContext.Provider>
           </div>
-        </ShellRunContext.Provider>
+          {dockEl && visible ? createPortal(dock, dockEl) : dock}
+        </div>
+        {prefs.chat_sidebar_pinned && (
+          <aside className="chat-sidebar" aria-label={t("desktop.chat.history")}>
+            <HistoryContent
+              list={list}
+              current={session?.id}
+              onLoad={load}
+              onDelete={setDeleting}
+              pinned={true}
+              onTogglePin={() => update((p) => ({ ...p, chat_sidebar_pinned: false }))}
+            />
+          </aside>
+        )}
       </div>
-      {dockEl && visible ? createPortal(dock, dockEl) : dock}
       {reasoningOpen && visible && (
         <ReasoningDrawer
           dir={dir}

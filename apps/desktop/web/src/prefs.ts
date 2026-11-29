@@ -40,6 +40,8 @@ export interface Prefs {
   workspaces: WorkspacePrefs[];
   active?: string;
   show_thoughts: boolean;
+  /** Whether the chat session history sidebar is pinned open beside the conversation. */
+  chat_sidebar_pinned: boolean;
   density: "comfortable" | "compact";
   /** Where the chat input sits: under the conversation, or pinned across the window's foot. */
   composer: "panel" | "pinned";
@@ -99,6 +101,7 @@ export const defaultPrefs: Prefs = {
   theme: "system",
   workspaces: [],
   show_thoughts: false,
+  chat_sidebar_pinned: false,
   density: "comfortable",
   composer: "pinned",
   notifications: "on",
@@ -159,6 +162,7 @@ export function normalizePrefs(raw: unknown): Prefs {
     workspaces,
     active,
     show_thoughts: r.show_thoughts === true,
+    chat_sidebar_pinned: r.chat_sidebar_pinned === true,
     density: pick(r.density, ["comfortable", "compact"] as const, "comfortable"),
     composer: pick(r.composer, ["panel", "pinned"] as const, "pinned"),
     notifications: pick(r.notifications, ["on", "off"] as const, "on"),

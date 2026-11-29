@@ -179,7 +179,7 @@ const DefaultGoalMaxContinues = 20
 // LLMConfig holds provider configurations for LLM backends.
 type LLMConfig struct {
 	// Provider is the model provider: gemini, openai, anthropic, ollama,
-	// bedrock, azure, vertex-anthropic or api.
+	// bedrock, azure, vertex-anthropic, api or antigravity.
 	Provider string `toml:"provider"`
 	// MaxRetries is how often a failed model request is retried (rate
 	// limits, overload, 5xx, connection errors), with exponential backoff
@@ -202,13 +202,43 @@ type LLMConfig struct {
 	// chosen (spec_061_models MOD-40); none: every provider set up.
 	Providers []string `toml:"providers"`
 
-	Gemini    GeminiConfig    `toml:"gemini"`
-	OpenAI    OpenAIConfig    `toml:"openai"`
-	Ollama    OllamaConfig    `toml:"ollama"`
-	Anthropic AnthropicConfig `toml:"anthropic"`
-	Bedrock   BedrockConfig   `toml:"bedrock"`
-	Azure     AzureConfig     `toml:"azure"`
-	API       APIConfig       `toml:"api"`
+	Gemini      GeminiConfig      `toml:"gemini"`
+	OpenAI      OpenAIConfig      `toml:"openai"`
+	Ollama      OllamaConfig      `toml:"ollama"`
+	Anthropic   AnthropicConfig   `toml:"anthropic"`
+	Bedrock     BedrockConfig     `toml:"bedrock"`
+	Azure       AzureConfig       `toml:"azure"`
+	API         APIConfig         `toml:"api"`
+	Antigravity AntigravityConfig `toml:"antigravity"`
+	ClaudeACP   ClaudeACPConfig   `toml:"claude_acp"`
+}
+
+// AntigravityConfig holds settings for Google Antigravity via Agent Client Protocol (ACP).
+type AntigravityConfig struct {
+	// Path is the path to the Antigravity or agy binary (default: "agy").
+	Path string `toml:"path"`
+	// Transport is the ACP transport: "stdio" (default) or "socket".
+	Transport string `toml:"transport"`
+	// SocketPath is the Unix domain socket path when Transport is "socket".
+	SocketPath string `toml:"socket_path"`
+	// Model is the default Antigravity model (e.g. "default", "gemini-pro").
+	Model string `toml:"model"`
+	// Args are arguments passed to Path in stdio mode (default: ["acp"]).
+	Args []string `toml:"args"`
+}
+
+// ClaudeACPConfig holds settings for Claude via Agent Client Protocol (ACP).
+type ClaudeACPConfig struct {
+	// Path is the path to the Claude or claude binary (default: "claude").
+	Path string `toml:"path"`
+	// Transport is the ACP transport: "stdio" (default) or "socket".
+	Transport string `toml:"transport"`
+	// SocketPath is the Unix domain socket path when Transport is "socket".
+	SocketPath string `toml:"socket_path"`
+	// Model is the default Claude ACP model (e.g. "default", "claude-sonnet-4-6").
+	Model string `toml:"model"`
+	// Args are arguments passed to Path in stdio mode (default: ["--acp"]).
+	Args []string `toml:"args"`
 }
 
 // BedrockConfig holds settings for Claude on Amazon Bedrock. Credentials
@@ -692,6 +722,9 @@ type ToolsConfig struct {
 	// BackgroundAgentMaxCostUSD stops a background task that has cost more
 	// (0: no cap).
 	BackgroundAgentMaxCostUSD float64 `toml:"background_agent_max_cost_usd"`
+	// BackgroundProcessTimeout stops a background shell process that runs longer
+	// (a Go duration such as "24h" or "1h"; default "24h").
+	BackgroundProcessTimeout string `toml:"background_process_timeout"`
 	// Provider lets models use their provider's own tools (web search, web
 	// fetch, code execution) in place of Blitz's, where they have them
 	// (spec_056 CA-80); false keeps Blitz's. Unset: on.
@@ -1003,9 +1036,10 @@ func DefaultConfig() *Config {
 			AutoApproveCommands: false,
 			MaxParallel:         8,
 
-			MaxBackgroundAgents:     DefaultMaxBackgroundAgents,
-			BackgroundAgentTimeout:  DefaultBackgroundAgentTimeout,
-			BackgroundAgentMaxTurns: DefaultBackgroundAgentMaxTurns,
+			MaxBackgroundAgents:      DefaultMaxBackgroundAgents,
+			BackgroundAgentTimeout:   DefaultBackgroundAgentTimeout,
+			BackgroundAgentMaxTurns:  DefaultBackgroundAgentMaxTurns,
+			BackgroundProcessTimeout: DefaultBackgroundProcessTimeout,
 		},
 		Session: SessionConfig{
 			StorageDir: filepath.Join(homeDir, ".blitz", "sessions"),

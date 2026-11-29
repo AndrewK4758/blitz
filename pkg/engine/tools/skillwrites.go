@@ -70,7 +70,7 @@ func copyWorkspace(ws *Workspace) (*wsCopy, error) {
 		}
 		rel, _ := filepath.Rel(root, p)
 		if d.IsDir() {
-			if d.Name() == ".git" && p != root {
+			if (d.Name() == ".git" || isGrepSkip(d.Name())) && p != root {
 				return filepath.SkipDir
 			}
 			if _, blocked := ws.KeptFromModel(p); blocked && p != root {

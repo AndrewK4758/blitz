@@ -38,10 +38,35 @@ const (
 
 // grepSkipDirs are directory names never descended into (in addition to dot-dirs).
 var grepSkipDirs = map[string]bool{
-	"node_modules": true,
-	"vendor":       true,
-	"target":       true,
-	"__pycache__":  true,
+	"node_modules":   true,
+	"vendor":         true,
+	"target":         true,
+	"build":          true,
+	"dist":           true,
+	"out":            true,
+	"__pycache__":    true,
+	".venv":          true,
+	"venv":           true,
+	"env":            true,
+	".tox":           true,
+	".cache":         true,
+	".pytest_cache":  true,
+	".mypy_cache":    true,
+	".ruff_cache":    true,
+	".gradle":        true,
+	".next":          true,
+	".nuxt":          true,
+	"coverage":       true,
+	".terraform":     true,
+	"bazel-out":      true,
+	"bazel-bin":      true,
+	"bazel-testlogs": true,
+	"bazel-blitz":    true,
+}
+
+// isGrepSkip reports whether a directory name should be skipped by file tools.
+func isGrepSkip(name string) bool {
+	return grepSkipDirs[name] || strings.HasPrefix(name, "bazel-") || strings.HasPrefix(name, ".cache")
 }
 
 // GrepMatch holds a single search match.
@@ -215,7 +240,7 @@ func grepSearch(ctx context.Context, ws *Workspace, input GrepInput) (grepResult
 		d := e.Entry
 		if d.IsDir() {
 			// Never skip the starting directory itself (its name may be ".").
-			if !e.IsRoot && (strings.HasPrefix(d.Name(), ".") || grepSkipDirs[d.Name()]) {
+			if !e.IsRoot && (strings.HasPrefix(d.Name(), ".") || isGrepSkip(d.Name())) {
 				return fs.SkipDir
 			}
 			return nil
