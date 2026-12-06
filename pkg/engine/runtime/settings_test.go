@@ -75,11 +75,11 @@ func lookupOf(m map[string]config.ModelSettings) settingsLookup {
 
 func TestEachFallbackModelGetsItsOwnSettings(t *testing.T) {
 	primary := &recorder{name: "gemini-3.8-flash", failing: true}
-	backup := &recorder{name: "gpt-5"}
+	backup := &recorder{name: "gpt-4.1"}
 	chain := newFallbackModel([]model.LLM{withModelSettings(primary, "gemini"), withModelSettings(backup, "openai")})
 	ctx := withSettingsLookup(context.Background(), lookupOf(map[string]config.ModelSettings{
 		"gemini-3.8-flash": {Temperature: ptr(0.9), Seed: ptr(7)},
-		"gpt-5":            {TopP: ptr(0.5), Seed: ptr(7)}, // OpenAI can't take a seed
+		"gpt-4.1":          {TopP: ptr(0.5), Seed: ptr(7)}, // OpenAI can't take a seed
 	}))
 	global := &genai.GenerateContentConfig{Temperature: genai.Ptr[float32](0.2), MaxOutputTokens: 8192}
 	for _, err := range chain.GenerateContent(ctx, &model.LLMRequest{Config: global}, false) {
@@ -125,20 +125,66 @@ func TestSettingSupported(t *testing.T) {
 	}{
 		{"gemini", "gemini-3.8-flash", "seed", true},
 		{"gemini", "gemini-3.8-flash", "top_p", true},
+		{"gemini", "gemini-3.8-flash", "reasoning_effort", true},
+		{"gemini", "gemini-3.8-flash", "thinking_budget", true},
+		{"gemini", "gemini-4-argon", "reasoning_effort", true},
+		{"gemini", "gemini-2.5-pro", "reasoning_effort", false},
+		{"gemini", "gemini-2.5-pro", "thinking_budget", true},
+		{"gemini", "gemini-2.0-flash", "thinking_budget", false},
+		{"gemini", "gemini-2.0-flash", "reasoning_effort", false},
+		{"gemini", "models/gemini-3.8-flash", "reasoning_effort", true},
+		{"vertex", "gemini-3-pro", "seed", true},
 		{"openai", "gpt-5", "seed", false},
+		{"openai", "gpt-5", "temperature", false},
+		{"openai", "gpt-5", "top_p", false},
+		{"openai", "gpt-5", "reasoning_effort", true},
+		{"openai", "gpt-5", "thinking_budget", true},
+		{"openai", "gpt-5.4-pro", "temperature", false},
+		{"openai", "o3-mini", "temperature", false},
+		{"openai", "gpt-4.1", "temperature", true},
+		{"openai", "gpt-4.1", "top_p", true},
+		{"openai", "gpt-4.1", "reasoning_effort", false},
+		{"openai", "gpt-4.1", "thinking_budget", false},
+		{"openai", "gpt-4o", "temperature", true},
+		{"openai", "gpt-4o", "thinking_budget", false},
+		{"ollama", "qwen2.5-coder:7b", "seed", false},
 		{"ollama", "qwen2.5-coder:7b", "temperature", true},
+		{"ollama", "qwen2.5-coder:7b", "top_p", true},
+		{"ollama", "qwen2.5-coder:7b", "reasoning_effort", true},
+		{"ollama", "qwen2.5-coder:7b", "thinking_budget", true},
 		{"anthropic", "claude-sonnet-5", "temperature", false},
-		{"anthropic", "claude-haiku-4-5", "temperature", true},
-		{"anthropic", "claude-haiku-4-5", "top_p", false},
 		{"anthropic", "claude-sonnet-5", "max_tokens", true},
 		{"anthropic", "claude-sonnet-5", "seed", false},
 		{"anthropic", "claude-opus-5-5", "reasoning_effort", true},
+		{"anthropic", "claude-opus-5-5", "thinking_budget", true},
+		{"anthropic", "claude-sonnet-4-7", "temperature", false},
+		{"anthropic", "claude-sonnet-4-7", "reasoning_effort", true},
+		{"anthropic", "claude-opus-4-7", "temperature", false},
+		{"anthropic", "claude-opus-4-6", "temperature", true},
+		{"anthropic", "claude-opus-4-6", "reasoning_effort", true},
+		{"anthropic", "claude-opus-4-6", "top_p", false},
+		{"anthropic", "claude-haiku-4-5", "temperature", true},
+		{"anthropic", "claude-haiku-4-5", "top_p", false},
 		{"anthropic", "claude-haiku-4-5", "reasoning_effort", false},
 		{"anthropic", "claude-haiku-4-5", "thinking_budget", true},
 		{"anthropic", "claude-3-5-haiku", "thinking_budget", false},
-		{"gemini", "gemini-2.5-pro", "reasoning_effort", false},
-		{"gemini", "models/gemini-3.8-flash", "reasoning_effort", true},
-		{"openai", "gpt-5", "reasoning_effort", true},
+		{"bedrock", "us.anthropic.claude-opus-4-7-v1:0", "temperature", false},
+		{"bedrock", "us.anthropic.claude-opus-4-7-v1:0", "seed", false},
+		{"bedrock", "us.anthropic.claude-opus-4-7-v1:0", "reasoning_effort", true},
+		{"vertex-anthropic", "claude-sonnet-4-7@20260101", "temperature", false},
+		{"vertex-anthropic", "claude-sonnet-4-6@20260101", "temperature", true},
+		{"azure", "claude-opus-4-7", "temperature", false},
+		{"azure", "claude-opus-4-7", "top_p", false},
+		{"azure", "gpt-5", "temperature", false},
+		{"azure", "gpt-4.1", "temperature", true},
+		{"azure", "gpt-4.1", "seed", false},
+		{"api", "anthropic/claude-opus-4.7", "temperature", false},
+		{"api", "anthropic/claude-opus-4.7", "top_p", false},
+		{"api", "google/gemini-3-pro", "seed", true},
+		{"api", "openai/gpt-5", "temperature", false},
+		{"enterprise", "claude-opus-5", "temperature", false},
+		{"enterprise", "gpt-4.1", "temperature", true},
+		{"openai", "gpt-4.1", "unknown_key", false},
 	}
 	for _, c := range cases {
 		got := SettingSupported(c.provider, c.model, c.key)
@@ -161,7 +207,11 @@ func TestSettingApplies(t *testing.T) {
 		{"anthropic", "claude-sonnet-5", budget(0), true},
 		{"anthropic", "claude-haiku-4-5", budget(0), true},
 		{"anthropic", "claude-3-5-haiku", budget(2048), false},
+		{"bedrock", "us.anthropic.claude-opus-5-5-v1:0", budget(0), false},
 		{"gemini", "gemini-3.8-flash", budget(0), true},
+		{"gemini", "gemini-2.5-pro", budget(0), false},
+		{"gemini", "gemini-2.5-pro", budget(2048), true},
+		{"gemini", "gemini-2.5-flash", budget(0), true},
 	}
 	for _, c := range cases {
 		t.Run(c.model+"/"+fmt.Sprint(*c.s.ThinkingBudget), func(t *testing.T) {
@@ -366,8 +416,57 @@ func TestAgentModelSettingsWin(t *testing.T) {
 
 // Settings for providers Blitz doesn't map are passed on as written.
 func TestSettingSupportedUnknownProvider(t *testing.T) {
-	assert.True(t, SettingSupported("bedrock", "x", "seed"))
+	assert.True(t, SettingSupported("custom", "x", "seed"))
+	assert.False(t, SettingSupported("bedrock", "x", "seed"))
 	assert.False(t, SettingSupported("gemini", "models/gemini-2.5-pro", "reasoning_effort"))
+}
+
+// Global temperature/top_p from Blitz.Temperature (0.2) is stripped upfront
+// for Sampling: false models across all providers without changing the shared
+// request config.
+func TestGlobalTemperatureStrippedForNonSamplingModels(t *testing.T) {
+	tempLearned(t)
+	cases := []struct {
+		provider   string
+		configured string
+		model      string
+		keepsTemp  bool
+	}{
+		{"openai", "openai", "gpt-5.4-pro", false},
+		{"openai", "openai", "gpt-5", false},
+		{"openai", "openai", "o3-mini", false},
+		{"openai", "openai", "codex-mini-latest", false},
+		{"openai", "azure", "gpt-5", false},
+		{"anthropic", "azure", "claude-opus-4-7", false},
+		{"anthropic", "anthropic", "claude-opus-5", false},
+		{"anthropic", "anthropic", "claude-opus-4-7", false},
+		{"anthropic", "anthropic", "claude-sonnet-4-7", false},
+		{"anthropic", "bedrock", "us.anthropic.claude-opus-4-7-v1:0", false},
+		{"anthropic", "vertex-anthropic", "claude-sonnet-4-7@20260101", false},
+		{"anthropic", "api", "anthropic/claude-opus-4.7", false},
+		{"openai", "api", "openai/gpt-5", false},
+		{"openai", "openai", "gpt-4.1", true},
+		{"anthropic", "anthropic", "claude-haiku-4-5", true},
+		{"gemini", "gemini", "gemini-3.8-flash", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.configured+"/"+tc.model, func(t *testing.T) {
+			rec := &recorder{name: tc.model}
+			m := &settingsModel{inner: rec, provider: tc.provider, configured: tc.configured}
+			global := &genai.GenerateContentConfig{
+				Temperature: genai.Ptr[float32](0.2),
+				TopP:        genai.Ptr[float32](0.9),
+			}
+			for _, err := range m.GenerateContent(context.Background(), &model.LLMRequest{Config: global}, false) {
+				require.NoError(t, err)
+			}
+			got := rec.last(t)
+			assert.Equal(t, tc.keepsTemp, got.Temperature != nil, "temperature")
+			assert.Equal(t, tc.keepsTemp, got.TopP != nil, "top_p")
+			assert.NotNil(t, global.Temperature, "shared request unchanged")
+			assert.NotNil(t, global.TopP, "shared request unchanged")
+		})
+	}
 }
 
 // A Gemini model that thinks is asked for its thought summaries, as a

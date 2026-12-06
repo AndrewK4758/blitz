@@ -2,6 +2,7 @@
 name: helios
 display_name: "Helios"
 description: "The Universal Constructor - creates dynamic tools, scripts, and capabilities on demand"
+tier: "mid"
 agency_level: "high"
 tools:
   - universal_constructor

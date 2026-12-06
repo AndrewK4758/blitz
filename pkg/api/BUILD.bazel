@@ -36,6 +36,7 @@ go_library(
         "specs.go",
         "suggestions.go",
         "tasks.go",
+        "tiers.go",
         "turn.go",
         "version.go",
         "workers.go",

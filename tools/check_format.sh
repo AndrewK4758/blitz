@@ -14,8 +14,8 @@
 # limitations under the License.
 
 # Fails when a Go file isn't gofmt'd, a BUILD file isn't what Gazelle
-# would write, or a source file lacks the license header. Uses Bazel's
-# own Go.
+# would write, or a source file lacks the license header (.agents/specs/002
+# TOOL-05). Uses Bazel's own Go.
 #   tools/check_format.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."

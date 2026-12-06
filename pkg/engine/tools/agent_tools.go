@@ -76,6 +76,9 @@ type InvokeAgentInput struct {
 	// Isolation runs a background task in its own git worktree.
 	Isolation  string `json:"isolation,omitempty" jsonschema:"worktree: run the background task in its own git worktree and branch, so its changes don't touch the user's checkout and can be reviewed and merged"`
 	Background *bool  `json:"background,omitempty" jsonschema:"Run the agent in the background as a task and return at once with its task_id; its result reaches you when it finishes (task_output reads it before). Nothing it would need to ask the user about runs. Use for independent work: reviews, research, long test runs"`
+	// Tier overrides the delegated agent's frontmatter tier when model tiering
+	// is enabled (Implements: TIER-03).
+	Tier string `json:"tier,omitempty" jsonschema:"Optional model tier override when model tiering is enabled: lightweight, mid, or frontier"`
 }
 
 // InvokeAgentOutput holds result of invoking an agent.
@@ -107,6 +110,11 @@ func NewInvokeAgentTool(registry *agents.Registry, hooks *Hooks) (tool.Tool, err
 			if strings.TrimSpace(input.Prompt) == "" {
 				return fail("prompt must not be empty")
 			}
+			tier := strings.ToLower(strings.TrimSpace(input.Tier))
+			if tier != "" && !agents.ValidTier(tier) {
+				return fail(fmt.Sprintf("tier %q: must be one of %s", input.Tier, strings.Join(agents.Tiers, ", ")))
+			}
+			callCtx := WithInvokeTier(ctx, tier)
 			background := spec.Background // the agent's default
 			if input.Background != nil {
 				background = *input.Background
@@ -129,7 +137,7 @@ func NewInvokeAgentTool(registry *agents.Registry, hooks *Hooks) (tool.Tool, err
 				case isUnattended(ctx):
 					return fail("background tasks can't be started from a background task or an unattended run; invoke the agent without background")
 				}
-				t, err := runner.StartTask(ctx, input.AgentName, input.Prompt, isolation)
+				t, err := runner.StartTask(callCtx, input.AgentName, input.Prompt, isolation)
 				if err != nil {
 					return fail(err.Error())
 				}
@@ -142,7 +150,7 @@ func NewInvokeAgentTool(registry *agents.Registry, hooks *Hooks) (tool.Tool, err
 			if invoker == nil {
 				return fail("subagent delegation is not available in this session")
 			}
-			res, err := invoker(ctx, input.AgentName, input.Prompt)
+			res, err := invoker(callCtx, input.AgentName, input.Prompt)
 			if err != nil {
 				return fail(fmt.Sprintf("subagent failed: %v", err))
 			}

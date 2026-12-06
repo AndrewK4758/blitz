@@ -103,6 +103,7 @@ var Commands = []*Command{
 	{Name: "model", Group: "help.group.agents", Usage: "[name] [--new] | --refresh", Help: "help.model", Args: []Source{SrcModels}, Flags: []string{"--new", "--refresh"}},
 	{Name: "model_settings", Group: "help.group.agents", Usage: "[<model> [key=value…|reset]]", Help: "help.model_settings", Args: []Source{SrcModelSettings}},
 	{Name: "optimize", Group: "help.group.agents", Usage: "[status|on|off|coding|general] [tokens N] [filler on|off]", Help: "help.optimize", Choices: []string{"status", "on", "off", "coding", "general", "tokens", "filler"}},
+	{Name: "tiers", Group: "help.group.agents", Usage: "[status|on|off|lightweight <model>|mid <model>|frontier <model>|escalate on|off|compress on|off|verify on|off]", Help: "help.tiers", Choices: []string{"status", "on", "off", "lightweight", "mid", "frontier", "escalate", "compress", "verify"}},
 	{Name: "pin_model", Aliases: []string{"pin"}, Group: "help.group.agents", Usage: "[<agent> <model>]", Help: "help.pin", Args: []Source{SrcAgents, SrcModels}},
 	{Name: "personality", Group: "help.group.agents", Usage: "[name]", Help: "help.personality", Args: []Source{SrcPersonalities}},
 	{Name: "style", Group: "help.group.agents", Usage: "[name]", Help: "help.style", Args: []Source{SrcStyles}},

@@ -36,20 +36,21 @@ import (
 
 // Kinds of audit entries.
 const (
-	KindSession    = "session_start"
-	KindPrompt     = "prompt"
-	KindToolCall   = "tool_call"
-	KindToolResult = "tool_result"
-	KindApproval   = "approval"
-	KindDenial     = "denial"
-	KindHook       = "hook"
-	KindRule       = "rule"      // a rule's verdict on a prompt or an answer (spec_041_gates)
-	KindGuardrail  = "guardrail" // a guardrail's decision on a prompt, a tool call, a result or an answer
-	KindUndo       = "undo"
-	KindAttachment = "attachment"  // an image sent to the model: path and hash only
-	KindUserShell  = "user_shell"  // a command the user ran with "!" (not an agent action)
-	KindUserSearch = "user_search" // a web search the user ran with /search web
-	KindTurnEnd    = "turn_end"    // a turn that didn't finish: stopped, or at a limit (Decision)
+	KindSession     = "session_start"
+	KindPrompt      = "prompt"
+	KindToolCall    = "tool_call"
+	KindToolResult  = "tool_result"
+	KindApproval    = "approval"
+	KindDenial      = "denial"
+	KindHook        = "hook"
+	KindRule        = "rule"      // a rule's verdict on a prompt or an answer (spec_041_gates)
+	KindGuardrail   = "guardrail" // a guardrail's decision on a prompt, a tool call, a result or an answer
+	KindUndo        = "undo"
+	KindAttachment  = "attachment"   // an image sent to the model: path and hash only
+	KindUserShell   = "user_shell"   // a command the user ran with "!" (not an agent action)
+	KindUserSearch  = "user_search"  // a web search the user ran with /search web
+	KindTurnEnd     = "turn_end"     // a turn that didn't finish: stopped, or at a limit (Decision)
+	KindTaskOutcome = "task_outcome" // end-to-end cost, calls, and outcome of a finished turn or sub-agent (TIER-13)
 )
 
 // Decisions on a KindPrompt and a KindTurnEnd entry.

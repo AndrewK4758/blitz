@@ -35,7 +35,8 @@ import (
 const DefaultMaxFileSize int64 = config.DefaultMaxFileSizeBytes
 
 var (
-	// ErrOutsideWorkspace is returned when a path is not under any sandbox root.
+	// ErrOutsideWorkspace is returned when a path is not under any sandbox root
+	// (.agents/specs/003 SEC-03).
 	ErrOutsideWorkspace = errors.New("path is outside the workspace")
 	// ErrReadOnlyPath is returned when writing under a read-only root.
 	ErrReadOnlyPath = errors.New("path is read-only")

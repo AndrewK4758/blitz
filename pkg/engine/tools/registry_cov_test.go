@@ -132,3 +132,18 @@ func TestRegistryWiresEventHooks(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(b), `"message":"waiting"`)
 }
+
+// TestGetAllToolsSorted verifies GetAllTools returns tools sorted
+// deterministically by Name() for stable prompt-cache tool declarations.
+func TestGetAllToolsSorted(t *testing.T) {
+	cfg := testRegistryConfig(t)
+	r, err := NewRegistry(cfg, nil, nil)
+	require.NoError(t, err)
+	defer r.Close()
+
+	all := r.GetAllTools()
+	require.NotEmpty(t, all)
+	for i := 1; i < len(all); i++ {
+		assert.Less(t, all[i-1].Name(), all[i].Name(), "GetAllTools must be sorted by Name()")
+	}
+}

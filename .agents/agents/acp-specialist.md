@@ -2,6 +2,7 @@
 name: acp-specialist
 display_name: ACP Specialist
 description: Specialist for Agent Client Protocol (ACP) transports, runtime adapters, and daemon-client tool routing
+tier: mid
 tools:
   - read_file
   - list_files

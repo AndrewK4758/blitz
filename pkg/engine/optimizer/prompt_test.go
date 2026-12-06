@@ -36,6 +36,8 @@ func TestStripFiller(t *testing.T) {
 		// Openers at every sentence, not just the first.
 		{"Fix the race. Could you also add a test? Please keep it short.", "Fix the race. also add a test? keep it short."},
 		{"first line\nI need you to check the second", "first line\ncheck the second"},
+		{"Hi there!\nCould you please fix the bug?", "fix the bug?"},
+		{"Good morning,\r\nPlease check main.go:12. Thanks!", "check main.go:12."},
 		// Sign-offs ending a line, and a closing ", please".
 		{"Fix it. Thanks!", "Fix it."},
 		{"Fix it.\nThanks so much in advance!\nMore", "Fix it.\n\nMore"},
@@ -117,11 +119,14 @@ func TestOptimizeCodingProtects(t *testing.T) {
 		{"tilde fence", "~~~\n  a   \n~~~", "~~~\n  a   \n~~~"},
 		{"longer closing fence", "````\nx   \n`````\nafter   ", "````\nx   \n`````\nafter"},
 		{"tag block", "<added-content kind=\"file\">\nkeep   \n</added-content>", "<added-content kind=\"file\">\nkeep   \n</added-content>"},
+		{"nested tag block", "<div>\n<div>\nkeep   \n</div>\nstill inside   \n</div>\nafter   ", "<div>\n<div>\nkeep   \n</div>\nstill inside   \n</div>\nafter"},
 		{"unclosed tag is text", "<b>   \nnot closed   ", "<b>\nnot closed"},
 		{"unclosed backtick protects its line", "run `go test   ", "run `go test   "},
 		{"span closes on the same run length", "a ``x ` y`` b   ", "a ``x ` y`` b"},
 		{"space before a span stays", "keep `a` space", "keep `a` space"},
 		{"java trace", "    at com.x.Main(Main.java:3)   ", "    at com.x.Main(Main.java:3)   "},
+		{"indented at prose is not a trace", "  at the top of the file   ", "  at the top of the file"},
+		{"prose mentioning file:line strips filler", "Please check main.go:12 and fix it. Thanks!   ", "check main.go:12 and fix it."},
 		{"python trace", "Traceback (most recent call last):   ", "Traceback (most recent call last):   "},
 		{"carriage returns stay", "line  \r\nnext", "line\r\nnext"},
 		{"filler after a block", "```\nPlease\n```\nPlease keep", "```\nPlease\n```\nkeep"},

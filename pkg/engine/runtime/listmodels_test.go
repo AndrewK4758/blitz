@@ -18,6 +18,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -254,6 +256,24 @@ func TestListModelsAntigravity(t *testing.T) {
 	got, err = listAntigravityModels(context.Background(), config.AntigravityConfig{Path: "true", Model: "custom-model"})
 	assert.NoError(t, err)
 	assert.Equal(t, "custom-model", got[0])
+
+	// An "antigravity" GUI IDE launcher on PATH must never be executed or
+	// used as a fallback for "agy".
+	binDir := t.TempDir()
+	marker := filepath.Join(binDir, "launched")
+	launcher := filepath.Join(binDir, "antigravity")
+	require.NoError(t, os.WriteFile(launcher, []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o755))
+	t.Setenv("PATH", binDir)
+	_, err = listAntigravityModels(context.Background(), config.AntigravityConfig{})
+	assert.ErrorContains(t, err, `antigravity binary "agy" not found on PATH`)
+	_, statErr := os.Stat(marker)
+	assert.True(t, os.IsNotExist(statErr), "GUI launcher must not be executed as fallback")
+
+	got, err = listAntigravityModels(context.Background(), config.AntigravityConfig{Path: launcher})
+	assert.NoError(t, err)
+	assert.Equal(t, defaultAntigravityModels, got)
+	_, statErr = os.Stat(marker)
+	assert.True(t, os.IsNotExist(statErr), "GUI launcher must not be executed with 'models'")
 }
 
 func TestListClaudeACPModels(t *testing.T) {
@@ -274,4 +294,18 @@ func TestListClaudeACPModels(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, "claude-custom-future", got[0])
 	assert.Len(t, got, len(defaultClaudeACPModels)+1)
+
+	// setUpProviders detects claude-acp via provider, path, or socket_path.
+	for name, edit := range map[string]func(*config.Config){
+		"provider":    func(c *config.Config) { c.LLM.Provider = "claude-acp" },
+		"path":        func(c *config.Config) { c.LLM.ClaudeACP.Path = "/usr/local/bin/claude" },
+		"socket_path": func(c *config.Config) { c.LLM.ClaudeACP.SocketPath = "/tmp/claude.sock" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := config.DefaultConfig()
+			cfg.LLM.Gemini.APIKey = ""
+			edit(cfg)
+			assert.Contains(t, ConfiguredProviders(cfg), "claude-acp")
+		})
+	}
 }

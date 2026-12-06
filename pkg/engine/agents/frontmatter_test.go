@@ -303,3 +303,69 @@ func TestAgentSkills(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, spec.Skills, again.Skills)
 }
+
+// TestAgentTierFrontmatter verifies valid, empty, and invalid tier frontmatter
+// values and confirms all 12 built-in agents declare their role-aligned tier
+// (Implements: TIER-02).
+func TestAgentTierFrontmatter(t *testing.T) {
+	cases := []struct {
+		name    string
+		tier    string
+		want    string
+		wantErr string
+	}{
+		{name: "empty tier is valid", tier: "", want: ""},
+		{name: "lightweight", tier: TierLightweight, want: TierLightweight},
+		{name: "mid", tier: TierMid, want: TierMid},
+		{name: "frontier", tier: TierFrontier, want: TierFrontier},
+		{name: "unknown tier rejected", tier: "fast", wantErr: "tier:"},
+		{name: "uppercase tier rejected", tier: "Mid", wantErr: "tier:"},
+		{name: "whitespace tier rejected", tier: " mid ", wantErr: "tier:"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			front := "---\nname: test-agent\n"
+			if tc.tier != "" {
+				front += "tier: \"" + tc.tier + "\"\n"
+			}
+			front += "---\nprompt\n"
+			spec, err := ParseMarkdownSpec([]byte(front))
+			if tc.wantErr != "" {
+				assert.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, spec.Tier)
+		})
+	}
+
+	assert.True(t, ValidTier(TierLightweight))
+	assert.True(t, ValidTier(TierMid))
+	assert.True(t, ValidTier(TierFrontier))
+	assert.False(t, ValidTier(""))
+	assert.False(t, ValidTier("turbo"))
+
+	reg, err := NewRegistry()
+	require.NoError(t, err)
+	wantBuiltin := map[string]string{
+		"web-retriever":   TierLightweight,
+		"agent-creator":   TierLightweight,
+		"blitz":           TierMid,
+		"coder":           TierMid,
+		"qa":              TierMid,
+		"helios":          TierMid,
+		"project-setup":   TierMid,
+		"harness-reflect": TierMid,
+		"harness-update":  TierMid,
+		"planning-agent":  TierFrontier,
+		"project-spec":    TierFrontier,
+		"model-judge":     TierFrontier,
+	}
+	for name, wantTier := range wantBuiltin {
+		t.Run("builtin/"+name, func(t *testing.T) {
+			a, ok := reg.Get(name)
+			require.True(t, ok, "built-in agent %s missing", name)
+			assert.Equal(t, wantTier, a.Tier)
+		})
+	}
+}

@@ -112,12 +112,16 @@ type Workspace struct {
 	modelsMu    sync.Mutex
 	models      *api.ModelList
 	modelsUntil time.Time
-	plugins     []plugins.Loaded
-	noticeMu    sync.Mutex
-	notices     map[string][]string // background processes' notices waiting, by session
-	styleMu     sync.Mutex
-	style       string // the output style ("": [ui] style, else none)
-	personality string // the personality's name ("": default), under styleMu
+	// listedModels caches gateway model IDs (api/enterprise) for tier
+	// auto-matching without per-turn network calls (Implements: TIER-04, TIER-11).
+	listedMu     sync.RWMutex
+	listedModels []string
+	plugins      []plugins.Loaded
+	noticeMu     sync.Mutex
+	notices      map[string][]string // background processes' notices waiting, by session
+	styleMu      sync.Mutex
+	style        string // the output style ("": [ui] style, else none)
+	personality  string // the personality's name ("": default), under styleMu
 	// appendPrompt is added to the instructions for this run
 	// (--append-system-prompt).
 	appendPrompt string
@@ -468,6 +472,10 @@ func Open(ctx context.Context, cfg *config.Config, o Options) (*Workspace, error
 		runtime.WithProjectTrusted(w.project.Loaded),
 		runtime.WithSecrets(w.expandSecrets),
 		runtime.WithGuard(guard{w}), // guardrails at every step (spec_041_gates)
+		runtime.WithTierBuilder(func(ctx context.Context, ref string) (model.LLM, error) {
+			return w.newModel(ctx, w.settings(), ref)
+		}),
+		runtime.WithListedModels(w.listedModelIDs),
 	)...)
 	if err != nil {
 		w.Close()
@@ -479,6 +487,7 @@ func Open(ctx context.Context, cfg *config.Config, o Options) (*Workspace, error
 		return tools.HookInfo{TranscriptPath: w.storage.TranscriptPath(session), PermissionMode: string(w.tools.Hooks().Mode()), Agent: w.engine.ActiveAgent()}
 	}
 	w.bgCtx, w.bgStop = context.WithCancel(context.Background())
+	w.refreshGatewayModels()
 	w.settingsWatch = w.watchSettings() // its reloads stop with bgCtx
 	w.tools.SetSearcher(w.Search)
 	w.openSearch(ctx)

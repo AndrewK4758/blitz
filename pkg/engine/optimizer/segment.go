@@ -44,7 +44,7 @@ var (
 	// <added-content …> Blitz wraps pasted content in.
 	tagOpenRE = regexp.MustCompile(`^[ \t]*<([a-zA-Z][a-zA-Z0-9_-]*)(?:\s[^>]*)?>[ \t]*$`)
 	// traceRE is a stack-trace or compiler-location line.
-	traceRE = regexp.MustCompile(`^\s*(?:goroutine \d+|panic:|Traceback \(most recent call last\)|File ".*", line \d+)|^\s+at\s|\S\.[A-Za-z]{1,5}:\d+`)
+	traceRE = regexp.MustCompile(`^\s*(?:goroutine \d+|panic:|Traceback \(most recent call last\)|File ".*", line \d+|\S+\.[A-Za-z]{1,5}:\d+)|^\s+at\s+\S+.*[(:]\d+`)
 	// pathRE is a line that is only a file path.
 	pathRE = regexp.MustCompile(`^\s*[~.]?[\w.@+-]*[/\\][\w.@+/\\-]*\s*$`)
 )
@@ -106,9 +106,17 @@ func closeFence(lines []string, i int, open string) int {
 // or 0 when none does (then the opening line is ordinary text).
 func closeTag(lines []string, i int, name string) int {
 	closing := "</" + name + ">"
+	depth := 1
 	for j := i + 1; j < len(lines); j++ {
 		if strings.TrimSpace(lines[j]) == closing {
-			return j + 1
+			depth--
+			if depth == 0 {
+				return j + 1
+			}
+			continue
+		}
+		if m := tagOpenRE.FindStringSubmatch(strings.TrimRight(lines[j], "\r\n")); m != nil && m[1] == name {
+			depth++
 		}
 	}
 	return 0

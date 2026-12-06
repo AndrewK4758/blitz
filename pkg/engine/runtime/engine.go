@@ -17,7 +17,7 @@
 // its limits, delivers steering mid-turn, answers side questions without
 // touching history, compacts history, and records usage and traces. It
 // also makes the models (Gemini, Anthropic, OpenAI, Ollama) and falls back
-// between them (spec_016_engine, spec_015_models).
+// between them (spec_016_engine, spec_015_models; .agents/specs/004 ENG-01, ENG-06).
 package runtime
 
 import (
@@ -31,6 +31,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/retail-cortex/blitz/pkg/api"
 	"github.com/retail-cortex/blitz/pkg/config"
@@ -38,6 +39,7 @@ import (
 	"github.com/retail-cortex/blitz/pkg/engine/audit"
 	"github.com/retail-cortex/blitz/pkg/engine/optimizer"
 	"github.com/retail-cortex/blitz/pkg/engine/skills"
+	"github.com/retail-cortex/blitz/pkg/engine/tiers"
 	"github.com/retail-cortex/blitz/pkg/engine/tools"
 	"github.com/retail-cortex/blitz/pkg/i18n"
 	"github.com/retail-cortex/blitz/pkg/modelfacts"
@@ -106,10 +108,70 @@ type runState struct {
 	// optimizer is the conversation's optimizer settings (see
 	// WithOptimizer); off when unset.
 	optimizer optimizer.Settings
+	// tiers is the conversation's model tiering settings (see WithTiers);
+	// carried into sub-agents and background tasks (Implements: TIER-01).
+	tiers tiers.Settings
+	// resolvedTiers caches e.resolvedTiers(st) so model wrappers (such as
+	// dynamic effort dialing) can read resolved tier settings without Engine.
+	resolvedTiers tiers.Settings
+	// tierOverride routes an unpinned root turn to a specific tier (e.g.
+	// /plan -> frontier, CarryOutPrompt -> mid; Implements: TIER-11).
+	tierOverride string
+	// promoteModel swaps a lower-tier sub-agent's active endpoint to Frontier
+	// after escalation succeeds (Implements: TIER-05, TIER-11).
+	promoteModel func(model.LLM)
+	// promotedToFrontier records that promoteModel swapped this run to Frontier.
+	promotedToFrontier atomic.Bool
+	// tierFailures counts consecutive deterministic tool/command failures in
+	// this run for waterfall and budget-cap escalation (Implements: TIER-05, TIER-06).
+	tierFailures atomic.Int64
+	// tierEscalated ensures Frontier escalation runs at most once per run
+	// (Implements: TIER-05, TIER-06).
+	tierEscalated atomic.Bool
+	// wroteFiles records whether a file-writing tool succeeded in this run
+	// so verify_diff knows when to critique changes (Implements: TIER-08).
+	wroteFiles atomic.Bool
+	// costMicroUSD, modelCalls, and taskToolFailures accumulate end-to-end
+	// task economics for OTel histograms and /reflect (Implements: TIER-13).
+	costMicroUSD     atomic.Int64
+	modelCalls       atomic.Int64
+	taskToolFailures atomic.Int64
+	// lastFailure holds a concise summary of the latest failure for escalation
+	// diagnosis (guarded by lastFailureMu).
+	lastFailureMu sync.Mutex
+	lastFailure   string
 	// parent is the run a sub-agent with its own budget was called from,
 	// or a budget several runs share (see Budget): its model calls count
 	// toward each run up the chain too.
 	parent *runState
+	// pruned records that beforeModel already ran cache-safe pruning for
+	// this run so downstream wrappers (imageModel, settingsModel) skip
+	// redundant full-history pruning passes.
+	pruned atomic.Bool
+}
+
+func (st *runState) recordFailure(summary string) {
+	st.lastFailureMu.Lock()
+	st.lastFailure = summary
+	st.lastFailureMu.Unlock()
+}
+
+func (st *runState) lastFailureSummary() string {
+	st.lastFailureMu.Lock()
+	defer st.lastFailureMu.Unlock()
+	return st.lastFailure
+}
+
+// effectiveTiers returns st's resolved tier settings, falling back to
+// resolving st.tiers against defaults when st was constructed directly in tests.
+func (st *runState) effectiveTiers() tiers.Settings {
+	if st == nil {
+		return tiers.Settings{}
+	}
+	if st.resolvedTiers.Enabled != nil {
+		return st.resolvedTiers
+	}
+	return st.tiers.Resolve(config.TiersConfig{})
 }
 
 // child is the state of a run started from st (nil: none): the same
@@ -121,8 +183,10 @@ func (st *runState) child(maxTurns int) *runState {
 	c := &runState{maxTurns: maxTurns}
 	if st != nil {
 		c.sessionID, c.planOnly, c.mode, c.allowed = st.sessionID, st.planOnly, st.mode, st.allowed
-		c.agent, c.model, c.models, c.taskID = st.agent, st.model, st.models, st.taskID
+		c.agent, c.model, c.conversationModel, c.models, c.taskID = st.agent, st.model, st.conversationModel, st.models, st.taskID
 		c.optimizer = st.optimizer
+		c.tiers = st.tiers.Clone()
+		c.resolvedTiers = st.resolvedTiers.Clone()
 	}
 	return c
 }
@@ -209,6 +273,16 @@ type Engine struct {
 	// now and the primary it stands in for; absent while the primary is.
 	fallbackBy map[string]fallbackState
 
+	cacheStateMu sync.Mutex
+	cacheState   map[string]sessionCacheState
+	now          func() time.Time // injectable clock for tests; defaults to time.Now
+
+	tierBuilder  func(ctx context.Context, ref string) (model.LLM, error)
+	listedModels func() []string
+	tierMu       sync.Mutex
+	tierModels   map[string]model.LLM // lazy cache keyed by resolved model ref
+	edgeCache    sync.Map             // deterministic cache of edge-compressed tool outputs (TIER-07)
+
 	mu                sync.RWMutex
 	llm               model.LLM
 	agentModels       map[string]model.LLM // pinned agents; others use llm
@@ -221,6 +295,58 @@ type Engine struct {
 	// instruction ("": none).
 	personality string
 	streaming   bool
+}
+
+// warmCacheWindow is the standard provider prompt-cache TTL (Anthropic /
+// OpenAI). While a session's last model call is within this window, the
+// prune horizon stays frozen so the cached prefix remains byte-for-byte
+// identical and new turns are strictly append-only.
+const warmCacheWindow = 5 * time.Minute
+
+type sessionCacheState struct {
+	lastCall time.Time
+	pruneCut int
+}
+
+func (e *Engine) nowTime() time.Time {
+	if e.now != nil {
+		return e.now()
+	}
+	return time.Now()
+}
+
+// pruneCutFor returns the cache-safe pruning horizon for sessionID on a
+// request of length n. On warm turns (lastCall within warmCacheWindow), the
+// horizon stays frozen so contents[:cut] stays byte-for-byte stable and
+// contents[cut:] stays strictly append-only. Once idle for at least
+// warmCacheWindow, the horizon advances to n once while the cache is already
+// cold, then freezes there on subsequent warm turns.
+func (e *Engine) pruneCutFor(sessionID string, n int) int {
+	now := e.nowTime()
+	e.cacheStateMu.Lock()
+	defer e.cacheStateMu.Unlock()
+	if e.cacheState == nil {
+		e.cacheState = map[string]sessionCacheState{}
+	}
+	st := e.cacheState[sessionID]
+	if n < st.pruneCut {
+		st = sessionCacheState{}
+	}
+	switch {
+	case st.lastCall.IsZero():
+		st.pruneCut = 0
+	case now.Sub(st.lastCall) >= warmCacheWindow:
+		st.pruneCut = n
+	}
+	st.lastCall = now
+	e.cacheState[sessionID] = st
+	return st.pruneCut
+}
+
+func (e *Engine) forgetCacheState(sessionID string) {
+	e.cacheStateMu.Lock()
+	delete(e.cacheState, sessionID)
+	e.cacheStateMu.Unlock()
 }
 
 // EventHandler receives events (text tokens, function calls, function responses) from the runner.
@@ -257,6 +383,7 @@ func NewEngine(
 		active:    cfg.Blitz.DefaultAgent,
 		settings:  map[string]config.ModelSettings{},
 		tasks:     newTaskManager(),
+		now:       time.Now,
 	}
 	if cfg.Enterprise.URL != "" {
 		e.usage.SetCatalogPrices(catalogPrices(cfg))
@@ -299,7 +426,7 @@ func NewEngine(
 }
 
 // Execute runs a prompt within a session and streams ADK events to the handler.
-func (e *Engine) Execute(ctx context.Context, sessionID, prompt string, handler EventHandler, opts ...ExecOption) error {
+func (e *Engine) Execute(ctx context.Context, sessionID, prompt string, handler EventHandler, opts ...ExecOption) (err error) {
 	if sessionID == "" {
 		sessionID = "default"
 	}
@@ -307,12 +434,19 @@ func (e *Engine) Execute(ctx context.Context, sessionID, prompt string, handler 
 	for _, o := range opts {
 		o(st)
 	}
-	r, agentName, modelName, err := e.runnerFor(st, tools.Attended(ctx))
+	st.resolvedTiers = e.resolvedTiers(st)
+	ctx = context.WithValue(ctx, runStateKey{}, st)
+	ctx = audit.WithSession(ctx, sessionID)
+	r, agentName, modelName, activeTier, err := e.runnerFor(ctx, st, tools.Attended(ctx))
 	if err != nil {
 		return err
 	}
-	ctx = context.WithValue(ctx, runStateKey{}, st)
-	ctx = audit.WithSession(ctx, sessionID)
+	// Tag the resolved tier when model tiering is enabled so cache keys,
+	// dynamic effort, and telemetry stay aligned (Implements: TIER-09, TIER-11).
+	if activeTier != "" {
+		ctx = withActiveTier(ctx, activeTier)
+	}
+	defer func() { e.recordTaskOutcome(ctx, st, agentName, activeTier, err) }()
 	// MCP servers without an agents list are the turn's own agent's.
 	ctx = tools.WithPrimaryAgent(ctx, agentName)
 	ctx = withSettingsLookup(ctx, e.lookupSettings)
@@ -325,14 +459,18 @@ func (e *Engine) Execute(ctx context.Context, sessionID, prompt string, handler 
 		rc.StreamingMode = agent.StreamingModeSSE
 	}
 
-	ctx, span, index := e.startTurn(ctx, sessionID,
+	turnAttrs := []attribute.KeyValue{
 		attribute.String("agent", agentName),
 		attribute.String("model", modelName),
 		attribute.Int("prompt.chars", len(prompt)),
 		attribute.Int("attachments", len(st.attachments)),
 		attribute.Int("max_turns", st.maxTurns),
 		attribute.Bool("plan_only", st.planOnly),
-	)
+	}
+	if activeTier != "" {
+		turnAttrs = append(turnAttrs, attribute.String("tier", activeTier))
+	}
+	ctx, span, index := e.startTurn(ctx, sessionID, turnAttrs...)
 	defer e.recordTurn(ctx, sessionID, span, index)
 	if p, ok := e.sessions.(pinner); ok {
 		defer p.Pin(sessionID)() // its events go to the session the runner loaded
@@ -382,31 +520,64 @@ type pinner interface {
 	Pin(id string) (unpin func())
 }
 
-// runnerFor returns the runner for a run and the root agent and model it
-// uses: the engine's own, or, when the run names an agent or a model, one
-// built for it alone (st.models then names each agent's model for pricing).
-// An unattended run (attended false) never gets the personality
-// (spec_064_personality PER-02), so it gets a tree of its own when there's
-// one.
-func (e *Engine) runnerFor(st *runState, attended bool) (*runner.Runner, string, string, error) {
+// runnerFor returns the runner for a run and the root agent, model, and active
+// tier it uses: the engine's own, or, when the run names an agent, a model, or
+// a subtask tier override (Implements: TIER-11), one built for it alone
+// (st.models then names each agent's model for pricing). An unattended run
+// (attended false) never gets the personality (spec_064_personality PER-02),
+// so it gets a tree of its own when there's one.
+func (e *Engine) runnerFor(ctx context.Context, st *runState, attended bool) (*runner.Runner, string, string, string, error) {
+	e.mu.RLock()
+	active := cmp.Or(st.agent, e.active)
+	_, activePinned := e.agentModels[active]
+	e.mu.RUnlock()
+
+	var tierLLM model.LLM
+	var activeTier string
+	resolved := st.resolvedTiers
+	if resolved.IsEnabled() && st.model == nil && !activePinned {
+		tierToUse := ""
+		if tiers.ValidTier(st.tierOverride) {
+			tierToUse = st.tierOverride
+		} else if rootSpec, ok := e.agentReg.Get(active); ok && tiers.ValidTier(rootSpec.Tier) {
+			tierToUse = rootSpec.Tier
+		}
+		if tierToUse != "" {
+			activeTier = tierToUse
+			if m, rerr := e.resolveTierLLM(ctx, resolved, tierToUse); rerr == nil && m != nil {
+				tierLLM = m
+			} else if rerr != nil {
+				slog.WarnContext(ctx, "tier model unavailable; falling back to active model",
+					"agent", active, "tier", tierToUse, "error", rerr)
+			}
+		}
+	}
+
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	if st.agent == "" && st.model == nil && st.conversationModel == nil && (attended || e.personality == "") {
-		if e.runner == nil {
-			return nil, "", "", fmt.Errorf("runner is not initialized")
-		}
-		return e.runner, e.active, e.modelForLocked(e.active).Name(), nil
+	if tierLLM != nil && tierLLM == e.llm && st.conversationModel == nil {
+		tierLLM = nil
 	}
-	active := cmp.Or(st.agent, e.active)
-	t, err := e.buildTreeLocked(active, e.runModelOf(st), attended)
+	if st.agent == "" && st.model == nil && st.conversationModel == nil && tierLLM == nil && (attended || e.personality == "") {
+		if e.runner == nil {
+			return nil, "", "", "", fmt.Errorf("runner is not initialized")
+		}
+		return e.runner, e.active, e.modelForLocked(e.active).Name(), activeTier, nil
+	}
+	active = cmp.Or(st.agent, e.active)
+	rm := e.runModelOf(st)
+	if tierLLM != nil {
+		rm = runModel{llm: withImages(tierLLM, e.media), pins: true}
+	}
+	t, err := e.buildTreeLocked(active, rm, attended)
 	if err != nil {
-		return nil, "", "", err
+		return nil, "", "", "", err
 	}
 	st.models = make(map[string]string, len(t.models))
 	for name, m := range t.models {
 		st.models[name] = m.Name()
 	}
-	return t.runner, active, t.models[active].Name(), nil
+	return t.runner, active, t.models[active].Name(), activeTier, nil
 }
 
 // boundedRunner runs the tool calls of one model response with at most
@@ -507,11 +678,15 @@ func (e *Engine) InvokeSubagent(ctx context.Context, agentName, prompt string) (
 		return "", &api.UnknownAgentError{Name: agentName}
 	}
 
-	e.mu.RLock()
-	llm := e.modelForLocked(spec.Name)
-	if st := stateFrom(ctx); st != nil && (st.model != nil || st.conversationModel != nil) { // a run with its own model
-		llm = e.modelInTreeLocked(spec.Name, cmp.Or(st.agent, e.active), e.runModelOf(st))
+	llm, activeTier := e.modelForAgent(ctx, spec, tools.InvokeTier(ctx))
+	resolved := e.resolvedTiers(stateFrom(ctx))
+	var esc *escalatingModel
+	if resolved.IsEnabled() && isLowerTier(activeTier) && llm != nil {
+		esc = &escalatingModel{primary: llm}
+		llm = esc
 	}
+
+	e.mu.RLock()
 	reg := e.toolReg
 	if r, ok := ctx.Value(isolatedToolsKey{}).(*tools.Registry); ok { // a task in its own worktree
 		reg = r
@@ -529,6 +704,17 @@ func (e *Engine) InvokeSubagent(ctx context.Context, agentName, prompt string) (
 
 	subCtx := WithProviderToolPolicy(withSettingsLookup(context.WithValue(ctx, subagentDepthKey{}, depth+1), e.lookupSettings), e.providerToolPolicy())
 	subCtx = e.agentRun(subCtx, spec)
+	subState := stateFrom(subCtx)
+	if subState != nil {
+		subState.resolvedTiers = e.resolvedTiers(subState)
+		if esc != nil {
+			subState.promoteModel = func(promoted model.LLM) {
+				esc.promote(promoted)
+				subState.promotedToFrontier.Store(true)
+			}
+		}
+	}
+	subCtx = withActiveTier(subCtx, activeTier)
 	// A sub-agent is never the primary one: only servers naming it are its.
 	subCtx = tools.WithPrimaryAgent(subCtx, "")
 	// Its shells and tasks count for the session that started it.
@@ -539,7 +725,9 @@ func (e *Engine) InvokeSubagent(ctx context.Context, agentName, prompt string) (
 	hooks.Async(ctx, "subagent_start", agentName, tools.HookEvent{SessionID: e.sessionOf(ctx), Subagent: agentName, Prompt: prompt})
 	var lastReply string
 	defer func() {
+		e.recordTaskOutcome(subCtx, subState, agentName, activeTier, err)
 		e.scoped.forget(sessionID) // its session ends here: what it was handed goes with it
+		e.forgetCacheState(sessionID)
 		ev := tools.HookEvent{SessionID: e.sessionOf(ctx), Subagent: agentName, Output: lastReply}
 		if err != nil {
 			ev.Error = err.Error()
@@ -565,6 +753,15 @@ func (e *Engine) InvokeSubagent(ctx context.Context, agentName, prompt string) (
 			}
 			return nil
 		})
+	if err == nil {
+		subState := stateFrom(subCtx)
+		resolved := e.resolvedTiers(subState)
+		if resolved.IsEnabled() && resolved.VerifyDiffEnabled() && activeTier == tiers.Mid && subState != nil && subState.wroteFiles.Load() {
+			if review := e.verifyDiff(subCtx, resolved, agentName, prompt, lastReply); review != "" {
+				lastReply = strings.TrimRight(lastReply, "\n") + "\n\n### Frontier Review\n" + review
+			}
+		}
+	}
 	return distillSubagentReply(lastReply, e.sessionOf(ctx)), err
 }
 
@@ -586,4 +783,53 @@ func distillSubagentReply(s, sessionID string) string {
 	}
 	return fmt.Sprintf("%s\n\n... [sub-agent reply truncated (%d chars omitted; full events in %s)] ...\n\n%s",
 		head, len(s)-len(head)-len(tail), logName, tail)
+}
+
+// taskOutcomeLabel classifies a finished turn or sub-agent error into a
+// canonical outcome tag for cost-per-finished-task telemetry (Implements: TIER-13).
+func taskOutcomeLabel(err error) string {
+	switch {
+	case err == nil:
+		return "ok"
+	case errors.Is(err, api.ErrMaxTurns) || errors.Is(err, ErrSubagentDepth) || api.IsLimit(err):
+		return "limit"
+	case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
+		return "canceled"
+	default:
+		return "error"
+	}
+}
+
+// recordTaskOutcome exports end-to-end cost, model calls, failures, escalation,
+// and outcome for a finished Execute turn or InvokeSubagent run to OTel
+// histograms and the audit log (Implements: TIER-13). Runs with zero model
+// calls are skipped so pre-call setup errors do not skew averages.
+func (e *Engine) recordTaskOutcome(ctx context.Context, st *runState, agentName, tier string, err error) {
+	if st == nil {
+		return
+	}
+	calls := st.modelCalls.Load()
+	if calls == 0 {
+		return
+	}
+	outcome := taskOutcomeLabel(err)
+	costUSD := float64(st.costMicroUSD.Load()) / 1e6
+	failures := st.taskToolFailures.Load()
+	escalated := st.tierEscalated.Load()
+	tierLabel := cmp.Or(tier, "default")
+	observability.RecordTaskOutcome(ctx, agentName, tierLabel, escalated, outcome, costUSD, calls)
+	if e.toolReg != nil {
+		e.toolReg.Hooks().Audit().LogContext(ctx, audit.Entry{
+			Kind:     audit.KindTaskOutcome,
+			Agent:    agentName,
+			Decision: outcome,
+			Args: map[string]any{
+				"tier":      tierLabel,
+				"escalated": escalated,
+				"cost_usd":  costUSD,
+				"calls":     calls,
+				"failures":  failures,
+			},
+		})
+	}
 }

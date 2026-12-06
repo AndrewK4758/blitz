@@ -13,7 +13,7 @@
 // limitations under the License.
 
 // Package memory loads project instruction files (AGENTS.md, CLAUDE.md,
-// GEMINI.md, BLITZ.md), the files they import, and rule files, which are
+// GEMINI.md, BLITZ.md; .agents/specs/004 ENG-05), the files they import, and rule files, which are
 // added to the agents' system prompt. Rules scoped to paths are handed out
 // when the agent first touches a matching file (see Rules).
 package memory

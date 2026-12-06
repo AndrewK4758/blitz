@@ -11,12 +11,12 @@ Blitz is a zero-gimmick, high-performance Go coding agent designed for software 
 - Provide sub-second CLI startup and low memory footprint for terminal workflows.
 - Enforce strict security via OS sandboxing and interactive approval gates.
 - Maintain high code reliability with table-driven tests and a strict CI coverage floor.
-- Support multiple model providers seamlessly (Gemini, Claude, OpenAI-compatible, Ollama).
+- Support multiple model providers seamlessly (Gemini, Vertex AI, Claude, OpenAI-compatible, Azure OpenAI, AWS Bedrock, Ollama, and ACP agent runners).
 
 ## Non-goals
-- Conversational small-talk, chat personas, or non-engineering tasks.
+- Unbounded conversational filler when a direct engineering action or answer is requested.
 - Unsandboxed, auto-approving command execution by default.
-- Distributed multi-tenant cloud hosting of the execution daemon.
+- Distributed multi-tenant cloud hosting of the local per-user execution daemon.
 
 ## Requirements
 - `OVER-01`: The CLI binary must start in approximately 20 milliseconds and idle at approximately 40 megabytes of memory.
@@ -24,7 +24,7 @@ Blitz is a zero-gimmick, high-performance Go coding agent designed for software 
 - `OVER-03`: Model provider API keys must be securely stored in the local OS keychain (or encrypted fallback when unavailable) rather than plaintext configuration files.
 - `OVER-04`: Test suite execution must enforce a coverage floor of at least 94% in CI (`tools/coverage/floor.txt`).
 - `OVER-05`: The build and release system must produce reproducible, cross-platform binaries for macOS (`darwin_arm64`, `darwin_amd64`), Linux (`linux_amd64`, `linux_arm64`), and Windows (`windows_amd64`).
-- `OVER-06`: The core engine must support model routing across Google Gemini, Anthropic Claude, OpenAI-compatible APIs, and local Ollama instances.
+- `OVER-06`: The core engine must support model routing across Google Gemini (and Vertex AI), Anthropic Claude, OpenAI-compatible APIs (and Azure OpenAI), AWS Bedrock, local Ollama instances, and ACP agent runners.
 
 ## Done when
 The system builds across supported platforms, executes interactive and non-interactive developer workflows within target performance bounds, and passes test coverage gates at ≥94%.

@@ -16,7 +16,7 @@
 // and completion, the slash commands, streamed Markdown output, approvals
 // and questions answered at the terminal, and Ctrl+C to stop a turn. It
 // drives an api.Backend, so it works the same on a local workspace and on
-// one held by the service (spec_019_tui).
+// one held by the service (spec_019_tui; .agents/specs/006 CLI-02, CLI-05).
 package tui
 
 import (

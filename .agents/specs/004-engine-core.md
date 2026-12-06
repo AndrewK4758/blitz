@@ -18,7 +18,7 @@ Depends on: 001-overview.md, 002-monorepo-toolchain.md, 003-security-sandboxing.
 
 ## Requirements
 - `ENG-01`: The engine must implement the turn lifecycle adhering to ADK conventions, coordinating model requests and tool invocation.
-- `ENG-02`: Model adapters must support Gemini, Anthropic Claude, OpenAI-compatible APIs, and local Ollama endpoints.
+- `ENG-02`: Model adapters must support Gemini (and Vertex AI), Anthropic Claude, OpenAI-compatible APIs (and Azure OpenAI), AWS Bedrock, local Ollama endpoints, and ACP agent runners (`antigravity`, `claude-acp`).
 - `ENG-03`: The engine must detect model response stalls and support configured retry/fallback policies across backup models.
 - `ENG-04`: Context window compaction must summarize or prune historical turn state when token limits approach model thresholds while preserving critical instructions.
 - `ENG-05`: Project instruction files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) must be discovered and loaded into context automatically.

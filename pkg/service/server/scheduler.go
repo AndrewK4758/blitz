@@ -37,7 +37,7 @@ import (
 	"github.com/robfig/cron/v3"
 )
 
-// SchedulerConfig configures the service's worker scheduler.
+// SchedulerConfig configures the service's worker scheduler (.agents/specs/005 SRV-04).
 type SchedulerConfig struct {
 	// Store says which workers are enabled; the Opener must give each
 	// workspace the same one (engine.Options.Workers).

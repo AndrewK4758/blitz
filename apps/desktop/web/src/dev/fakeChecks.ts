@@ -67,11 +67,10 @@ export function guardrailProblems(g: { name: string; builtin: string; stage: str
   return out;
 }
 
-/** An effort as the service reads one (config.ParseEffort; xhigh is max), or null. */
+/** An effort as the service reads one (config.ParseEffort; Implements: TIER-12), or null. */
 export function parseEffort(s: string): string | null {
   const e = s.trim().toLowerCase();
-  const v = e === "xhigh" ? "max" : e;
-  return ["minimal", "low", "medium", "high", "max"].includes(v) ? v : null;
+  return ["minimal", "low", "medium", "high", "xhigh", "max"].includes(e) ? e : null;
 }
 
 /** Whether a permission mode is one the service reads (api.ParsePermissionMode). */

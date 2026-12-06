@@ -2,6 +2,7 @@
 name: planning-agent
 display_name: "Planning Agent"
 description: "Breaks down complex coding tasks into actionable steps, architectural roadmaps, and verification gates"
+tier: "frontier"
 agency_level: "medium"
 tools:
   - web_fetch

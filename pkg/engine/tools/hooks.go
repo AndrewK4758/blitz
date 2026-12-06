@@ -326,6 +326,25 @@ func WithTaskAsker(ctx context.Context, a TaskAsker) context.Context {
 	return context.WithValue(ctx, taskAskerKey{}, a)
 }
 
+type invokeTierKey struct{}
+
+// WithInvokeTier attaches an explicit model tier hint from invoke_agent to ctx
+// so runtime sub-agent and background task execution can honor it without
+// changing InvokeAgentFunc's signature (Implements: TIER-03).
+func WithInvokeTier(ctx context.Context, tier string) context.Context {
+	if tier == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, invokeTierKey{}, tier)
+}
+
+// InvokeTier returns the explicit model tier hint attached to ctx by
+// invoke_agent, or "" when none was supplied (Implements: TIER-03).
+func InvokeTier(ctx context.Context) string {
+	t, _ := ctx.Value(invokeTierKey{}).(string)
+	return t
+}
+
 func taskAskerFrom(ctx context.Context) (TaskAsker, bool) {
 	a, ok := ctx.Value(taskAskerKey{}).(TaskAsker)
 	return a, ok

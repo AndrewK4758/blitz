@@ -1,0 +1,80 @@
+{
+  "spec": "005-service-daemon.md",
+  "items": {
+    "SRV-01": {
+      "text": "The service must communicate with clients over local domain sockets / named pipes using Connect-protocol gRPC APIs.",
+      "fingerprint": "93a75557bc8f",
+      "verified_at": "2026-12-05T13:49:08.560749262-06:00",
+      "verified_fingerprint": "93a75557bc8f",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "pkg/service/server/server.go",
+          "line": 17,
+          "kind": "code",
+          "text": "// (.agents/specs/005 SRV-01, SRV-02)."
+        }
+      ]
+    },
+    "SRV-02": {
+      "text": "Active sessions initiated in the CLI or desktop must be resumeable and observable from other attached front ends.",
+      "fingerprint": "4c9d81c06532",
+      "verified_at": "2026-12-05T13:49:08.560749262-06:00",
+      "verified_fingerprint": "4c9d81c06532",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "pkg/service/server/server.go",
+          "line": 17,
+          "kind": "code",
+          "text": "// (.agents/specs/005 SRV-01, SRV-02)."
+        }
+      ]
+    },
+    "SRV-03": {
+      "text": "The service must include an approval broker that routes approval requests to the currently active front end or desktop notification.",
+      "fingerprint": "8b4b0cce483a",
+      "verified_at": "2026-12-05T13:49:08.560749262-06:00",
+      "verified_fingerprint": "8b4b0cce483a",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "pkg/service/server/broker.go",
+          "line": 33,
+          "kind": "code",
+          "text": "// and waits for the client's Approve or Answer (.agents/specs/003 SEC-04; .agents/specs/005 SRV-03)."
+        }
+      ]
+    },
+    "SRV-04": {
+      "text": "Scheduled background workers configured via `WORKER.md` must execute tasks autonomously within sandboxed boundaries.",
+      "fingerprint": "4a6cb4fbb5fe",
+      "verified_at": "2026-12-05T13:49:08.560749262-06:00",
+      "verified_fingerprint": "4a6cb4fbb5fe",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "pkg/service/server/scheduler.go",
+          "line": 40,
+          "kind": "code",
+          "text": "// SchedulerConfig configures the service's worker scheduler (.agents/specs/005 SRV-04)."
+        }
+      ]
+    },
+    "SRV-05": {
+      "text": "The service must support OS login item management via `blitz service install` (systemd user unit on Linux, launchd agent on macOS).",
+      "fingerprint": "51eed912bd49",
+      "verified_at": "2026-12-05T13:49:08.560749262-06:00",
+      "verified_fingerprint": "51eed912bd49",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "apps/cli/service.go",
+          "line": 40,
+          "kind": "code",
+          "text": "// Installs and manages the per-user service login item (.agents/specs/005 SRV-05)."
+        }
+      ]
+    }
+  }
+}

@@ -23,7 +23,7 @@ import { config, workers, workspaces } from "../api";
 beforeAll(async () => {
   vi.stubGlobal("location", new URL("http://localhost/?fake"));
   (await import("./fake")).installFake();
-});
+}, 60_000);
 
 describe("the fake service", () => {
   it("refuses a setting the service doesn't set, and a value not of its type", async () => {

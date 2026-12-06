@@ -2,6 +2,7 @@
 name: monorepo-reviewer
 display_name: Monorepo Reviewer
 description: Reviews code changes, dependency boundaries, Bazel rules, and license compliance in plan mode
+tier: frontier
 tools:
   - read_file
   - list_files

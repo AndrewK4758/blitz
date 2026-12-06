@@ -271,6 +271,18 @@ enabled = true
 # [agent_models]                                   # run agents on their own model (/pin_model, /unpin)
 # qa = "anthropic/claude-haiku-4-5"
 
+# [tiers]                                          # opt-in complexity-based model tiering (/tiers)
+# enabled = false                                  # route unpinned agents and auxiliary steps by tier
+# lightweight = "claude-haiku-4-5"                 # optional override ("model" or "provider/model")
+# mid = "claude-sonnet-5"                          # optional override
+# frontier = "claude-opus-5"                       # optional override
+# escalate_after_failures = 2                      # deterministic failures before escalating to frontier
+# escalate_budget_pct = 60                         # % of max_turns/cost burned with failures before escalating
+# edge_compress = false                            # compress oversized noisy tool output via lightweight tier
+# edge_compress_bytes = 16384                      # raw byte threshold for edge compression
+# verify_diff = false                              # short frontier diff critique after mid-tier coder edits
+# dynamic_effort = true                            # dial reasoning_effort by tier, failures, and prompt size
+
 # [model_settings."gpt-5"]                         # per-model generation settings (/model_settings)
 # temperature = 0.3                                # also top_p, max_tokens, seed, reasoning_effort, thinking_budget; wins over the global ones
 

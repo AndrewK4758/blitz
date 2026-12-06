@@ -93,19 +93,20 @@ var providerToolTable = []struct {
 	prefixes  []string
 	kinds     []string
 }{
-	{"gemini", []string{"gemini", "vertex"}, []string{"gemini-3"}, []string{ptWebSearch, ptWebFetch, ptCodeExecution}},
+	{"gemini", []string{"gemini", "vertex"}, []string{"gemini-4", "gemini-3"}, []string{ptWebSearch, ptWebFetch, ptCodeExecution}},
 	{"anthropic", []string{"anthropic", "vertex-anthropic"}, []string{"claude-opus-4", "claude-sonnet-4", "claude-haiku-4-5", "claude-opus-5", "claude-sonnet-5", "claude-fable"}, []string{ptWebSearch, ptWebFetch, ptCodeExecution}},
 	{"openai", []string{"openai"}, []string{"gpt-5", "gpt-4.1", "gpt-4o", "o3", "o4"}, []string{ptWebSearch}},
 }
 
 // providerToolsFor is the provider tools the model at o offers.
 func providerToolsFor(o Origin) []string {
+	name := canonicalModel(o.Model)
 	for _, row := range providerToolTable {
 		if row.api != o.API || !slices.Contains(row.providers, o.Provider) {
 			continue
 		}
 		for _, p := range row.prefixes {
-			if strings.HasPrefix(o.Model, p) {
+			if strings.HasPrefix(name, p) {
 				return row.kinds
 			}
 		}

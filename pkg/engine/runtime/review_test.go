@@ -24,6 +24,7 @@ import (
 
 	"github.com/retail-cortex/blitz/pkg/api"
 	"github.com/retail-cortex/blitz/pkg/config"
+	"github.com/retail-cortex/blitz/pkg/engine/tiers"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/adk/v2/model"
@@ -334,5 +335,119 @@ func TestAnsweredLine(t *testing.T) {
 		{"text", &genai.Part{Text: "hi"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.want, answeredLine(tc.part)) })
+	}
+}
+
+// TestAuxiliaryReviewTierRouting verifies that review(), judgeHook(), and
+// JudgeGoal() route to tiers.Lightweight when tiering is enabled and no
+// explicit [permissions.auto].model is pinned, while honoring WithReviewModel
+// and falling back to e.llm when tiering is disabled (Implements: TIER-04).
+func TestAuxiliaryReviewTierRouting(t *testing.T) {
+	t.Run("routes review, judgeHook, and JudgeGoal to lightweight tier when enabled", func(t *testing.T) {
+		var seenTier string
+		var builtRef string
+		f := newEngineWith(t, fixtureOpts{
+			cfg: func(c *config.Config) {
+				c.LLM.Provider = "openai"
+				c.Tiers.Enabled = true
+			},
+			opts: []Option{
+				WithTierBuilder(func(_ context.Context, ref string) (model.LLM, error) {
+					builtRef = ref
+					return &tierAwareStubLLM{
+						name:     ref,
+						seenTier: &seenTier,
+						reply:    `{"decision":"allow","verdict":"met","reason":"ok"}`,
+					}, nil
+				}),
+			},
+		})
+
+		ctx := context.WithValue(context.Background(), runStateKey{}, &runState{sessionID: "s-tier"})
+		allowed, _, err := f.eng.review(ctx, api.ApprovalRequest{Tool: "write_file", Kind: api.ActionWrite, Detail: "write"})
+		require.NoError(t, err)
+		assert.True(t, allowed)
+		assert.Equal(t, "gpt-5-mini", builtRef)
+		assert.Equal(t, tiers.Lightweight, seenTier)
+
+		seenTier = ""
+		hookOut, err := f.eng.judgeHook(ctx, "no-pin", "allow", []byte(`{}`))
+		require.NoError(t, err)
+		assert.Contains(t, hookOut, `"decision":"allow"`)
+		assert.Equal(t, tiers.Lightweight, seenTier)
+
+		seenTier = ""
+		verdict, err := f.eng.JudgeGoal(ctx, "s-tier", "done")
+		require.NoError(t, err)
+		assert.True(t, verdict.Met)
+		assert.Equal(t, tiers.Lightweight, seenTier)
+	})
+
+	t.Run("explicit WithReviewModel wins over tiering", func(t *testing.T) {
+		pinned := NewMockLLM("pinned-reviewer", textContent(`{"decision":"allow","reason":"pinned"}`))
+		var builderCalled bool
+		f := newEngineWith(t, fixtureOpts{
+			cfg: func(c *config.Config) {
+				c.LLM.Provider = "openai"
+				c.Tiers.Enabled = true
+			},
+			opts: []Option{
+				WithReviewModel(pinned),
+				WithTierBuilder(func(_ context.Context, ref string) (model.LLM, error) {
+					builderCalled = true
+					return NewMockLLM(ref), nil
+				}),
+			},
+		})
+
+		allowed, reason, err := f.eng.review(context.Background(), api.ApprovalRequest{Tool: "write_file", Kind: api.ActionWrite, Detail: "write"})
+		require.NoError(t, err)
+		assert.True(t, allowed)
+		assert.Equal(t, "pinned", reason)
+		assert.Equal(t, 1, pinned.Calls())
+		assert.False(t, builderCalled)
+	})
+
+	t.Run("uses base llm when tiering is disabled", func(t *testing.T) {
+		var builderCalled bool
+		f := newEngineWith(t, fixtureOpts{
+			cfg: func(c *config.Config) {
+				c.LLM.Provider = "openai"
+				c.Tiers.Enabled = false
+			},
+			opts: []Option{
+				WithTierBuilder(func(_ context.Context, ref string) (model.LLM, error) {
+					builderCalled = true
+					return NewMockLLM(ref), nil
+				}),
+			},
+		}, textContent(`{"decision":"allow","reason":"base"}`))
+
+		allowed, reason, err := f.eng.review(context.Background(), api.ApprovalRequest{Tool: "write_file", Kind: api.ActionWrite, Detail: "write"})
+		require.NoError(t, err)
+		assert.True(t, allowed)
+		assert.Equal(t, "base", reason)
+		assert.False(t, builderCalled)
+	})
+}
+
+type tierAwareStubLLM struct {
+	name     string
+	seenTier *string
+	reply    string
+}
+
+func (s *tierAwareStubLLM) Name() string { return s.name }
+
+func (s *tierAwareStubLLM) GenerateContent(ctx context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
+	if s.seenTier != nil {
+		*s.seenTier = activeTierFrom(ctx)
+	}
+	return func(yield func(*model.LLMResponse, error) bool) {
+		yield(&model.LLMResponse{
+			Content:      genai.NewContentFromText(s.reply, genai.RoleModel),
+			ModelVersion: s.name,
+			TurnComplete: true,
+		}, nil)
 	}
 }

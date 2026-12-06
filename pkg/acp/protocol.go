@@ -25,6 +25,9 @@ import (
 // ProtocolVersion is the supported ACP version.
 const ProtocolVersion = 1
 
+// ClientVersion is the Blitz ACP/MCP client version reported during handshakes.
+const ClientVersion = "1.3.7"
+
 // JSON-RPC 2.0 error codes.
 const (
 	CodeParseError     = -32700
@@ -147,10 +150,12 @@ type InitializeResult struct {
 
 // SessionCreateParams are parameters for creating an ACP session.
 type SessionCreateParams struct {
-	SessionID    string `json:"sessionId"`
-	Workspace    string `json:"workspace,omitempty"`
-	Model        string `json:"model,omitempty"`
-	SystemPrompt string `json:"systemPrompt,omitempty"`
+	SessionID           string `json:"sessionId"`
+	Cwd                 string `json:"cwd,omitempty"`
+	Workspace           string `json:"workspace,omitempty"`
+	Model               string `json:"model,omitempty"`
+	SystemPrompt        string `json:"systemPrompt,omitempty"`
+	DisableBuiltInTools bool   `json:"disableBuiltInTools,omitempty"`
 }
 
 // SessionCreateResult is the result of session creation.

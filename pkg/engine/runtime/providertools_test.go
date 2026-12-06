@@ -36,11 +36,15 @@ func TestProviderToolsFor(t *testing.T) {
 		o    Origin
 		want []string
 	}{
+		{Origin{"gemini", "gemini", "gemini-4-argon"}, []string{ptWebSearch, ptWebFetch, ptCodeExecution}},
+		{Origin{"gemini", "vertex", "models/gemini-4-carbon"}, []string{ptWebSearch, ptWebFetch, ptCodeExecution}},
 		{Origin{"gemini", "gemini", "gemini-3-pro"}, []string{ptWebSearch, ptWebFetch, ptCodeExecution}},
 		{Origin{"gemini", "vertex", "gemini-3-flash"}, []string{ptWebSearch, ptWebFetch, ptCodeExecution}},
 		{Origin{"gemini", "gemini", "gemini-2.5-pro"}, nil},
 		{Origin{"anthropic", "anthropic", "claude-opus-5-5"}, []string{ptWebSearch, ptWebFetch, ptCodeExecution}},
+		{Origin{"anthropic", "vertex-anthropic", "claude-opus-4-7@20260101"}, []string{ptWebSearch, ptWebFetch, ptCodeExecution}},
 		{Origin{"anthropic", "bedrock", "claude-opus-5-5"}, nil},
+		{Origin{"anthropic", "bedrock", "us.anthropic.claude-opus-4-7-v1:0"}, nil},
 		{Origin{"openai", "openai", "gpt-5"}, []string{ptWebSearch}},
 		{Origin{"openai", "ollama", "gpt-5"}, nil},
 		{Origin{"openai", "openai", "llama3"}, nil},

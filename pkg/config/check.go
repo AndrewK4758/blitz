@@ -194,6 +194,28 @@ func CheckSettings(text string) []Problem {
 	for _, msg := range cfg.Workers.Policy.Problems() {
 		out = append(out, Problem{Line: keyLine(text, toml.Key{"workers", "policy"}), Error: true, Message: msg})
 	}
+	// [tiers] numeric thresholds (Implements: TIER-01).
+	if md.IsDefined("tiers", "escalate_after_failures") && cfg.Tiers.EscalateAfterFailures < 0 {
+		out = append(out, Problem{
+			Line:    keyLine(text, toml.Key{"tiers", "escalate_after_failures"}),
+			Error:   true,
+			Message: fmt.Sprintf("tiers.escalate_after_failures must not be negative (got %d)", cfg.Tiers.EscalateAfterFailures),
+		})
+	}
+	if md.IsDefined("tiers", "escalate_budget_pct") && (cfg.Tiers.EscalateBudgetPct < 0 || cfg.Tiers.EscalateBudgetPct > 100) {
+		out = append(out, Problem{
+			Line:    keyLine(text, toml.Key{"tiers", "escalate_budget_pct"}),
+			Error:   true,
+			Message: fmt.Sprintf("tiers.escalate_budget_pct must be between 0 and 100 (got %d)", cfg.Tiers.EscalateBudgetPct),
+		})
+	}
+	if md.IsDefined("tiers", "edge_compress_bytes") && cfg.Tiers.EdgeCompressBytes < 0 {
+		out = append(out, Problem{
+			Line:    keyLine(text, toml.Key{"tiers", "edge_compress_bytes"}),
+			Error:   true,
+			Message: fmt.Sprintf("tiers.edge_compress_bytes must not be negative (got %d)", cfg.Tiers.EdgeCompressBytes),
+		})
+	}
 	// By line, errors first on a line.
 	slices.SortStableFunc(out, func(a, b Problem) int {
 		if c := cmp.Compare(a.Line, b.Line); c != 0 {

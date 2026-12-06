@@ -2,6 +2,7 @@
 name: model-judge
 display_name: "Model Judge"
 description: "Benchmarks and compares model responses, quality, reasoning depth, and latency"
+tier: "frontier"
 agency_level: "medium"
 tools:
   - list_files

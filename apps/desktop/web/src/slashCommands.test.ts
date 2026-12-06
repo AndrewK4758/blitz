@@ -22,7 +22,8 @@ import { FileService } from "./gen/blitz/v1/file_pb";
 import { SessionService } from "./gen/blitz/v1/session_pb";
 import { WorkspaceService } from "./gen/blitz/v1/workspace_pb";
 import { stopAllLoops } from "./loops";
-import { builtin, builtinCommands, builtinsInOrder, commandGroups, exportName, goalPrompt, parseOptimize, searchStatusText, type CommandContext } from "./slashCommands";
+import { builtin, builtinCommands, builtinsInOrder, commandGroups, exportName, goalPrompt, parseOptimize, parseTiers, searchStatusText, type CommandContext } from "./slashCommands";
+import { forgetStatus, statusOf } from "./status";
 
 vi.mock("./clipboard", () => ({ copyText: vi.fn(async () => {}) }));
 vi.mock("./events", () => ({ showLicense: vi.fn(), openDocs: vi.fn() }));
@@ -32,10 +33,38 @@ let calls: string[] = [];
 const rec = (s: string) => calls.push(s);
 // The conversation's optimizer, as the fake service keeps it.
 let optimizer = { enabled: false, mode: "general", maxToolTokens: 2000, stripFiller: true };
+// The conversation's model tiering settings, as the fake service keeps them.
+let tiersState = {
+  enabled: false,
+  lightweight: "",
+  mid: "",
+  frontier: "",
+  escalate: true,
+  escalateAfterFailures: 2,
+  escalateBudgetPct: 60,
+  edgeCompress: false,
+  edgeCompressBytes: 16384,
+  verifyDiff: false,
+  dynamicEffort: true,
+};
 
 beforeEach(() => {
   calls = [];
+  forgetStatus("/w");
   optimizer = { enabled: false, mode: "general", maxToolTokens: 2000, stripFiller: true };
+  tiersState = {
+    enabled: false,
+    lightweight: "",
+    mid: "",
+    frontier: "",
+    escalate: true,
+    escalateAfterFailures: 2,
+    escalateBudgetPct: 60,
+    edgeCompress: false,
+    edgeCompressBytes: 16384,
+    verifyDiff: false,
+    dynamicEffort: true,
+  };
   setTransport(
     createRouterTransport(({ service }) => {
       service(SessionService, {
@@ -54,6 +83,25 @@ beforeEach(() => {
           rec(`setOptimizer ${r.sessionId} ${r.settings?.enabled} ${r.settings?.mode} ${r.settings?.maxToolTokens} ${r.settings?.stripFiller}`);
           optimizer = { enabled: !!r.settings?.enabled, mode: r.settings?.mode ?? "", maxToolTokens: r.settings?.maxToolTokens ?? 0, stripFiller: !!r.settings?.stripFiller };
           return { settings: optimizer };
+        },
+        getSessionTiers: () => ({ settings: tiersState }),
+        setSessionTiers: (r) => {
+          const s = r.settings;
+          rec(`setTiers ${r.sessionId} ${!!s?.enabled} ${s?.lightweight ?? ""} ${s?.mid ?? ""} ${s?.frontier ?? ""} ${!!s?.escalate} ${!!s?.edgeCompress} ${!!s?.verifyDiff} ${!!s?.dynamicEffort}`);
+          tiersState = {
+            enabled: !!s?.enabled,
+            lightweight: s?.lightweight ?? "",
+            mid: s?.mid ?? "",
+            frontier: s?.frontier ?? "",
+            escalate: !!s?.escalate,
+            escalateAfterFailures: s?.escalateAfterFailures || 2,
+            escalateBudgetPct: s?.escalateBudgetPct || 60,
+            edgeCompress: !!s?.edgeCompress,
+            edgeCompressBytes: s?.edgeCompressBytes || 16384,
+            verifyDiff: !!s?.verifyDiff,
+            dynamicEffort: !!s?.dynamicEffort,
+          };
+          return { settings: tiersState };
         },
         setSessionModel: (r) => (rec(`setSessionModel ${r.sessionId} ${r.model}`), { preview: { model: r.model, tokens: 12_300n, costUsd: 0.04, priced: true, compacts: false, unseen: [], noTools: false, activePin: "" } }),
       });
@@ -295,6 +343,12 @@ describe("commands", () => {
     ["/optimize filler off", "filler off", ["setOptimizer s1 false general 2000 false"], [], []],
     ["/optimize bogus", "error: Usage: /optimize", [], [], []],
     ["/optimize tokens -3", "error: Usage: /optimize", [], [], []],
+    ["/tiers", "Tiers: off · lightweight auto · mid auto · frontier auto · escalate on · compress off · verify off · effort on", [], [], []],
+    ["/tiers on lightweight gpt-5-mini compress on verify on effort off", "Tiers: on · lightweight gpt-5-mini · mid auto · frontier auto · escalate on · compress on · verify on · effort off", ["setTiers s1 true gpt-5-mini   true true true false"], [], []],
+    ["/tiers escalate off", "escalate off", ["setTiers s1 false    false false false true"], [], []],
+    ["/tiers bogus", "error: Usage: /tiers", [], [], []],
+    ["/tiers compress maybe", "error: Usage: /tiers", [], [], []],
+    ["/tiers effort high", "error: Usage: /tiers", [], [], []],
     ["/search session cart", "cart", [], [], []],
     ["/search", "error: usage", [], [], []],
     ["/search web", "error: usage", [], [], []],
@@ -377,5 +431,60 @@ describe("/optimize", () => {
     for (const bad of [["tokens"], ["tokens", "x"], ["tokens", "1.5"], ["filler"], ["filler", "maybe"], ["telegraphic"]]) {
       expect(parseOptimize(bad, base), bad.join(" ")).toBeUndefined();
     }
+  });
+});
+
+describe("/tiers", () => {
+  it("needs a conversation (TIER-10)", async () => {
+    const r = await exec("/tiers on", { sessionId: "" });
+    expect(r.said).toContain("No conversation yet");
+    expect(r.calls).toEqual([]);
+  });
+  it("reads its words as the terminal does (TIER-10)", () => {
+    const base = {
+      enabled: false,
+      lightweight: "",
+      mid: "",
+      frontier: "",
+      escalate: true,
+      escalateAfterFailures: 2,
+      escalateBudgetPct: 60,
+      edgeCompress: false,
+      edgeCompressBytes: 16384,
+      verifyDiff: false,
+      dynamicEffort: true,
+    };
+    expect(parseTiers([], base)).toEqual(base);
+    expect(parseTiers(["status"], base)).toEqual(base);
+    expect(parseTiers(["on", "lightweight", "gpt-5-mini", "mid", "gpt-5", "frontier", "gpt-5.4-pro", "escalate", "off", "compress", "on", "verify", "on", "effort", "off"], base)).toEqual({
+      ...base,
+      enabled: true,
+      lightweight: "gpt-5-mini",
+      mid: "gpt-5",
+      frontier: "gpt-5.4-pro",
+      escalate: false,
+      edgeCompress: true,
+      verifyDiff: true,
+      dynamicEffort: false,
+    });
+    expect(parseTiers(["lightweight", "default", "off"], { ...base, enabled: true, lightweight: "gpt-5-mini" })).toEqual(base);
+    for (const bad of [["lightweight"], ["mid"], ["frontier"], ["escalate"], ["escalate", "yes"], ["compress"], ["compress", "1"], ["verify"], ["verify", "nope"], ["effort"], ["effort", "max"], ["unknown"]]) {
+      expect(parseTiers(bad, base), bad.join(" ")).toBeUndefined();
+    }
+  });
+  it("publishes tier state to status on /tiers on and /tiers off, and /model pins when tiers are active (TIER-10)", async () => {
+    await exec("/tiers on");
+    expect(statusOf("/w").tiers?.enabled).toBe(true);
+
+    const pin = await exec("/model openai/gpt-5");
+    expect(pin.calls).toContain("setSessionModel s1 openai/gpt-5");
+    expect(pin.calls.some((c) => c.startsWith("setTiers s1 false"))).toBe(true);
+    expect(statusOf("/w").conversationModel).toBe("openai/gpt-5");
+    expect(statusOf("/w").tiers?.enabled).toBe(false);
+
+    await exec("/tiers on");
+    expect(statusOf("/w").tiers?.enabled).toBe(true);
+    await exec("/tiers off");
+    expect(statusOf("/w").tiers?.enabled).toBe(false);
   });
 });

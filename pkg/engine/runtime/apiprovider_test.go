@@ -418,7 +418,20 @@ func TestAPIProviderRefusedFields(t *testing.T) {
 		// A Gemini model's name is Gemini's API's unless the settings say
 		// otherwise (MDL-112): here, the Responses API.
 		responses := func(c *config.APIConfig) { c.APIs = map[string]string{"*": config.GatewayResponses} }
-		for name, drops := range map[string]bool{"gpt-5.6-sol": true, "o3-mini": true, "gpt-4.1": false, "gemini-3.8-flash": false} {
+		for name, drops := range map[string]bool{
+			"gpt-5.6-sol":               true,
+			"gpt-5.4-pro":               true,
+			"codex-mini-latest":         true,
+			"o1-mini":                   true,
+			"o3-mini":                   true,
+			"claude-opus-4-7":           true,
+			"claude-sonnet-4-7":         true,
+			"anthropic/claude-opus-4.7": true,
+			"gpt-4.1":                   false,
+			"gpt-4o":                    false,
+			"claude-haiku-4-5":          false,
+			"gemini-3.8-flash":          false,
+		} {
 			g := newFakeGateway(t)
 			_, _, err := callAPI(context.Background(), apiTestModelNamed(t, g, name, "echo tok-12345678", 0, responses), sampled())
 			require.NoError(t, err, name)
@@ -426,6 +439,80 @@ func TestAPIProviderRefusedFields(t *testing.T) {
 			assert.Equal(t, !drops, body["temperature"] != nil, "%s: temperature", name)
 			assert.Equal(t, !drops, body["top_p"] != nil, "%s: top_p", name)
 		}
+	})
+
+	t.Run("messages and chat upfront", func(t *testing.T) {
+		g := newFakeGateway(t, [2]any{http.StatusOK, gwClaudeText})
+		_, _, err := callAPI(context.Background(), apiTestModelNamed(t, g, "anthropic/claude-opus-4.7", "echo tok-12345678", 0), sampled())
+		require.NoError(t, err)
+		r := g.requests()[0]
+		assert.Nil(t, r.Body["temperature"])
+		assert.Nil(t, r.Body["top_p"])
+		assert.Nil(t, r.Body["store"], "messages body stays free of Responses fields")
+
+		g2 := newFakeGateway(t, [2]any{http.StatusOK, gwChatText})
+		chat := func(c *config.APIConfig) { c.APIs = map[string]string{"*": config.GatewayChatCompletions} }
+		_, _, err = callAPI(context.Background(), apiTestModelNamed(t, g2, "claude-sonnet-4-7", "echo tok-12345678", 0, chat), sampled())
+		require.NoError(t, err)
+		r2 := g2.requests()[0]
+		assert.Nil(t, r2.Body["temperature"])
+		assert.Nil(t, r2.Body["top_p"])
+		assert.Nil(t, r2.Body["store"], "chat body stays free of Responses fields")
+	})
+
+	t.Run("chat retry on default temperature error", func(t *testing.T) {
+		gwErr := `{"error":{"message":"Invalid request: required default temperature is 0.0 for this model.","type":"invalid_request_error"}}`
+		g := newFakeGateway(t, [2]any{http.StatusBadRequest, gwErr}, [2]any{http.StatusOK, gwChatText})
+		chat := func(c *config.APIConfig) { c.APIs = map[string]string{"*": config.GatewayChatCompletions} }
+		m := apiTestModelNamed(t, g, "corp-claude", "echo tok-12345678", 0, chat)
+		text, _, err := callAPI(context.Background(), m, sampled())
+		require.NoError(t, err)
+		assert.Equal(t, "One cell, c1, alive.", text)
+		got := g.requests()
+		require.Len(t, got, 2)
+		assert.NotNil(t, got[0].Body["temperature"])
+		assert.Nil(t, got[1].Body["temperature"])
+		assert.Nil(t, got[1].Body["store"])
+	})
+
+	t.Run("messages retry on deprecated temperature error", func(t *testing.T) {
+		gwErr := `{"type":"error","error":{"type":"invalid_request_error","message":"` + "`temperature`" + ` is deprecated for this model."}}`
+		g := newFakeGateway(t, [2]any{http.StatusBadRequest, gwErr}, [2]any{http.StatusOK, gwClaudeText})
+		msgs := func(c *config.APIConfig) { c.APIs = map[string]string{"*": config.GatewayMessages} }
+		// Wrap a model whose name doesn't match supportsSampling? Use claude-3-5-haiku
+		// so anthropicModel sends temperature, and the gateway refuses it.
+		m := apiTestModelNamed(t, g, "claude-3-5-haiku", "echo tok-12345678", 0, msgs)
+		text, _, err := callAPI(context.Background(), m, sampled())
+		require.NoError(t, err)
+		assert.Equal(t, "One cell, c1, alive.", text)
+		got := g.requests()
+		require.Len(t, got, 2)
+		assert.NotNil(t, got[0].Body["temperature"])
+		assert.Nil(t, got[1].Body["temperature"])
+		assert.Nil(t, got[1].Body["store"])
+	})
+
+	t.Run("unsupportedParam and stripBodyFields", func(t *testing.T) {
+		for _, tc := range []struct {
+			body, want string
+		}{
+			{`{"error":{"message":"temperature and top_p cannot both be specified for this model"}}`, "top_p"},
+			{`{"error":{"message":"only the default temperature is supported"}}`, "temperature"},
+			{`{"error":{"message":"temperature may only be set to 1 when thinking is enabled"}}`, "temperature"},
+			{`{"error":{"message":"Invalid JSON payload received. Unknown name \"topP\": Cannot find field."}}`, "top_p"},
+			{`{"error":{"message":"Unknown name \"topK\""}}`, "top_k"},
+			{`{"error":{"message":"Unknown name \"maxOutputTokens\""}}`, "max_output_tokens"},
+			{`{"message":"required default temperature is 0.0"}`, "temperature"},
+			{`{"error":{"message":"messages: Field required"}}`, ""},
+			{`not json`, ""},
+		} {
+			assert.Equal(t, tc.want, unsupportedParam([]byte(tc.body)), tc.body)
+		}
+		raw := []byte(`{"model":"x","temperature":0.2}`)
+		assert.Equal(t, raw, stripBodyFields(raw, nil))
+		assert.Equal(t, raw, stripBodyFields(raw, []string{"top_p"}))
+		assert.Equal(t, []byte(`not json`), stripBodyFields([]byte(`not json`), []string{"temperature"}))
+		assert.JSONEq(t, `{"model":"x"}`, string(stripBodyFields(raw, []string{"temperature"})))
 	})
 
 	t.Run("learned", func(t *testing.T) {

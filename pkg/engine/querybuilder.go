@@ -15,7 +15,6 @@
 package engine
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -89,10 +88,11 @@ func (w *Workspace) DraftConnectorQuery(ctx context.Context, c connectors.Connec
 	}, c, request)
 }
 
-// suggestionsLLM is the small model drafts and judges use: the
-// suggestions model, else the reviewer's, else the main one.
+// suggestionsLLM is the small model drafts, summaries, and judges use: the
+// suggestions model, else the reviewer's, else the lightweight tier when model
+// tiering is enabled, else the main one (Implements: TIER-04).
 func suggestionsLLM(ctx context.Context, cfg *config.Config, newModel func(context.Context, *config.Config, string) (model.LLM, error)) (model.LLM, error) {
-	return newModel(ctx, cfg, cmp.Or(cfg.Suggestions.Model, cfg.Permissions.Auto.Model))
+	return newModel(ctx, cfg, suggestionsModelRef(cfg))
 }
 
 // queryBuilder is what a draft needs: the settings (for a model error's

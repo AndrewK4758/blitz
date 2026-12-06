@@ -27,24 +27,24 @@ var (
 	// that start, with a line's indentation, kept). Longer phrases come first: alternation takes the
 	// first that matches.
 	leadRE = regexp.MustCompile(`(?im)(^[ \t]*|[.!?][ \t]+)(?:` +
-		`(?:hi|hello|hey|greetings)(?:\s+(?:there|team|all|everyone|folks))?[,!.]+` +
-		`|good\s+(?:morning|afternoon|evening)[,!.]+` +
-		`|(?:could|would)\s+you\s+(?:please\s+)?(?:kindly\s+)?(?:be\s+so\s+kind\s+as\s+to|mind)` +
-		`|i\s+was\s+(?:wondering|hoping)\s+(?:(?:if|whether)\s+)?you\s+(?:could|can|would|might)(?:\s+please)?` +
-		`|i(?:'d|\s+would)\s+(?:like|love)\s+(?:for\s+)?you\s+to` +
-		`|i\s+(?:want|need)\s+you\s+to` +
-		`|(?:could|can|would|will)\s+you(?:\s+please)?(?:\s+kindly)?` +
-		`|(?:if\s+you\s+could|if\s+possible|when\s+you\s+get\s+a\s+chance)[,]?` +
-		`|do\s+me\s+a\s+favou?r\s+and` +
+		`(?:(?:hi|hello|hey|greetings)(?:[ \t]+(?:there|team|all|everyone|folks))?[,!.]+|good[ \t]+(?:morning|afternoon|evening)[,!.]+)(?:[ \t]*\r?\n|[ \t]+)` +
+		`|(?i:` +
+		`(?:could|would)[ \t]+you[ \t]+(?:please[ \t]+)?(?:kindly[ \t]+)?(?:be[ \t]+so[ \t]+kind[ \t]+as[ \t]+to|mind)` +
+		`|i[ \t]+was[ \t]+(?:wondering|hoping)[ \t]+(?:(?:if|whether)[ \t]+)?you[ \t]+(?:could|can|would|might)(?:[ \t]+please)?` +
+		`|i(?:'d|[ \t]+would)[ \t]+(?:like|love)[ \t]+(?:for[ \t]+)?you[ \t]+to` +
+		`|i[ \t]+(?:want|need)[ \t]+you[ \t]+to` +
+		`|(?:could|can|would|will)[ \t]+you(?:[ \t]+please)?(?:[ \t]+kindly)?` +
+		`|(?:if[ \t]+you[ \t]+could|if[ \t]+possible|when[ \t]+you[ \t]+get[ \t]+a[ \t]+chance)[,]?` +
+		`|do[ \t]+me[ \t]+a[ \t]+favou?r[ \t]+and` +
 		`|please[,]?|kindly` +
-		`)[ \t]+`)
+		`)[ \t]+)`)
 	// signoffRE is a closing pleasantry that ends its line (group 1, the
 	// sentence end before it, is kept).
 	signoffRE = regexp.MustCompile(`(?im)(^[ \t]*|[.!?])[ \t]*(?:` +
-		`thanks|thank\s+you|many\s+thanks|cheers|much\s+appreciated|appreciate\s+it|i\s+appreciate\s+(?:it|your\s+help)` +
-		`|let\s+me\s+know\s+if\s+you\s+(?:have|need)\s+(?:any\s+)?(?:questions|more\s+(?:info|information|context))` +
-		`|hope\s+(?:this|that)\s+(?:makes\s+sense|helps)` +
-		`)(?:\s+(?:again|a\s+lot|a\s+bunch|so\s+much|very\s+much|in\s+advance|for\s+(?:your|the)\s+help))*[ \t]*[.!]*[ \t]*$`)
+		`thanks|thank[ \t]+you|many[ \t]+thanks|cheers|much[ \t]+appreciated|appreciate[ \t]+it|i[ \t]+appreciate[ \t]+(?:it|your[ \t]+help)` +
+		`|let[ \t]+me[ \t]+know[ \t]+if[ \t]+you[ \t]+(?:have|need)[ \t]+(?:any[ \t]+)?(?:questions|more[ \t]+(?:info|information|context))` +
+		`|hope[ \t]+(?:this|that)[ \t]+(?:makes[ \t]+sense|helps)` +
+		`)(?:[ \t]+(?:again|a[ \t]+lot|a[ \t]+bunch|so[ \t]+much|very[ \t]+much|in[ \t]+advance|for[ \t]+(?:your|the)[ \t]+help))*[ \t]*[.!]*[ \t]*$`)
 	// tailPleaseRE is ", please" closing a sentence.
 	tailPleaseRE = regexp.MustCompile(`(?i),[ \t]*please\b[ \t]*([.!?]|$)`)
 )

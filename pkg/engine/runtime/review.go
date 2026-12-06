@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/retail-cortex/blitz/pkg/api"
+	"github.com/retail-cortex/blitz/pkg/engine/tiers"
 	"github.com/retail-cortex/blitz/pkg/textutil"
 	"google.golang.org/adk/v2/model"
 	"google.golang.org/adk/v2/session"
@@ -52,14 +53,31 @@ const maxReviewDiff = 8000
 // ([permissions.auto] model); without it the session's model reviews.
 func WithReviewModel(llm model.LLM) Option { return func(e *Engine) { e.reviewModel = llm } }
 
+// auxiliaryReviewModel selects the model and active tier for auxiliary
+// review/judgement calls (auto-mode review, prompt hooks, and goal judging).
+// Explicit [permissions.auto].model (e.reviewModel) always wins; otherwise when
+// tiering is enabled it resolves tiers.Lightweight, failing open to e.llm
+// (Implements: TIER-04).
+func (e *Engine) auxiliaryReviewModel(ctx context.Context) (model.LLM, string) {
+	e.mu.RLock()
+	reviewLLM := e.reviewModel
+	baseLLM := e.llm
+	e.mu.RUnlock()
+
+	if reviewLLM != nil {
+		return reviewLLM, ""
+	}
+	if resolved := e.resolvedTiers(stateFrom(ctx)); resolved.IsEnabled() {
+		if m, err := e.resolveTierLLM(ctx, resolved, tiers.Lightweight); err == nil && m != nil {
+			return m, tiers.Lightweight
+		}
+	}
+	return baseLLM, ""
+}
+
 // review is the Hooks' reviewer.
 func (e *Engine) review(ctx context.Context, req api.ApprovalRequest) (bool, string, error) {
-	e.mu.RLock()
-	llm := e.reviewModel
-	if llm == nil {
-		llm = e.llm
-	}
-	e.mu.RUnlock()
+	llm, tier := e.auxiliaryReviewModel(ctx)
 	if llm == nil {
 		return false, "", errors.New("no model to review with")
 	}
@@ -90,6 +108,9 @@ func (e *Engine) review(ctx context.Context, req api.ApprovalRequest) (bool, str
 
 	rctx, cancel := context.WithTimeout(ctx, reviewTimeout)
 	defer cancel()
+	if tier != "" {
+		rctx = withActiveTier(rctx, tier)
+	}
 	text, err := e.askModel(rctx, llm, reviewInstruction, b.String())
 	if err != nil {
 		if ctx.Err() == nil && rctx.Err() != nil {
@@ -128,7 +149,13 @@ func inWorkspace(req api.ApprovalRequest) bool {
 // askModel has llm answer prompt under instruction, and counts its tokens
 // for the session.
 func (e *Engine) askModel(ctx context.Context, llm model.LLM, instruction, prompt string) (string, error) {
-	text, served, usage, err := Ask(ctx, llm, instruction, prompt)
+	return e.askModelCapped(ctx, llm, instruction, prompt, 0)
+}
+
+// askModelCapped has llm answer prompt under instruction with an optional
+// MaxOutputTokens cap (0: uncapped), and counts its tokens for the session.
+func (e *Engine) askModelCapped(ctx context.Context, llm model.LLM, instruction, prompt string, maxOutputTokens int32) (string, error) {
+	text, served, usage, err := askWithLimit(ctx, llm, instruction, prompt, maxOutputTokens)
 	if err != nil {
 		return "", err
 	}
@@ -152,9 +179,17 @@ func (e *Engine) askModel(ctx context.Context, llm model.LLM, instruction, promp
 // tools, no history): its text without thoughts, the model that served
 // it, and the tokens it took.
 func Ask(ctx context.Context, llm model.LLM, instruction, prompt string) (text, served string, usage *genai.GenerateContentResponseUsageMetadata, err error) {
+	return askWithLimit(ctx, llm, instruction, prompt, 0)
+}
+
+func askWithLimit(ctx context.Context, llm model.LLM, instruction, prompt string, maxOutputTokens int32) (text, served string, usage *genai.GenerateContentResponseUsageMetadata, err error) {
+	cfg := &genai.GenerateContentConfig{SystemInstruction: genai.NewContentFromText(instruction, genai.RoleUser)}
+	if maxOutputTokens > 0 {
+		cfg.MaxOutputTokens = maxOutputTokens
+	}
 	llmReq := &model.LLMRequest{
 		Contents: []*genai.Content{genai.NewContentFromText(prompt, genai.RoleUser)},
-		Config:   &genai.GenerateContentConfig{SystemInstruction: genai.NewContentFromText(instruction, genai.RoleUser)},
+		Config:   cfg,
 	}
 	var b strings.Builder
 	served = llm.Name()
@@ -195,19 +230,21 @@ func WithHookModel(ref string, llm model.LLM) Option {
 }
 
 // judgeHook is the prompt hooks' judge: the hook's model (else the auto
-// mode's reviewer, else the session's model) answers with a hook reply.
+// mode's reviewer, else lightweight tier when enabled, else the session's
+// model) answers with a hook reply.
 func (e *Engine) judgeHook(ctx context.Context, ref, criteria string, event []byte) (string, error) {
 	e.mu.RLock()
 	llm := e.hookModels[ref]
-	if llm == nil {
-		llm = e.reviewModel
-	}
-	if llm == nil {
-		llm = e.llm
-	}
 	e.mu.RUnlock()
+	var tier string
+	if llm == nil {
+		llm, tier = e.auxiliaryReviewModel(ctx)
+	}
 	if llm == nil {
 		return "", errors.New("no model to judge the hook with")
+	}
+	if tier != "" {
+		ctx = withActiveTier(ctx, tier)
 	}
 	text, err := e.askModel(ctx, llm, hookInstruction, fmt.Sprintf("The user's criteria:\n%s\n\nThe event (JSON):\n%s", criteria, textutil.Ellipsize(string(event), 16000)))
 	if err != nil {
@@ -361,21 +398,19 @@ type GoalVerdict struct {
 	Reason, Next    string
 }
 
-// JudgeGoal has a model (the auto reviewer's, else the session's) decide
-// whether the session's conversation shows condition holds (spec_027_parity
-// PAR-SES-30).
+// JudgeGoal has a model (the auto reviewer's, else lightweight tier when
+// enabled, else the session's) decide whether the session's conversation shows
+// condition holds (spec_027_parity PAR-SES-30).
 func (e *Engine) JudgeGoal(ctx context.Context, sessionID, condition string) (GoalVerdict, error) {
-	e.mu.RLock()
-	llm := e.reviewModel
-	if llm == nil {
-		llm = e.llm
-	}
-	e.mu.RUnlock()
+	llm, tier := e.auxiliaryReviewModel(ctx)
 	if llm == nil {
 		return GoalVerdict{}, errors.New("no model to judge the goal with")
 	}
 	if st := stateFrom(ctx); st == nil || st.sessionID != sessionID { // for the conversation, and /cost
 		ctx = context.WithValue(ctx, runStateKey{}, &runState{sessionID: sessionID})
+	}
+	if tier != "" {
+		ctx = withActiveTier(ctx, tier)
 	}
 	prompt := fmt.Sprintf("The goal:\n%s\n\nThe end of the conversation:\n%s\n", condition, orNothing(e.recentConversationN(ctx, 10)))
 	text, err := e.askModel(ctx, llm, goalInstruction, prompt)

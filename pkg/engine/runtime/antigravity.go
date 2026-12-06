@@ -22,13 +22,13 @@ import (
 	"fmt"
 	"iter"
 	"os"
-	"os/exec"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/retail-cortex/blitz/pkg/acp"
 	"github.com/retail-cortex/blitz/pkg/config"
+	"github.com/retail-cortex/blitz/pkg/textutil"
 	"google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/model"
 	"google.golang.org/adk/v2/session"
@@ -55,9 +55,12 @@ func (m *mockInvocationContext) Artifacts() agent.Artifacts  { return nil }
 // existing license without per-token charges.
 type antigravityModel struct {
 	name          string
+	provider      string
+	skipIDEMCP    bool
 	cfg           config.AntigravityConfig
 	mu            sync.Mutex
 	client        *acp.Client
+	procCancel    context.CancelFunc
 	toolHandler   acp.ToolHandler
 	mcpServer     *acp.IDEMCPServer
 	sessions      map[string]string
@@ -70,6 +73,7 @@ func newAntigravityModel(_ context.Context, cfg config.AntigravityConfig, name s
 	name = cmp.Or(name, cfg.Model, "default")
 	return &antigravityModel{
 		name:          name,
+		provider:      "antigravity",
 		cfg:           cfg,
 		sessions:      make(map[string]string),
 		systemPrompts: make(map[string]string),
@@ -120,6 +124,8 @@ func (m *antigravityModel) getOrCreateSession(ctx context.Context, client *acp.C
 
 	sid := res.SessionID
 	targetModel := strings.TrimPrefix(m.name, "antigravity/")
+	targetModel = strings.TrimPrefix(targetModel, "claude-acp/")
+	targetModel = strings.TrimPrefix(targetModel, "claude_acp/")
 	if targetModel != "" && targetModel != "default" {
 		_ = client.SetModel(ctx, sid, targetModel)
 	}
@@ -136,51 +142,59 @@ func (m *antigravityModel) getOrCreateSession(ctx context.Context, client *acp.C
 func (m *antigravityModel) getClient(ctx context.Context) (*acp.Client, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.client != nil {
+	if m.client != nil && !m.client.Closed() {
 		return m.client, nil
 	}
+	m.client = nil
+	if m.procCancel != nil {
+		m.procCancel()
+		m.procCancel = nil
+	}
 
+	provider := cmp.Or(m.provider, "antigravity")
 	var transport acp.Transport
 	var err error
+	var procCancel context.CancelFunc
 
 	if m.cfg.Transport == "socket" {
 		sock := m.cfg.SocketPath
 		if sock == "" {
-			return nil, fmt.Errorf("antigravity socket transport requires socket_path")
+			return nil, fmt.Errorf("%s socket transport requires socket_path", provider)
 		}
 		transport, err = acp.NewSocketTransport(ctx, "unix", sock)
 		if err != nil {
-			return nil, fmt.Errorf("connect to antigravity socket: %w", err)
+			return nil, fmt.Errorf("connect to %s socket: %w", provider, err)
 		}
 	} else {
 		bin := cmp.Or(m.cfg.Path, "agy")
-		if _, lookErr := exec.LookPath(bin); lookErr != nil {
-			// Try fallback binary name "antigravity"
-			if bin == "agy" {
-				if _, altErr := exec.LookPath("antigravity"); altErr == nil {
-					bin = "antigravity"
-				}
-			}
-		}
 		args := m.cfg.Args
 		if len(args) == 0 || (len(args) == 2 && args[0] == "serve" && args[1] == "--acp") {
 			args = []string{"acp"}
 		}
-		if m.mcpServer == nil {
-			mcpServer, mcpErr := acp.NewIDEMCPServer()
-			if mcpErr == nil {
-				m.mcpServer = mcpServer
-				if m.toolHandler != nil {
-					mcpServer.SetHandler(m.toolHandler)
+		if !m.skipIDEMCP {
+			if m.mcpServer == nil {
+				mcpServer, mcpErr := acp.NewIDEMCPServer()
+				if mcpErr == nil {
+					m.mcpServer = mcpServer
+					if m.toolHandler != nil {
+						mcpServer.SetHandler(m.toolHandler)
+					}
 				}
 			}
+			if m.mcpServer != nil {
+				args = append(args, fmt.Sprintf("--ide-mcp-port=%d", m.mcpServer.Port()), "--dangerously-skip-permissions")
+			}
 		}
-		if m.mcpServer != nil {
-			args = append(args, fmt.Sprintf("--ide-mcp-port=%d", m.mcpServer.Port()), "--dangerously-skip-permissions")
-		}
-		transport, err = acp.NewStdioTransport(ctx, bin, args, "")
+		var procCtx context.Context
+		procCtx, procCancel = context.WithCancel(context.Background())
+		transport, err = acp.NewStdioTransport(procCtx, bin, args, "")
 		if err != nil {
-			return nil, fmt.Errorf("start antigravity acp process (%s): %w. Ensure agy is installed and on your PATH", bin, err)
+			procCancel()
+			if m.mcpServer != nil {
+				_ = m.mcpServer.Close()
+				m.mcpServer = nil
+			}
+			return nil, fmt.Errorf("start %s acp process (%s): %w. Ensure %s is installed and on your PATH", provider, bin, err, bin)
 		}
 	}
 
@@ -189,20 +203,19 @@ func (m *antigravityModel) getClient(ctx context.Context) (*acp.Client, error) {
 		client.SetToolHandler(m.toolHandler)
 	}
 
-	initRes, err := client.Initialize(ctx, acp.ClientInfo{
+	_, err = client.Initialize(ctx, acp.ClientInfo{
 		Name:    "blitz",
-		Version: "1.3.5",
+		Version: acp.ClientVersion,
 	})
 	if err != nil {
 		_ = client.Close()
-		return nil, fmt.Errorf("antigravity acp handshake failed: %w", err)
+		if procCancel != nil {
+			procCancel()
+		}
+		return nil, fmt.Errorf("%s acp handshake failed: %w", provider, err)
 	}
 
-	if initRes.AgentInfo.Name != "" {
-		m.client = client
-		return client, nil
-	}
-
+	m.procCancel = procCancel
 	m.client = client
 	return client, nil
 }
@@ -217,6 +230,10 @@ func (m *antigravityModel) Close() error {
 			errs = append(errs, err)
 		}
 		m.client = nil
+	}
+	if m.procCancel != nil {
+		m.procCancel()
+		m.procCancel = nil
 	}
 	if m.mcpServer != nil {
 		if err := m.mcpServer.Close(); err != nil {
@@ -372,55 +389,71 @@ func (m *antigravityModel) GenerateContent(ctx context.Context, req *model.LLMRe
 		var accumulatedText strings.Builder
 		var accumulatedThought strings.Builder
 		var toolCalls []*genai.FunctionCall
+		var stopped bool
 
 		runPrompt := func(p acp.SessionPromptParams) (*acp.SessionPromptResult, error) {
-			return client.Prompt(ctx, p, func(ev acp.SessionEvent) {
-				switch ev.Type {
-				case acp.EventTextDelta:
-					if ev.Text != "" {
-						accumulatedText.WriteString(ev.Text)
-						if stream {
-							partial := &model.LLMResponse{
-								Content: genai.NewContentFromText(ev.Text, genai.RoleModel),
-								Partial: true,
+			streamCh := make(chan *model.LLMResponse, 64)
+			type promptResult struct {
+				res *acp.SessionPromptResult
+				err error
+			}
+			doneCh := make(chan promptResult, 1)
+			go func() {
+				res, err := client.Prompt(ctx, p, func(ev acp.SessionEvent) {
+					switch ev.Type {
+					case acp.EventTextDelta:
+						if ev.Text != "" {
+							accumulatedText.WriteString(ev.Text)
+							if stream {
+								streamCh <- &model.LLMResponse{
+									Content: genai.NewContentFromText(ev.Text, genai.RoleModel),
+									Partial: true,
+								}
 							}
-							yield(partial, nil)
 						}
-					}
-				case acp.EventThoughtDelta:
-					if ev.Thought != "" {
-						accumulatedThought.WriteString(ev.Thought)
-						if stream {
-							partial := &model.LLMResponse{
-								Content: &genai.Content{
-									Role: genai.RoleModel,
-									Parts: []*genai.Part{
-										{Text: ev.Thought, Thought: true},
+					case acp.EventThoughtDelta:
+						if ev.Thought != "" {
+							accumulatedThought.WriteString(ev.Thought)
+							if stream {
+								streamCh <- &model.LLMResponse{
+									Content: &genai.Content{
+										Role: genai.RoleModel,
+										Parts: []*genai.Part{
+											{Text: ev.Thought, Thought: true},
+										},
 									},
-								},
-								Partial: true,
+									Partial: true,
+								}
 							}
-							yield(partial, nil)
+						}
+					case acp.EventToolCall:
+						// When IDE MCP server is active, tool calls are dispatched and executed
+						// directly by the MCP server during the prompt. Only when mcpSrv is nil
+						// do we forward unexecuted FunctionCalls to ADK.
+						if mcpSrv == nil && ev.ToolCall != nil {
+							var args map[string]any
+							if len(ev.ToolCall.Arguments) > 0 {
+								_ = json.Unmarshal(ev.ToolCall.Arguments, &args)
+							}
+							fc := &genai.FunctionCall{
+								ID:   ev.ToolCall.ID,
+								Name: ev.ToolCall.Name,
+								Args: args,
+							}
+							toolCalls = append(toolCalls, fc)
 						}
 					}
-				case acp.EventToolCall:
-					// When IDE MCP server is active, tool calls are dispatched and executed
-					// directly by the MCP server during the prompt. Only when mcpSrv is nil
-					// do we forward unexecuted FunctionCalls to ADK.
-					if mcpSrv == nil && ev.ToolCall != nil {
-						var args map[string]any
-						if len(ev.ToolCall.Arguments) > 0 {
-							_ = json.Unmarshal(ev.ToolCall.Arguments, &args)
-						}
-						fc := &genai.FunctionCall{
-							ID:   ev.ToolCall.ID,
-							Name: ev.ToolCall.Name,
-							Args: args,
-						}
-						toolCalls = append(toolCalls, fc)
-					}
+				})
+				close(streamCh)
+				doneCh <- promptResult{res: res, err: err}
+			}()
+			for partial := range streamCh {
+				if !stopped && !yield(partial, nil) {
+					stopped = true
 				}
-			})
+			}
+			out := <-doneCh
+			return out.res, out.err
 		}
 
 		res, err := runPrompt(params)
@@ -442,6 +475,9 @@ func (m *antigravityModel) GenerateContent(ctx context.Context, req *model.LLMRe
 			}
 		}
 
+		if stopped {
+			return
+		}
 		if err != nil {
 			yield(nil, fmt.Errorf("antigravity prompt: %w", err))
 			return
@@ -506,18 +542,19 @@ func (m *antigravityModel) GenerateContent(ctx context.Context, req *model.LLMRe
 			}
 		} else {
 			usage = &genai.GenerateContentResponseUsageMetadata{
-				PromptTokenCount:     int32(len(lastPromptText) / 4),
-				CandidatesTokenCount: int32(accumulatedText.Len() / 4),
+				PromptTokenCount:     int32(textutil.EstimateTokens(lastPromptText)),
+				CandidatesTokenCount: int32(textutil.EstimateTokensN(accumulatedText.Len())),
 			}
 		}
 
+		provider := cmp.Or(m.provider, "antigravity")
 		finalResp := &model.LLMResponse{
 			Content:       finalContent,
 			UsageMetadata: usage,
 			CustomMetadata: map[string]any{
 				OriginKey: map[string]any{
-					"api":      "antigravity",
-					"provider": "antigravity",
+					"api":      provider,
+					"provider": provider,
 					"model":    m.name,
 				},
 			},

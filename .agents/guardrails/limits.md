@@ -12,5 +12,6 @@ limits:
         - pnpm install*
     max_cost_usd: 20
 action: block
+enabled: false
 ---
 

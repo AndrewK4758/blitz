@@ -151,8 +151,28 @@ func TestDoctorChecks(t *testing.T) {
 			want: []wantCheck{{"credentials", statusFail, "[llm.api] needs at least one header"}}},
 		{name: "claude on vertex", settings: lit("[llm]\nprovider = \"vertex-anthropic\"\n"),
 			want: []wantCheck{{"credentials", statusFail, "Claude on Vertex AI, Google Cloud ADC needs a project"}}},
-		{name: "antigravity with socket", settings: lit("[llm]\nprovider = \"antigravity\"\n[llm.antigravity]\ntransport = \"socket\"\nsocket_path = \"/tmp/test.sock\"\n"),
-			want: []wantCheck{{"credentials", statusOK, "Google Antigravity via ACP socket (/tmp/test.sock)"}}},
+		{name: "antigravity with socket", settings: func(t *testing.T) string {
+			binDir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(binDir, "antigravity"), []byte("#!/bin/sh\n"), 0o755))
+			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			return "[llm]\nprovider = \"antigravity\"\n[llm.antigravity]\ntransport = \"socket\"\nsocket_path = \"/tmp/test.sock\"\n"
+		}, want: []wantCheck{{"credentials", statusOK, "Google Antigravity via ACP socket (/tmp/test.sock)"}}},
+		{name: "antigravity agy binary", settings: func(t *testing.T) string {
+			binDir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(binDir, "agy"), []byte("#!/bin/sh\n"), 0o755))
+			t.Setenv("PATH", binDir)
+			return "[llm]\nprovider = \"antigravity\"\n"
+		}, want: []wantCheck{{"credentials", statusOK, "Google Antigravity via ACP ("}}},
+		{name: "antigravity ignores GUI launcher fallback", settings: func(t *testing.T) string {
+			binDir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(binDir, "antigravity"), []byte("#!/bin/sh\n"), 0o755))
+			t.Setenv("PATH", binDir)
+			return "[llm]\nprovider = \"antigravity\"\n"
+		}, want: []wantCheck{{"credentials", statusWarn, "not found on PATH"}}},
+		{name: "antigravity missing binary", settings: func(t *testing.T) string {
+			t.Setenv("PATH", t.TempDir())
+			return "[llm]\nprovider = \"antigravity\"\n"
+		}, want: []wantCheck{{"credentials", statusWarn, "not found on PATH"}}},
 		{name: "key command", settings: lit("[llm]\nprovider = \"openai\"\n[llm.openai]\napi_key_command = \"echo k\"\n"),
 			want: []wantCheck{{"credentials", statusOK, "api_key_command"}}},
 		{name: "no key", settings: lit("[llm]\nprovider = \"openai\"\n"),

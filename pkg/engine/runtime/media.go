@@ -71,7 +71,7 @@ func mimesOf(kind images.Kind) []string {
 //
 // A model that doesn't read images takes none (CA-64).
 func AcceptedMedia(provider, modelName string, upload bool) []Accept {
-	return Info(wireAPI(provider), provider, modelName).Accepts(upload)
+	return Info("", provider, modelName).Accepts(upload)
 }
 
 // accepts finds the entry that takes mime, if any.
@@ -92,6 +92,9 @@ func acceptedFor(m model.LLM, upload bool) []Accept {
 	switch m := m.(type) {
 	case *imageModel:
 		return acceptedFor(m.inner, upload)
+	case *escalatingModel:
+		cur, _ := m.current()
+		return acceptedFor(cur, upload)
 	case *settingsModel:
 		return m.info().Accepts(upload)
 	case *fallbackModel:

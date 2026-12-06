@@ -54,14 +54,13 @@ func (e *Engine) agentRun(ctx context.Context, spec *agents.AgentSpec) context.C
 			ctx = tools.WithMode(ctx, m)
 		}
 	}
-	if spec.MaxTurns > 0 {
-		// Its own cap, inside the calling run's: its calls count toward
-		// both, so a high max_turns can't escape the run's budget.
-		st := stateFrom(ctx)
-		own := st.child(spec.MaxTurns)
-		own.parent = st
-		ctx = context.WithValue(ctx, runStateKey{}, own)
-	}
+	// Every sub-agent gets its own child runState so failure counters,
+	// escalation flags, and file-write tracking stay isolated from the
+	// caller while still counting turns toward the caller's budget.
+	st := stateFrom(ctx)
+	own := st.child(spec.MaxTurns)
+	own.parent = st
+	ctx = context.WithValue(ctx, runStateKey{}, own)
 	return ctx
 }
 

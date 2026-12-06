@@ -90,12 +90,15 @@ func (c *Client) NewSession(ctx context.Context, params SessionNewParams) (*Sess
 	if err != nil {
 		var rpcErr *RPCError
 		if errors.As(err, &rpcErr) && rpcErr.Code == CodeMethodNotFound {
-			createRes, cErr := c.CreateSession(ctx, SessionCreateParams{
-				SessionID:    params.SessionID,
-				Workspace:    params.Workspace,
-				Model:        params.Model,
-				SystemPrompt: params.SystemPrompt,
-			})
+			var createRes SessionCreateResult
+			cErr := c.Call(ctx, "session/create", SessionCreateParams{
+				SessionID:           params.SessionID,
+				Cwd:                 params.Cwd,
+				Workspace:           params.Workspace,
+				Model:               params.Model,
+				SystemPrompt:        params.SystemPrompt,
+				DisableBuiltInTools: params.DisableBuiltInTools,
+			}, &createRes)
 			if cErr != nil {
 				return nil, cErr
 			}
@@ -116,12 +119,15 @@ func (c *Client) CreateSession(ctx context.Context, params SessionCreateParams) 
 	if err != nil {
 		var rpcErr *RPCError
 		if errors.As(err, &rpcErr) && rpcErr.Code == CodeMethodNotFound {
-			newRes, nErr := c.NewSession(ctx, SessionNewParams{
-				SessionID:    params.SessionID,
-				Workspace:    params.Workspace,
-				Model:        params.Model,
-				SystemPrompt: params.SystemPrompt,
-			})
+			var newRes SessionNewResult
+			nErr := c.Call(ctx, "session/new", SessionNewParams{
+				SessionID:           params.SessionID,
+				Cwd:                 params.Cwd,
+				Workspace:           params.Workspace,
+				Model:               params.Model,
+				SystemPrompt:        params.SystemPrompt,
+				DisableBuiltInTools: params.DisableBuiltInTools,
+			}, &newRes)
 			if nErr != nil {
 				return nil, nErr
 			}
@@ -256,6 +262,13 @@ func (c *Client) Notify(ctx context.Context, method string, params any) error {
 	}
 
 	return c.transport.Send(ctx, rawNotif)
+}
+
+// Closed reports whether the client connection has been closed.
+func (c *Client) Closed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed
 }
 
 // Close terminates the client and transport.

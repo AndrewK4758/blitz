@@ -74,7 +74,8 @@ func newSecurityCommand() *cobra.Command {
 
 // newScanSecretsCommand is `blitz security scan-secrets`: the files a
 // commit adds (--staged, what the pre-commit hook runs) or the files
-// named, searched for API keys and other secrets (pkg/secretscan). It
+// named, searched for API keys and other secrets (pkg/secretscan;
+// .agents/specs/003 SEC-07). It
 // fails, naming each file and line with the value masked, when it finds
 // one.
 func newScanSecretsCommand() *cobra.Command {

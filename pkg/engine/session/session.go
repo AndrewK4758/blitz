@@ -40,6 +40,7 @@ import (
 
 	"github.com/retail-cortex/blitz/pkg/engine/jsonl"
 	"github.com/retail-cortex/blitz/pkg/engine/optimizer"
+	"github.com/retail-cortex/blitz/pkg/engine/tiers"
 
 	"github.com/retail-cortex/blitz/pkg/atomicfile"
 )
@@ -96,6 +97,9 @@ type SessionRecord struct {
 	// settings, set by /optimize; nil leaves it off (.agents/specs/008
 	// OPT-01).
 	Optimizer *optimizer.Settings `json:"optimizer,omitempty"`
+	// Tiers is the conversation's model tiering overrides, set by /tiers;
+	// nil defers to global [tiers] settings (.agents/specs/009 TIER-01).
+	Tiers *tiers.Settings `json:"tiers,omitempty"`
 	// Name labels a snapshot saved with /session save; "" otherwise.
 	Name string `json:"name,omitempty"`
 	// From is the session this one was copied from: the saved session for
@@ -688,6 +692,54 @@ func (s *Storage) SetOptimizer(id string, o optimizer.Settings) error {
 		}
 	}
 	rec.Optimizer = &o
+	return s.writeMeta(rec)
+}
+
+// Tiers returns session id's model tiering overrides (the zero value when
+// none are set); fs.ErrNotExist when there is no such session
+// (Implements: TIER-01).
+func (s *Storage) Tiers(id string) (tiers.Settings, error) {
+	if err := ValidateID(id); err != nil {
+		return tiers.Settings{}, err
+	}
+	if o := s.ownerOf(id); o != nil {
+		return o.Tiers(id)
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rec := s.active
+	if rec == nil || rec.ID != id {
+		var err error
+		if rec, err = s.readMeta(id); err != nil {
+			return tiers.Settings{}, err
+		}
+	}
+	if rec.Tiers == nil {
+		return tiers.Settings{}, nil
+	}
+	return rec.Tiers.Clone(), nil
+}
+
+// SetTiers saves session id's model tiering overrides in its metadata
+// (Implements: TIER-01).
+func (s *Storage) SetTiers(id string, t tiers.Settings) error {
+	if err := ValidateID(id); err != nil {
+		return err
+	}
+	if other := s.ownerOf(id); other != nil {
+		return other.SetTiers(id, t)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec := s.active
+	if rec == nil || rec.ID != id {
+		var err error
+		if rec, err = s.readMeta(id); err != nil {
+			return err
+		}
+	}
+	cp := t.Clone()
+	rec.Tiers = &cp
 	return s.writeMeta(rec)
 }
 

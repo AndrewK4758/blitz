@@ -114,31 +114,48 @@ func TestPlanGateRefusesWrites(t *testing.T) {
 
 // Implements: ENG-30a, MCP-23.
 func TestPlanAndAllowedToolsFilterRequestDeclarations(t *testing.T) {
-	f := newEngineWith(t, fixtureOpts{}, textContent("plan done"), textContent("allowed done"))
-	_, err := functionResponses(t, f.eng, "s-plan", PlanPrompt("plan it"), WithPlanOnly())
-	require.NoError(t, err)
-	require.NotEmpty(t, f.llm.Requests)
-
-	var planNames []string
-	for _, tl := range f.llm.Requests[0].Config.Tools {
-		for _, d := range tl.FunctionDeclarations {
-			planNames = append(planNames, d.Name)
+	f := newEngineWith(t, fixtureOpts{},
+		textContent("normal done"),
+		toolCall("create_file", map[string]any{"path": "blocked.txt", "content": "x"}),
+		textContent("plan done"),
+		toolCall("read_file", map[string]any{"path": "notes.txt"}),
+		textContent("allowed done"),
+	)
+	declaredNames := func(reqIdx int) []string {
+		var names []string
+		for _, tl := range f.llm.Requests[reqIdx].Config.Tools {
+			for _, d := range tl.FunctionDeclarations {
+				names = append(names, d.Name)
+			}
 		}
+		return names
 	}
-	assert.Contains(t, planNames, "read_file")
-	assert.Contains(t, planNames, "blitz")
-	assert.NotContains(t, planNames, "create_file", "write tools must be omitted from plan-only request schemas")
-	assert.NotContains(t, planNames, "replace_in_file", "write tools must be omitted from plan-only request schemas")
-	assert.NotContains(t, planNames, "run_shell_command", "exec tools must be omitted from plan-only request schemas")
 
-	_, err = functionResponses(t, f.eng, "s-allowed", "just grep", WithAllowedTools([]string{"grep"}))
+	_, err := functionResponses(t, f.eng, "s-normal", "normal turn")
 	require.NoError(t, err)
-	var allowedNames []string
-	for _, tl := range f.llm.Requests[1].Config.Tools {
-		for _, d := range tl.FunctionDeclarations {
-			allowedNames = append(allowedNames, d.Name)
-		}
-	}
-	assert.Contains(t, allowedNames, "grep")
-	assert.NotContains(t, allowedNames, "read_file", "tools outside WithAllowedTools must be omitted from request schemas")
+	require.Len(t, f.llm.Requests, 1)
+	normalNames := declaredNames(0)
+
+	// Plan-only mode keeps static tool declarations for prompt cache stability,
+	// while beforeTool enforces the write refusal.
+	planResp, err := functionResponses(t, f.eng, "s-plan", PlanPrompt("plan it"), WithPlanOnly())
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(f.llm.Requests), 3)
+	assert.Equal(t, normalNames, declaredNames(1), "plan-only mode must preserve static tool declarations for prompt caching")
+	assert.Contains(t, declaredNames(1), "create_file")
+	assert.Contains(t, declaredNames(1), "replace_in_file")
+	assert.Contains(t, declaredNames(1), "run_shell_command")
+	planErr, _ := planResp["create_file"]["error"].(string)
+	assert.Contains(t, planErr, "plan mode", "beforeTool must still refuse disallowed tools in plan-only mode")
+
+	// WithAllowedTools keeps static tool declarations for prompt cache stability,
+	// while beforeTool refuses tools outside the allowed list.
+	allowedResp, err := functionResponses(t, f.eng, "s-allowed", "just grep", WithAllowedTools([]string{"grep"}))
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(f.llm.Requests), 5)
+	assert.Equal(t, normalNames, declaredNames(3), "WithAllowedTools must preserve static tool declarations for prompt caching")
+	assert.Contains(t, declaredNames(3), "read_file")
+	assert.Contains(t, declaredNames(3), "grep")
+	allowedErr, _ := allowedResp["read_file"]["error"].(string)
+	assert.Contains(t, allowedErr, "isn't among the tools this command allows", "beforeTool must still refuse tools outside WithAllowedTools")
 }

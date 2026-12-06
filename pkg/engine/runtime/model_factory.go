@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// Package runtime constructs model adapters across providers
+// (.agents/specs/001 OVER-06; .agents/specs/004 ENG-02).
 package runtime
 
 import (
@@ -82,14 +84,20 @@ func NewModelRef(ctx context.Context, cfg *config.Config, ref string) (model.LLM
 	return newProviderModel(ctx, cfg, p, name)
 }
 
-// defaultProvider is the provider a bare model name is: the
+// DefaultProvider is the provider a bare model name belongs to: the
 // organization's while Blitz is connected to one, else llm.provider.
-func defaultProvider(cfg *config.Config) string {
+func DefaultProvider(cfg *config.Config) string {
+	if cfg == nil {
+		return ""
+	}
 	if cfg.Enterprise.URL != "" {
 		return "enterprise"
 	}
 	return strings.ToLower(cfg.LLM.Provider)
 }
+
+// defaultProvider is DefaultProvider (kept as internal alias).
+func defaultProvider(cfg *config.Config) string { return DefaultProvider(cfg) }
 
 // knownProviders are the provider prefixes recognised in model
 // references: the settings' (config.Providers) and an organization's.
@@ -597,14 +605,20 @@ func newOpenAIModel(ctx context.Context, name, apiKey, baseURL string, opts ...o
 // newOpenAIModelFor is newOpenAIModel speaking api: OpenAI's Responses or
 // Chat Completions (an OpenAI-compatible server's, MDL-112).
 func newOpenAIModelFor(ctx context.Context, name, apiKey, baseURL string, api openaimodel.API, opts ...option.RequestOption) (model.LLM, error) {
+	mws := []option.Middleware{openAIImageMiddleware, openAIOutputMiddleware, openAIProviderToolsMiddleware}
+	if !localBaseURL(baseURL) {
+		mws = append(mws, openAICacheKeyMiddleware)
+	}
 	m, err := openaimodel.NewModel(ctx, name, &openaimodel.ClientConfig{
 		API:     api,
 		APIKey:  apiKey,
 		BaseURL: baseURL,
 		// The last is innermost and reads the reply first: provider tools take
 		// their items out (CA-82) before the output middleware keeps what the
-		// adapter can't read (CA-30).
-		Options: append([]option.RequestOption{option.WithMiddleware(openAIImageMiddleware, openAIOutputMiddleware, openAIProviderToolsMiddleware)}, opts...),
+		// adapter can't read (CA-30). Cache-key injection runs before caller
+		// middlewares (e.g. apiProvider's drop list) so gateways can strip it
+		// if unsupported.
+		Options: append([]option.RequestOption{option.WithMiddleware(mws...)}, opts...),
 	})
 	if err != nil {
 		return nil, err
@@ -641,6 +655,9 @@ func (m *toolCallParsingModel) GenerateContent(ctx context.Context, req *model.L
 		// reply on its way in and kept with the answer (CA-30).
 		if m.coreTools {
 			req = withCoreTools(req)
+		}
+		if m.provider == "ollama" {
+			ctx = withSkipCacheKey(ctx)
 		}
 		ctx, req := replaceImagesWithMarkers(ctx, req)
 		ctx, unshown := withUnshown(ctx)

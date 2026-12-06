@@ -1,0 +1,95 @@
+{
+  "spec": "001-overview.md",
+  "items": {
+    "OVER-01": {
+      "text": "The CLI binary must start in approximately 20 milliseconds and idle at approximately 40 megabytes of memory.",
+      "fingerprint": "dc7b5f0efe4d",
+      "verified_at": "2026-12-05T13:49:08.551842485-06:00",
+      "verified_fingerprint": "dc7b5f0efe4d",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "apps/cli/main.go",
+          "line": 21,
+          "kind": "code",
+          "text": "// .agents/specs/001 OVER-01; .agents/specs/006 CLI-01, CLI-03)."
+        }
+      ]
+    },
+    "OVER-02": {
+      "text": "All command execution must be isolated by OS sandboxing by default (Bubblewrap on Linux, Seatbelt on macOS).",
+      "fingerprint": "e85360221c11",
+      "verified_at": "2026-12-05T13:49:08.551842485-06:00",
+      "verified_fingerprint": "e85360221c11",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "pkg/engine/tools/ossandbox.go",
+          "line": 76,
+          "kind": "code",
+          "text": "// (.agents/specs/001 OVER-02; .agents/specs/003 SEC-01, SEC-02)."
+        }
+      ]
+    },
+    "OVER-03": {
+      "text": "Model provider API keys must be securely stored in the local OS keychain (or encrypted fallback when unavailable) rather than plaintext configuration files.",
+      "fingerprint": "97763b4f3ea6",
+      "verified_at": "2026-12-05T13:49:08.551842485-06:00",
+      "verified_fingerprint": "97763b4f3ea6",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "apps/cli/configkeys.go",
+          "line": 51,
+          "kind": "code",
+          "text": "// settings file referring to them (.agents/specs/001 OVER-03; .agents/specs/003 SEC-06). --workspace works on the workspace's"
+        }
+      ]
+    },
+    "OVER-04": {
+      "text": "Test suite execution must enforce a coverage floor of at least 94% in CI (`tools/coverage/floor.txt`).",
+      "fingerprint": "ccc4cad3c266",
+      "verified_at": "2026-12-05T13:49:08.551842485-06:00",
+      "verified_fingerprint": "ccc4cad3c266",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "tools/coverage.sh",
+          "line": 19,
+          "kind": "code",
+          "text": "# is below tools/coverage/floor.txt (.agents/specs/001 OVER-04). A Go library no test links isn't in"
+        }
+      ]
+    },
+    "OVER-05": {
+      "text": "The build and release system must produce reproducible, cross-platform binaries for macOS (`darwin_arm64`, `darwin_amd64`), Linux (`linux_amd64`, `linux_arm64`), and Windows (`windows_amd64`).",
+      "fingerprint": "0afd6839308a",
+      "verified_at": "2026-12-05T13:49:08.551842485-06:00",
+      "verified_fingerprint": "0afd6839308a",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "release/BUILD.bazel",
+          "line": 20,
+          "kind": "code",
+          "text": "# The release archives (.agents/specs/001 OVER-05): blitz and blitzd (which `blitz service install`"
+        }
+      ]
+    },
+    "OVER-06": {
+      "text": "The core engine must support model routing across Google Gemini, Anthropic Claude, OpenAI-compatible APIs, and local Ollama instances.",
+      "fingerprint": "4adfcf3f7c3b",
+      "verified_at": "2026-12-05T13:49:08.551842485-06:00",
+      "verified_fingerprint": "341bba8c8788",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "pkg/engine/runtime/model_factory.go",
+          "line": 16,
+          "kind": "code",
+          "text": "// (.agents/specs/001 OVER-06; .agents/specs/004 ENG-02)."
+        }
+      ]
+    }
+  }
+}

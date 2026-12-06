@@ -711,7 +711,7 @@ function WorkspaceItems({ dir, onWorkspaceSettings }: { dir: string; onWorkspace
           ]}
         />
       )}
-      {s && <ModelMenu dir={dir} model={st.conversationModel || s.model} provider={st.conversationModel ? "" : s.provider} sessionId={st.sessionId} />}
+      {s && <ModelMenu dir={dir} model={st.conversationModel || s.model} provider={st.conversationModel ? "" : s.provider} sessionId={st.sessionId} tiers={st.tiers} pinned={!!st.conversationModel} />}
       {s && (
         <Menu
           placement="up end"

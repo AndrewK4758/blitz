@@ -15,7 +15,7 @@
  */
 
 import { useState } from "react";
-import { mdiAlertCircleOutline, mdiBrain, mdiCogOutline, mdiPinOutline, mdiRefresh, mdiStarOutline } from "@mdi/js";
+import { mdiAlertCircleOutline, mdiAutoFix, mdiBrain, mdiCogOutline, mdiPinOutline, mdiRefresh, mdiStarOutline } from "@mdi/js";
 import { Icon, Menu, useSnackbar, type MenuEntry } from "@blitz/webui";
 import { config, sessions, workspaces } from "./api";
 import { message } from "./errors";
@@ -24,7 +24,7 @@ import type { ListModelsResponse, ListedModel } from "./gen/blitz/v1/config_pb";
 import type { AgentInfo } from "./gen/blitz/v1/workspace_pb";
 import { t } from "./i18n";
 import { modelNotice } from "./slashCommands";
-import { publishStatus } from "./status";
+import { publishStatus, tiersOf, type Tiers } from "./status";
 
 /** How providers are named in the menu. */
 const providerNames: Record<string, string> = { gemini: "Gemini", anthropic: "Anthropic", openai: "OpenAI", ollama: "Ollama", bedrock: "Bedrock", azure: "Azure", antigravity: "Google Antigravity", "claude-acp": "Claude Code (ACP)" };
@@ -56,8 +56,18 @@ const contextText = (n: number) => (n >= 1_000_000 ? `${Number((n / 1_000_000).t
 /** A listed model as a reference naming its provider. */
 export const refOf = (provider: string, m: ListedModel) => `${provider}/${m.id}`;
 
+/** Summarizes active tier model overrides, or the default dynamic routing description (.agents/specs/009 TIER-10). */
+export function dynamicDetail(tiers?: Tiers): string {
+  if (tiers && (tiers.lightweight || tiers.mid || tiers.frontier)) {
+    const auto = t("tiers.auto");
+    return [tiers.lightweight || auto, tiers.mid || auto, tiers.frontier || auto].join(" / ");
+  }
+  return t("desktop.models.dynamic_detail");
+}
+
 /**
- * The model menu's entries (spec_061 MOD-12): each provider's models under
+ * The model menu's entries (spec_061 MOD-12, .agents/specs/009 TIER-10):
+ * Dynamic tiering when a session is open, then each provider's models under
  * its heading, the current one checked; a provider that couldn't list them
  * says why; the active agent's pin; then Use for new chats, Refresh and the
  * providers not set up.
@@ -66,37 +76,44 @@ export function modelEntries(
   list: ListModelsResponse | null,
   current: string,
   pin: { agent: string; model: string } | null,
-  act: { choose: (ref: string) => void; makeDefault: () => void; refresh: () => void; setUp: (provider: string) => void },
+  act: { choose: (ref: string) => void; chooseDynamic?: () => void; makeDefault: () => void; refresh: () => void; setUp: (provider: string) => void },
+  dynamic?: Tiers,
 ): MenuEntry[] {
   const out: MenuEntry[] = [];
   if (pin) out.push({ label: t("desktop.models.pinned", { agent: pin.agent, model: pin.model }), icon: mdiPinOutline, disabled: true, onSelect: () => {} });
   if (!list) return [...out, { heading: t("desktop.models.loading") }];
+  const isDynamic = !!dynamic?.enabled;
+  if (act.chooseDynamic) {
+    out.push({ label: t("desktop.models.dynamic"), detail: dynamicDetail(dynamic), icon: mdiAutoFix, on: isDynamic, onSelect: act.chooseDynamic });
+  }
   for (const p of list.providers) {
     out.push({ heading: providerName(p.provider) });
     if (p.error) out.push({ label: p.error, icon: mdiAlertCircleOutline, disabled: true, onSelect: () => {} });
     for (const m of p.models) {
       const ref = refOf(p.provider, m);
-      const on = ref === current || m.id === current;
+      const on = !isDynamic && (ref === current || m.id === current);
       out.push({ label: m.displayName || m.id, detail: modelDetail(m), icon: m.isDefault ? mdiStarOutline : mdiBrain, on, onSelect: () => act.choose(ref) });
     }
   }
-  out.push("divider", { label: t("desktop.models.default_for_new"), icon: mdiStarOutline, onSelect: act.makeDefault });
+  out.push("divider");
+  if (!isDynamic) out.push({ label: t("desktop.models.default_for_new"), icon: mdiStarOutline, onSelect: act.makeDefault });
   out.push({ label: t("desktop.models.refresh"), icon: mdiRefresh, onSelect: act.refresh });
   for (const p of list.notSetUp) out.push({ label: t("desktop.models.set_up", { provider: providerName(p) }), icon: mdiCogOutline, onSelect: () => act.setUp(p) });
   return out;
 }
 
 /**
- * The status bar's model button and menu (spec_061 MOD-10..14): the
- * conversation's model, else the workspace's; choosing one moves the
- * conversation to it (saying what the switch costs), or before a message
- * the workspace.
+ * The status bar's model button and menu (spec_061 MOD-10..14, .agents/specs/009 TIER-10):
+ * shows Dynamic when model tiering is enabled, otherwise the conversation's pinned
+ * model or the workspace's model; choosing a model pins the conversation to it and
+ * disables tiering, while choosing Dynamic enables tiering and unpins.
  */
-export function ModelMenu({ dir, model, provider, sessionId }: { dir: string; model: string; provider: string; sessionId?: string }) {
+export function ModelMenu({ dir, model, provider, sessionId, tiers, pinned }: { dir: string; model: string; provider: string; sessionId?: string; tiers?: Tiers; pinned?: boolean }) {
   const snack = useSnackbar();
   const [list, setList] = useState<ListModelsResponse | null>(null);
   const [agents, setAgents] = useState<AgentInfo[]>([]);
   const current = model.includes("/") || !provider ? model : `${provider}/${model}`;
+  const isDynamic = !!tiers?.enabled;
   const load = (refresh = false) => {
     if (refresh) setList(null);
     config.listModels({ workspace: dir, chatOnly: true, menu: true, refresh }).then(setList, (e) => snack(message(e), { error: true }));
@@ -111,13 +128,38 @@ export function ModelMenu({ dir, model, provider, sessionId }: { dir: string; mo
     try {
       if (sessionId) {
         const r = await sessions.setSessionModel({ workspace: dir, sessionId, model: ref });
-        publishStatus(dir, { conversationModel: ref });
+        let curTiers = tiers;
+        if (!curTiers) {
+          try {
+            curTiers = tiersOf((await sessions.getSessionTiers({ workspace: dir, sessionId })).settings);
+          } catch {
+            // older daemon without tiering
+          }
+        }
+        let nextTiers = curTiers;
+        if (curTiers?.enabled) {
+          const tr = await sessions.setSessionTiers({ workspace: dir, sessionId, settings: { ...curTiers, enabled: false } });
+          nextTiers = tiersOf(tr.settings);
+        }
+        publishStatus(dir, { conversationModel: ref, ...(nextTiers ? { tiers: nextTiers } : {}) });
         snack(modelNotice(r.preview));
       } else {
         await workspaces.setModel({ workspace: dir, ref });
         configChanged({ dir });
         snack(t("desktop.model.now", { model: ref }));
       }
+    } catch (e) {
+      snack(message(e), { error: true });
+    }
+  };
+  const chooseDynamic = async () => {
+    if (!sessionId) return;
+    try {
+      const curTiers = tiers ?? tiersOf((await sessions.getSessionTiers({ workspace: dir, sessionId })).settings);
+      const tr = await sessions.setSessionTiers({ workspace: dir, sessionId, settings: { ...curTiers, enabled: true } });
+      if (pinned) await sessions.setSessionModel({ workspace: dir, sessionId, model: "" });
+      publishStatus(dir, { conversationModel: undefined, tiers: tiersOf(tr.settings) });
+      snack(t("desktop.models.dynamic_now"));
     } catch (e) {
       snack(message(e), { error: true });
     }
@@ -131,18 +173,34 @@ export function ModelMenu({ dir, model, provider, sessionId }: { dir: string; mo
       snack(message(e), { error: true });
     }
   };
+  const buttonClass = isDynamic ? "sb-item sb-button sb-model sb-accent" : "sb-item sb-button sb-model";
+  const buttonIcon = isDynamic ? mdiAutoFix : pinned ? mdiPinOutline : mdiBrain;
+  const buttonLabel = isDynamic ? t("desktop.models.dynamic") : model;
+  const buttonTitle = isDynamic ? t("desktop.models.dynamic_title", { detail: dynamicDetail(tiers) }) : pinned ? t("desktop.models.pinned_title", { model: current }) : t("desktop.models.title", { model: current });
   return (
     <Menu
       placement="up end"
       className="wide-menu model-menu"
       searchAt={searchAt}
       trigger={(p) => (
-        <button className="sb-item sb-button sb-model" title={t("desktop.models.title", { model: current })} {...p} onClick={() => (load(), p.onClick())}>
-          <Icon path={mdiBrain} size="sm" />
-          <span className="ellipsis">{model}</span>
+        <button className={buttonClass} title={buttonTitle} {...p} onClick={() => (load(), p.onClick())}>
+          <Icon path={buttonIcon} size="sm" />
+          <span className="ellipsis">{buttonLabel}</span>
         </button>
       )}
-      items={modelEntries(list, current, pin, { choose: (r) => void choose(r), makeDefault: () => void makeDefault(), refresh: () => load(true), setUp: () => openSettings({ section: "providers" }) })}
+      items={modelEntries(
+        list,
+        current,
+        pin,
+        {
+          choose: (r) => void choose(r),
+          chooseDynamic: sessionId ? () => void chooseDynamic() : undefined,
+          makeDefault: () => void makeDefault(),
+          refresh: () => load(true),
+          setUp: () => openSettings({ section: "providers" }),
+        },
+        tiers,
+      )}
     />
   );
 }

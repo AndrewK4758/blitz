@@ -18,7 +18,8 @@ import { create } from "@bufbuild/protobuf";
 import { describe, expect, it } from "vitest";
 import type { MenuEntry } from "@blitz/webui";
 import { ListModelsResponseSchema, ListedModelSchema } from "./gen/blitz/v1/config_pb";
-import { modelDetail, modelEntries, providerName } from "./ModelMenu";
+import { dynamicDetail, modelDetail, modelEntries, providerName } from "./ModelMenu";
+import { tiersOf } from "./status";
 
 const list = create(ListModelsResponseSchema, {
   providers: [
@@ -77,5 +78,58 @@ describe("the model menu (spec_061 MOD-12)", () => {
 
   it("names antigravity provider nicely", () => {
     expect(providerName("antigravity")).toBe("Google Antigravity");
+  });
+
+  it("shows Dynamic checked when tiers are enabled, unchecks models, and omits makeDefault (TIER-10, MOD-12)", () => {
+    let dynamicPicked = 0;
+    const tiers = tiersOf({ enabled: true });
+    const es = modelEntries(list, "gemini/gemini-3.8-flash", null, { ...noop, chooseDynamic: () => dynamicPicked++ }, tiers);
+    expect(shown(es)).toEqual([
+      "✓ Dynamic",
+      "# Gemini",
+      "gemini-4-carbon",
+      "gemini-3.8-flash",
+      "# Anthropic",
+      "no API key",
+      "# Ollama",
+      "gemma3:12b",
+      "—",
+      "Refresh the list",
+      "Set up OpenAI",
+    ]);
+    const dyn = es[0] as { detail?: string; onSelect: () => void };
+    expect(dyn.detail).toBe("Routes each step by complexity tier");
+    dyn.onSelect();
+    expect(dynamicPicked).toBe(1);
+  });
+
+  it("shows Dynamic unchecked and selected model checked when tiers are disabled (TIER-10, MOD-12)", () => {
+    const chosen: string[] = [];
+    const tiers = tiersOf({ enabled: false });
+    const es = modelEntries(list, "gemini/gemini-3.8-flash", null, { ...noop, choose: (r) => chosen.push(r), chooseDynamic: () => {} }, tiers);
+    expect(shown(es)).toEqual([
+      "Dynamic",
+      "# Gemini",
+      "gemini-4-carbon",
+      "✓ gemini-3.8-flash",
+      "# Anthropic",
+      "no API key",
+      "# Ollama",
+      "gemma3:12b",
+      "—",
+      "Use for new chats in this workspace",
+      "Refresh the list",
+      "Set up OpenAI",
+    ]);
+    const item = es.find((e) => e !== "divider" && !("heading" in e) && e.label === "gemini-4-carbon");
+    (item as { onSelect: () => void }).onSelect();
+    expect(chosen).toEqual(["gemini/gemini-4-carbon"]);
+  });
+
+  it("formats dynamic detail with auto vs explicit tier overrides (TIER-10)", () => {
+    expect(dynamicDetail(undefined)).toBe("Routes each step by complexity tier");
+    expect(dynamicDetail(tiersOf({ enabled: true }))).toBe("Routes each step by complexity tier");
+    expect(dynamicDetail(tiersOf({ enabled: true, lightweight: "gpt-5-mini" }))).toBe("gpt-5-mini / auto / auto");
+    expect(dynamicDetail(tiersOf({ enabled: true, lightweight: "haiku", mid: "sonnet", frontier: "opus" }))).toBe("haiku / sonnet / opus");
   });
 });

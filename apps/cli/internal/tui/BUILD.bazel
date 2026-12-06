@@ -63,6 +63,7 @@ go_library(
         "tasks.go",
         "terminal.go",
         "theme.go",
+        "tiers.go",
     ],
     importpath = "github.com/retail-cortex/blitz/apps/cli/internal/tui",
     visibility = ["//apps/cli:__subpackages__"],
@@ -160,6 +161,7 @@ go_test(
         "steer_test.go",
         "stub_test.go",
         "tasks_test.go",
+        "tiers_test.go",
         "tui_test.go",
     ],
     # The untranslated-output lint reads these sources.

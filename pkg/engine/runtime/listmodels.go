@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"net/http"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -114,6 +115,9 @@ func setUpProviders(cfg *config.Config) (out []string) {
 	}
 	if strings.EqualFold(cfg.LLM.Provider, "antigravity") || cfg.LLM.Antigravity.Path != "" || cfg.LLM.Antigravity.SocketPath != "" || antigravityAnswers(cfg) {
 		out = append(out, "antigravity")
+	}
+	if strings.EqualFold(cfg.LLM.Provider, "claude-acp") || cfg.LLM.ClaudeACP.Path != "" || cfg.LLM.ClaudeACP.SocketPath != "" {
+		out = append(out, "claude-acp")
 	}
 	return out
 }
@@ -329,8 +333,9 @@ var ollamaAnswers = func(ctx context.Context) bool {
 // doctor's check, spec_060 DRV-81).
 func OllamaAnswers(ctx context.Context) bool { return ollamaAnswers(ctx) }
 
-// antigravityAnswers reports whether Google Antigravity is available on this
-// machine (either agy or antigravity binary on PATH, or a socket configured).
+// antigravityAnswers reports whether the Google Antigravity CLI (agy) is
+// available on this machine, or an explicit path / socket is configured.
+// It never falls back to the "antigravity" GUI IDE launcher on PATH.
 var antigravityAnswers = func(cfg *config.Config) bool {
 	if testing.Testing() {
 		return false
@@ -339,15 +344,8 @@ var antigravityAnswers = func(cfg *config.Config) bool {
 		return true
 	}
 	bin := cmp.Or(cfg.LLM.Antigravity.Path, "agy")
-	if _, err := exec.LookPath(bin); err == nil {
-		return true
-	}
-	if bin == "agy" {
-		if _, err := exec.LookPath("antigravity"); err == nil {
-			return true
-		}
-	}
-	return false
+	_, err := exec.LookPath(bin)
+	return err == nil
 }
 
 // AntigravityAnswers reports whether Google Antigravity is available on this machine.
@@ -377,9 +375,6 @@ func listAntigravityModels(ctx context.Context, cfg config.AntigravityConfig) ([
 
 	bin := cmp.Or(cfg.Path, "agy")
 	path, err := exec.LookPath(bin)
-	if err != nil && bin == "agy" {
-		path, err = exec.LookPath("antigravity")
-	}
 	if err != nil {
 		if cfg.Model != "" {
 			return []string{cfg.Model}, nil
@@ -387,28 +382,32 @@ func listAntigravityModels(ctx context.Context, cfg config.AntigravityConfig) ([
 		return nil, fmt.Errorf("antigravity binary %q not found on PATH: %w", bin, err)
 	}
 
-	// Try running `agy models` to fetch live models from Antigravity.
-	cmd := exec.CommandContext(ctx, path, "models")
-	out, err := cmd.Output()
-	if err == nil {
-		var ids []string
-		lines := strings.Split(string(out), "\n")
-		for _, line := range lines {
-			line = strings.TrimSpace(line)
-			if line == "" {
-				continue
+	// Never execute the "antigravity" GUI IDE launcher with "models", which
+	// opens an IDE window on Linux instead of listing models.
+	if !strings.EqualFold(strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)), "antigravity") {
+		// Try running `agy models` to fetch live models from Antigravity.
+		cmd := exec.CommandContext(ctx, path, "models")
+		out, err := cmd.Output()
+		if err == nil {
+			var ids []string
+			lines := strings.Split(string(out), "\n")
+			for _, line := range lines {
+				line = strings.TrimSpace(line)
+				if line == "" {
+					continue
+				}
+				parts := strings.Split(line, "\t")
+				id := strings.TrimSpace(parts[0])
+				if id != "" && !strings.HasPrefix(id, "ERROR") && !strings.HasPrefix(id, "Fetching") {
+					ids = append(ids, id)
+				}
 			}
-			parts := strings.Split(line, "\t")
-			id := strings.TrimSpace(parts[0])
-			if id != "" && !strings.HasPrefix(id, "ERROR") && !strings.HasPrefix(id, "Fetching") {
-				ids = append(ids, id)
+			if len(ids) > 0 {
+				if cfg.Model != "" && !slices.Contains(ids, cfg.Model) {
+					ids = append([]string{cfg.Model}, ids...)
+				}
+				return ids, nil
 			}
-		}
-		if len(ids) > 0 {
-			if cfg.Model != "" && !slices.Contains(ids, cfg.Model) {
-				ids = append([]string{cfg.Model}, ids...)
-			}
-			return ids, nil
 		}
 	}
 
@@ -423,10 +422,13 @@ func listAntigravityModels(ctx context.Context, cfg config.AntigravityConfig) ([
 
 // defaultClaudeACPModels are the default models offered by Claude ACP / Claude Code.
 var defaultClaudeACPModels = []string{
+	"claude-opus-5",
+	"claude-sonnet-5",
+	"claude-opus-4-7",
 	"claude-sonnet-4-6",
 	"claude-opus-4-6-thinking",
+	"claude-haiku-4-5",
 	"claude-3-7-sonnet",
-	"claude-3-5-sonnet",
 }
 
 func listClaudeACPModels(_ context.Context, cfg config.ClaudeACPConfig) ([]string, error) {

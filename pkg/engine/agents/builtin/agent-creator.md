@@ -2,6 +2,7 @@
 name: agent-creator
 display_name: "Agent Creator"
 description: "Creates and validates custom agent markdown specifications and skills"
+tier: "lightweight"
 agency_level: "high"
 tools:
   - list_files

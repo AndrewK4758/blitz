@@ -16,21 +16,26 @@ package runtime
 
 import (
 	"context"
+	"iter"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 
+	"github.com/retail-cortex/blitz/pkg/api"
 	"github.com/retail-cortex/blitz/pkg/config"
 	"github.com/retail-cortex/blitz/pkg/engine/session"
 	"github.com/retail-cortex/blitz/pkg/observability"
 	"github.com/retail-cortex/blitz/pkg/redact"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
+	"google.golang.org/adk/v2/model"
 	"google.golang.org/genai"
 )
 
@@ -184,4 +189,105 @@ func TestTurnNotRecordedWithoutTrace(t *testing.T) {
 	e := &Engine{turns: store}
 	e.recordTurn(context.Background(), "s", trace.SpanFromContext(context.Background()), 1)
 	require.Equal(t, 0, store.sets, "turn recorded without a trace")
+}
+
+// TestUsageChargeCacheMissEvent verifies Charge emits a cache_miss trace span
+// event on a multi-turn session when input >= 1024, cached == 0, and
+// cache_write > 0 (indicating an unexpected prefix break), and does not on
+// the first call or when cache hits occur.
+func TestUsageChargeCacheMissEvent(t *testing.T) {
+	tel, spans := testTelemetry()
+	spans.Reset()
+
+	tr := NewUsageTracker(nil)
+	ctx, span := otel.Tracer(observability.ServiceName).Start(context.Background(), "cache-miss-test")
+
+	// Call 1 (prevCalls == 0): cold start, no cache_miss event.
+	tr.Charge(ctx, Charge{
+		Session:     "s-miss",
+		Model:       "claude-opus-5",
+		Purpose:     api.PurposeTurn,
+		Usage:       &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 2000, CandidatesTokenCount: 50},
+		CacheWrites: 2000,
+	})
+	// Call 2 (prevCalls == 1, cached > 0): cache hit, no cache_miss event.
+	tr.Charge(ctx, Charge{
+		Session: "s-miss",
+		Model:   "claude-opus-5",
+		Purpose: api.PurposeTurn,
+		Usage:   &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 2200, CachedContentTokenCount: 2000, CandidatesTokenCount: 50},
+	})
+	// Call 3 (prevCalls == 2, input >= 1024, cached == 0, cache_write > 0): unexpected cache miss!
+	tr.Charge(ctx, Charge{
+		Session:     "s-miss",
+		Model:       "claude-opus-5",
+		Purpose:     api.PurposeTurn,
+		Usage:       &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 2400, CandidatesTokenCount: 50},
+		CacheWrites: 2400,
+	})
+	// Also exercise RecordCall with cache writes and cache hits.
+	tr.RecordCall(ctx, "s-rec", "claude-opus-5", &genai.GenerateContentResponseUsageMetadata{
+		PromptTokenCount:        1500,
+		CachedContentTokenCount: 1000,
+		CandidatesTokenCount:    40,
+	}, 500)
+
+	span.End()
+	tel.Flush(context.Background())
+
+	var missEvents []sdktrace.Event
+	for _, s := range spans.GetSpans() {
+		if s.Name == "cache-miss-test" {
+			for _, ev := range s.Events {
+				if ev.Name == "cache_miss" {
+					missEvents = append(missEvents, ev)
+				}
+			}
+		}
+	}
+	require.Len(t, missEvents, 1, "expected exactly one cache_miss event on call 3")
+	var gotModel string
+	var gotPrev, gotInput, gotWrite int64
+	for _, kv := range missEvents[0].Attributes {
+		switch string(kv.Key) {
+		case "model":
+			gotModel = kv.Value.AsString()
+		case "prev_calls":
+			gotPrev = kv.Value.AsInt64()
+		case "input_tokens":
+			gotInput = kv.Value.AsInt64()
+		case "cache_write_tokens":
+			gotWrite = kv.Value.AsInt64()
+		}
+	}
+	assert.Equal(t, "claude-opus-5", gotModel)
+	assert.Equal(t, int64(2), gotPrev)
+	assert.Equal(t, int64(2400), gotInput)
+	assert.Equal(t, int64(2400), gotWrite)
+}
+
+type multiChunkModel struct {
+	name string
+}
+
+func (m multiChunkModel) Name() string { return m.name }
+func (m multiChunkModel) GenerateContent(_ context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
+	return func(yield func(*model.LLMResponse, error) bool) {
+		if !yield(&model.LLMResponse{Partial: true, Content: genai.NewContentFromText("hel", genai.RoleModel)}, nil) {
+			return
+		}
+		yield(&model.LLMResponse{Partial: false, Content: genai.NewContentFromText("hello", genai.RoleModel)}, nil)
+	}
+}
+
+func TestSettingsModelRecordsTTFT(t *testing.T) {
+	sm := &settingsModel{inner: multiChunkModel{name: "claude-opus-5"}, provider: "anthropic"}
+	req := &model.LLMRequest{Contents: []*genai.Content{genai.NewContentFromText("hi", genai.RoleUser)}}
+	var count int
+	for resp, err := range sm.GenerateContent(context.Background(), req, true) {
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		count++
+	}
+	assert.Equal(t, 2, count)
 }

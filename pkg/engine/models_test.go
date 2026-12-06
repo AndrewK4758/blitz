@@ -116,7 +116,7 @@ func TestUpdateModelSettings(t *testing.T) {
 	res, err := w.UpdateModelSettings("openai/gpt-5", false, []api.Setting{{Key: "temperature", Value: "0.3"}, {Key: "seed", Value: "7"}})
 	require.NoError(t, err, "update: %+v", res)
 	require.Equal(t, "gpt-5", res.Model, "update: %+v %v", res, err)
-	require.Equal(t, []string{"seed"}, res.Unsupported, "update: %+v %v", res, err)
+	require.Equal(t, []string{"temperature", "seed"}, res.Unsupported, "update: %+v %v", res, err)
 	require.NoError(t, res.Saved.Err, "update: %+v %v", res, err)
 	// An invalid value changes nothing, including the valid change before it.
 	var invalid *api.InvalidSettingError
@@ -164,14 +164,15 @@ func TestSetChangesSettings(t *testing.T) {
 func TestSetEffort(t *testing.T) {
 	w := openTest(t)
 	ctx := context.Background()
+	// xhigh is preserved distinctly (Implements: TIER-12).
 	key, err := w.Set(ctx, "reasoning_effort", "XHigh")
 	require.NoError(t, err, "set: %q %v %q", key, err, w.Settings().Effort)
 	require.Equal(t, "effort", key, "set: %q %v %q", key, err, w.Settings().Effort)
-	require.Equal(t, "max", w.Settings().Effort, "set: %q %v %q", key, err, w.Settings().Effort)
+	require.Equal(t, "xhigh", w.Settings().Effort, "set: %q %v %q", key, err, w.Settings().Effort)
 	var invalid *api.InvalidSettingError
 	_, err = w.Set(ctx, "effort", "extreme")
 	assert.ErrorAs(t, err, &invalid, "invalid: %v, effort %q", err, w.Settings().Effort)
-	assert.Equal(t, "max", w.Settings().Effort, "invalid: %v, effort %q", err, w.Settings().Effort)
+	assert.Equal(t, "xhigh", w.Settings().Effort, "invalid: %v, effort %q", err, w.Settings().Effort)
 	_, err = w.Set(ctx, "effort", "auto")
 	assert.NoError(t, err, "auto: %v %q", err, w.Settings().Effort)
 	assert.Equal(t, "", w.Settings().Effort, "auto: %v %q", err, w.Settings().Effort)

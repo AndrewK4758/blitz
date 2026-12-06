@@ -115,8 +115,25 @@ func TestAPIConfigHelpers(t *testing.T) {
 func TestAPIConfigRoutes(t *testing.T) {
 	guessed := APIConfig{}
 	for model, want := range map[string]string{
-		"claude-sonnet-5-5": GatewayMessages, "Claude-Opus-5": GatewayMessages,
-		"gemini-3-pro": GatewayGemini, "gpt-6-luna": GatewayResponses, "llama-4": GatewayResponses,
+		"claude-sonnet-5-5":                                            GatewayMessages,
+		"Claude-Opus-5":                                                GatewayMessages,
+		"anthropic/claude-opus-4-7":                                    GatewayMessages,
+		"anthropic/claude-opus-4.7":                                    GatewayMessages,
+		"us.anthropic.claude-sonnet-4-6-v1:0":                          GatewayMessages,
+		"eu.anthropic.claude-opus-4-7-v1:0":                            GatewayMessages,
+		"global.anthropic.claude-opus-4-1-20250805-v1:0":               GatewayMessages,
+		"anthropic.claude-3-5-sonnet":                                  GatewayMessages,
+		"bedrock/us.anthropic.claude-opus-4-7-v1:0":                    GatewayMessages,
+		"vertex_ai/claude-opus-4-7@20260101":                           GatewayMessages,
+		"gemini-3-pro":                                                 GatewayGemini,
+		"google/gemini-2.5-pro":                                        GatewayGemini,
+		"vertex/gemini-3-pro":                                          GatewayGemini,
+		"models/gemini-3-pro":                                          GatewayGemini,
+		"projects/p/locations/l/publishers/google/models/gemini-3-pro": GatewayGemini,
+		"gpt-6-luna":                                                   GatewayResponses,
+		"openai/gpt-5.4":                                               GatewayResponses,
+		"azure/gpt-5":                                                  GatewayResponses,
+		"llama-4":                                                      GatewayResponses,
 	} {
 		assert.Equal(t, want, guessed.APIOf(model), model)
 	}

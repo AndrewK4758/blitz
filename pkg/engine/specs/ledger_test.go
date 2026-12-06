@@ -109,7 +109,7 @@ func TestFinder(t *testing.T) {
 	}
 	assert.Len(t, f.Found["ORD-01"], MaxEvidence)
 
-	for p, want := range map[string]string{"cart_test.go": "test", "tests/test_cart.py": "test", "src/cart.spec.ts": "test", "test_cart.py": "test", "README.md": "doc", "cart.py": "code", "notebooks/a.ipynb": "code"} {
+	for p, want := range map[string]string{"cart_test.go": "test", "tests/test_cart.py": "test", "src/cart.spec.ts": "test", "test_cart.py": "test", "README.md": "doc", "docs/specs/spec_001.md": "doc", "cart.py": "code", "notebooks/a.ipynb": "code"} {
 		assert.Equal(t, want, EvidenceKind(p), p)
 	}
 	assert.Equal(t, "ab…", clip("abcdef", 3))

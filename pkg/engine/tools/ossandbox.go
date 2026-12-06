@@ -72,7 +72,8 @@ func (s *sharedSandbox) blockedScan(spec OSSandboxSpec) *blockedScan {
 	return s.scan
 }
 
-// OSSandbox wraps command argv so they run under the platform sandbox.
+// OSSandbox wraps command argv so they run under the platform sandbox
+// (.agents/specs/001 OVER-02; .agents/specs/003 SEC-01, SEC-02).
 type OSSandbox struct {
 	mode   ShellSandboxMode
 	active bool

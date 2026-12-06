@@ -1,0 +1,143 @@
+{
+  "spec": "004-engine-core.md",
+  "items": {
+    "ENG-01": {
+      "text": "The engine must implement the turn lifecycle adhering to ADK conventions, coordinating model requests and tool invocation.",
+      "fingerprint": "e6f858c8673f",
+      "verified_at": "2026-12-05T13:49:08.518368536-06:00",
+      "verified_fingerprint": "e6f858c8673f",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "docs/content/about/specs/spec_016_engine.md",
+          "line": 22,
+          "kind": "test",
+          "text": "- **ENG-01** The active agent is the root `llmagent`; every other registered agent is a sub-agent. If the active agent is unknown the engine falls back to `bli…"
+        },
+        {
+          "path": "pkg/engine/runtime/engine.go",
+          "line": 20,
+          "kind": "code",
+          "text": "// between them (spec_016_engine, spec_015_models; .agents/specs/004 ENG-01, ENG-06)."
+        }
+      ]
+    },
+    "ENG-02": {
+      "text": "Model adapters must support Gemini, Anthropic Claude, OpenAI-compatible APIs, and local Ollama endpoints.",
+      "fingerprint": "70631a8af5be",
+      "verified_at": "2026-12-05T13:49:08.518368536-06:00",
+      "verified_fingerprint": "50c148d32555",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "docs/content/about/specs/spec_013_skills.md",
+          "line": 61,
+          "kind": "test",
+          "text": "- **SK-33** Engine: when skills exist, the root agent's instructions list them and suggest `activate_skill` ([spec_016_engine](spec_016_engine.md) ENG-02)."
+        },
+        {
+          "path": "docs/content/about/specs/spec_016_engine.md",
+          "line": 23,
+          "kind": "test",
+          "text": "- **ENG-02** Root instruction = the agent prompt interpolated with the configured agency level + (if skills are enabled and any exist) \"## Available Agent Skil…"
+        },
+        {
+          "path": "pkg/engine/runtime/model_factory.go",
+          "line": 16,
+          "kind": "code",
+          "text": "// (.agents/specs/001 OVER-06; .agents/specs/004 ENG-02)."
+        }
+      ]
+    },
+    "ENG-03": {
+      "text": "The engine must detect model response stalls and support configured retry/fallback policies across backup models.",
+      "fingerprint": "7e87a32cabad",
+      "verified_at": "2026-12-05T13:49:08.518368536-06:00",
+      "verified_fingerprint": "7e87a32cabad",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "docs/content/about/specs/spec_011_images.md",
+          "line": 67,
+          "kind": "test",
+          "text": "- **IMG-31** Agents are told they can see images when support is on ([spec_016_engine](spec_016_engine.md) ENG-03)."
+        },
+        {
+          "path": "docs/content/about/specs/spec_016_engine.md",
+          "line": 24,
+          "kind": "test",
+          "text": "- **ENG-03** The image instruction (\"You can see images…\", plus a `view_image` hint when the agent has that tool) is added only when image support is on."
+        },
+        {
+          "path": "pkg/engine/runtime/fallback.go",
+          "line": 50,
+          "kind": "code",
+          "text": "// fallbackModel tries models in order (llm.fallback_models; .agents/specs/004 ENG-03). A model that"
+        }
+      ]
+    },
+    "ENG-04": {
+      "text": "Context window compaction must summarize or prune historical turn state when token limits approach model thresholds while preserving critical instructions.",
+      "fingerprint": "2a10e82c9f6a",
+      "verified_at": "2026-12-05T13:49:08.518368536-06:00",
+      "verified_fingerprint": "2a10e82c9f6a",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "docs/content/about/specs/spec_016_engine.md",
+          "line": 25,
+          "kind": "test",
+          "text": "- **ENG-04** Each agent gets the registry tools named in its spec and the MCP toolsets offered to it (root: primary=true)."
+        },
+        {
+          "path": "pkg/engine/runtime/compact.go",
+          "line": 42,
+          "kind": "code",
+          "text": "// primary failed; .agents/specs/004 ENG-04)."
+        }
+      ]
+    },
+    "ENG-05": {
+      "text": "Project instruction files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) must be discovered and loaded into context automatically.",
+      "fingerprint": "90172fd83ac5",
+      "verified_at": "2026-12-05T13:49:08.518368536-06:00",
+      "verified_fingerprint": "90172fd83ac5",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "docs/content/about/specs/spec_016_engine.md",
+          "line": 26,
+          "kind": "test",
+          "text": "- **ENG-05** Generation config: `temperature` and `max_tokens` from `[blitz]` when \u003e 0; per-model settings override per call ([spec_015_models](spec_015_models…"
+        },
+        {
+          "path": "pkg/engine/memory/memory.go",
+          "line": 16,
+          "kind": "code",
+          "text": "// GEMINI.md, BLITZ.md; .agents/specs/004 ENG-05), the files they import, and rule files, which are"
+        }
+      ]
+    },
+    "ENG-06": {
+      "text": "Tool invocations must be dispatched through the permission and approval brokers before execution.",
+      "fingerprint": "9880e4bbd3a3",
+      "verified_at": "2026-12-05T13:49:08.518368536-06:00",
+      "verified_fingerprint": "9880e4bbd3a3",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "docs/content/about/specs/spec_016_engine.md",
+          "line": 27,
+          "kind": "test",
+          "text": "- **ENG-06** Changing the active agent, model, pins, instructions or agency **rebuilds** the runner; on failure the previous value is restored. Session, artifa…"
+        },
+        {
+          "path": "pkg/engine/runtime/engine.go",
+          "line": 20,
+          "kind": "code",
+          "text": "// between them (spec_016_engine, spec_015_models; .agents/specs/004 ENG-01, ENG-06)."
+        }
+      ]
+    }
+  }
+}

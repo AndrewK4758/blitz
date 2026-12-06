@@ -50,7 +50,15 @@ var refusalPatterns = []struct {
 	{modelfacts.NoSystem, regexp.MustCompile(`(?i)(?:system|developer) (?:messages?|prompts?|instructions?|role) (?:is|are) not (?:supported|enabled)`)},
 	{modelfacts.NoStructured, regexp.MustCompile(`(?i)(?:response_?schema|json_schema|structured outputs?) (?:is |are )?not supported`)},
 	{modelfacts.ContextWindow, regexp.MustCompile(`(?i)maximum context length is (\d+) tokens|prompt is too long: \d+ tokens > (\d+) maximum|exceeds the maximum number of tokens allowed \((\d+)\)|context (?:window|length) of (\d+) tokens`)},
-	{modelfacts.NoParam, regexp.MustCompile(`(?i)Unsupported (?:parameter|value): '([a-z_.]+)'|Unknown name "([A-Za-z_]+)"|([a-z_]+): Extra inputs are not permitted|'?([a-z_]+)'? is not supported (?:with|for) this model`)},
+	{modelfacts.NoParam, regexp.MustCompile("(?i)" + strings.Join([]string{
+		`Unsupported (?:parameter|value): '([a-z_.]+)'`,
+		`Unknown name "([A-Za-z_]+)"`,
+		`([a-z_]+): Extra inputs are not permitted`,
+		`(?:temperature and (top_p)|(top_p) and temperature)[^.\n]*cannot both be specified`,
+		`(?:required default|only the default)\s+(temperature|top_p|top_k|seed)\b`,
+		"[`']?(temperature|top_p|top_k|seed)[`']?[^.\n]*(?:is deprecated|is not supported|not supported|cannot be set|must be|may only be set)",
+		`'?([a-z_]+)'? is not supported (?:with|for) this model`,
+	}, "|"))},
 }
 
 // settingOf names the [model_settings] key a refused request field is
@@ -188,6 +196,14 @@ func applyFacts(info ModelInfo, req *model.LLMRequest, stream bool) (*model.LLMR
 	if cp.Config != nil {
 		gc := *cp.Config
 		touched := false
+		if !info.Sampling {
+			if gc.Temperature != nil {
+				gc.Temperature, touched = nil, true
+			}
+			if gc.TopP != nil {
+				gc.TopP, touched = nil, true
+			}
+		}
 		for _, s := range info.Refused {
 			switch s {
 			case "temperature":
@@ -204,7 +220,7 @@ func applyFacts(info ModelInfo, req *model.LLMRequest, stream bool) (*model.LLMR
 				gc.Seed = nil
 			}
 		}
-		if info.Thinking == ThinkingNone && slices.ContainsFunc(info.Learned, func(f modelfacts.Fact) bool { return f.Kind == modelfacts.NoThinking }) && gc.ThinkingConfig != nil {
+		if info.Thinking == ThinkingNone && (!info.Guess(factContext) || slices.ContainsFunc(info.Learned, func(f modelfacts.Fact) bool { return f.Kind == modelfacts.NoThinking })) && gc.ThinkingConfig != nil {
 			gc.ThinkingConfig, touched = nil, true
 		}
 		if slices.ContainsFunc(info.Learned, func(f modelfacts.Fact) bool { return f.Kind == modelfacts.NoSystem }) && gc.SystemInstruction != nil {

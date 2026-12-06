@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"iter"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 
@@ -56,6 +57,7 @@ type anthropicModel struct {
 	client    anthropic.Client
 	name      string
 	fallbacks string // "default", "off", or a model ID
+	cacheTTL  string // "", "5m", "1h", or "off"
 	// clientFallback means refusals are retried client-side (Vertex AI, which
 	// has no server-side fallback), each session keeping the model that
 	// accepted in its own state.
@@ -113,6 +115,11 @@ func (m *anthropicModel) requestOptions(ctx context.Context) []option.RequestOpt
 // (ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, `ant auth login` profiles,
 // workload identity).
 func newAnthropicModel(ctx context.Context, cfg config.AnthropicConfig, name string, opts ...option.RequestOption) (*anthropicModel, error) {
+	switch cfg.CacheTTL {
+	case "", "5m", "1h", "off":
+	default:
+		return nil, fmt.Errorf("unknown [llm.anthropic] cache_ttl %q (5m, 1h or off)", cfg.CacheTTL)
+	}
 	fb := cmp.Or(cfg.Fallbacks, "default")
 	clientFB := false
 	switch cfg.Auth {
@@ -162,7 +169,7 @@ func newAnthropicModel(ctx context.Context, cfg config.AnthropicConfig, name str
 	if name == "" {
 		name = DefaultAnthropicModel
 	}
-	return &anthropicModel{client: anthropic.NewClient(opts...), name: name, fallbacks: fb, clientFallback: clientFB, authHint: anthropicAuthHint(cfg)}, nil
+	return &anthropicModel{client: anthropic.NewClient(opts...), name: name, fallbacks: fb, cacheTTL: cfg.CacheTTL, clientFallback: clientFB, authHint: anthropicAuthHint(cfg)}, nil
 }
 
 // claudeOnVertex are the client options for Claude on Vertex AI: the
@@ -249,11 +256,19 @@ func (m *anthropicModel) GenerateContent(ctx context.Context, req *model.LLMRequ
 }
 
 // supportsSampling reports whether a model accepts temperature. Current
-// models (Opus 5, Sonnet 5, Fable, Opus 4.7+) reject sampling parameters with
-// a 400, so only older families receive them.
+// models (Opus 5, Sonnet 5, Fable, Opus 4.7+, Sonnet 4.7+) reject sampling
+// parameters with a 400, so only older families receive them.
 func supportsSampling(model string) bool {
 	model = canonicalModel(model) // Bedrock's and Vertex AI's IDs too (spec_056 CA-10)
-	for _, p := range []string{"claude-haiku-4-5", "claude-sonnet-4-6", "claude-opus-4-6", "claude-sonnet-4-5", "claude-opus-4-5", "claude-opus-4-1", "claude-sonnet-4-", "claude-opus-4-0", "claude-3"} {
+	for _, p := range []string{
+		"claude-haiku-4-5",
+		"claude-sonnet-4-6", "claude-opus-4-6",
+		"claude-sonnet-4-5", "claude-opus-4-5",
+		"claude-opus-4-1",
+		"claude-sonnet-4-0", "claude-sonnet-4-2025",
+		"claude-opus-4-0", "claude-opus-4-2025",
+		"claude-3",
+	} {
 		if strings.HasPrefix(model, p) {
 			return true
 		}
@@ -263,6 +278,7 @@ func supportsSampling(model string) bool {
 
 // supportsFallbacks reports whether server-side refusal fallback applies.
 func supportsFallbacks(model string) bool {
+	model = canonicalModel(model)
 	return strings.HasPrefix(model, "claude-opus-5") || strings.HasPrefix(model, "claude-fable-5")
 }
 
@@ -318,15 +334,63 @@ func budgetEffort(budget int64) anthropic.BetaOutputConfigEffort {
 	return anthropic.BetaOutputConfigEffortMax
 }
 
-// anthropicEfforts maps Blitz's efforts to Claude's (which have no minimal).
+// anthropicEfforts maps Blitz's efforts to Claude's (which have no minimal;
+// Implements: TIER-12).
 var anthropicEfforts = map[string]anthropic.BetaOutputConfigEffort{
 	"minimal": anthropic.BetaOutputConfigEffortLow, "low": anthropic.BetaOutputConfigEffortLow,
 	"medium": anthropic.BetaOutputConfigEffortMedium, "high": anthropic.BetaOutputConfigEffortHigh,
-	"max": anthropic.BetaOutputConfigEffortMax,
+	"xhigh": anthropic.BetaOutputConfigEffortXhigh, "max": anthropic.BetaOutputConfigEffortMax,
 }
 
 // minThinkingBudget is the smallest budget Claude accepts.
 const minThinkingBudget = 1024
+
+// staticCacheControl returns the cache_control parameter for static blocks
+// (tools and static system prefix), or ok=false when caching is disabled.
+func (m *anthropicModel) staticCacheControl() (anthropic.BetaCacheControlEphemeralParam, bool) {
+	if m.cacheTTL == "off" {
+		return anthropic.BetaCacheControlEphemeralParam{}, false
+	}
+	cc := anthropic.NewBetaCacheControlEphemeralParam()
+	if m.cacheTTL == "1h" {
+		cc.TTL = anthropic.BetaCacheControlEphemeralTTLTTL1h
+	}
+	return cc, true
+}
+
+// historyCacheControl returns the cache_control parameter for conversation
+// history (always 5m ephemeral so TTLs remain monotonic with 1h static blocks
+// and rapidly changing turns avoid 1h write surcharges), or ok=false when off.
+func (m *anthropicModel) historyCacheControl() (anthropic.BetaCacheControlEphemeralParam, bool) {
+	if m.cacheTTL == "off" {
+		return anthropic.BetaCacheControlEphemeralParam{}, false
+	}
+	return anthropic.NewBetaCacheControlEphemeralParam(), true
+}
+
+// mutableSystemHeadings mark the start of the tail Blitz appends to a system
+// prompt whose contents can change across turns or sessions (saved notes,
+// personality, communication style, reply locale). Splitting before the
+// earliest heading lets Anthropic cache the static prefix independently.
+var mutableSystemHeadings = []string{
+	"\n\n## Notes you saved in earlier sessions of this workspace",
+	"\n\n## Your personality",
+	"\n\n## Communication style",
+	"\n\nReply in ",
+}
+
+func splitSystemPrompt(sys string) (static, dynamic string) {
+	cut := -1
+	for _, h := range mutableSystemHeadings {
+		if i := strings.Index(sys, h); i >= 0 && (cut < 0 || i < cut) {
+			cut = i
+		}
+	}
+	if cut <= 0 {
+		return sys, ""
+	}
+	return sys[:cut], strings.TrimPrefix(sys[cut:], "\n\n")
+}
 
 func (m *anthropicModel) buildParams(req *model.LLMRequest, effort string) (anthropic.BetaMessageNewParams, error) {
 	p := anthropic.BetaMessageNewParams{Model: m.name, MaxTokens: anthropicDefaultMaxTokens}
@@ -342,9 +406,19 @@ func (m *anthropicModel) buildParams(req *model.LLMRequest, effort string) (anth
 			p.Temperature = anthropic.Float(float64(*cfg.Temperature))
 		}
 		if sys := contentText(cfg.SystemInstruction); sys != "" {
-			// The system prompt (plus the tools rendered before it) is large
-			// and stable across turns: cache it.
-			p.System = []anthropic.BetaTextBlockParam{{Text: sys, CacheControl: anthropic.NewBetaCacheControlEphemeralParam()}}
+			// Split the system prompt into its stable static prefix (cached)
+			// and any mutable tail (notes, personality, style, locale) so
+			// changes to the tail do not invalidate the cached prefix.
+			static, dynamic := splitSystemPrompt(sys)
+			first := anthropic.BetaTextBlockParam{Text: static}
+			if cc, ok := m.staticCacheControl(); ok {
+				first.CacheControl = cc
+			}
+			if dynamic != "" {
+				p.System = []anthropic.BetaTextBlockParam{first, {Text: dynamic}}
+			} else {
+				p.System = []anthropic.BetaTextBlockParam{first}
+			}
 		}
 		// Reasoning: the effort level, and a thinking budget (which must be
 		// below max_tokens, and rules out temperature). Models that think
@@ -370,14 +444,18 @@ func (m *anthropicModel) buildParams(req *model.LLMRequest, effort string) (anth
 				if p.MaxTokens <= b {
 					p.MaxTokens = b + anthropicDefaultMaxTokens
 				}
-				p.Temperature = param.Opt[float64]{}
 			}
+		}
+		if p.Thinking.OfEnabled != nil || p.Thinking.OfAdaptive != nil || p.OutputConfig.Effort != "" {
+			p.Temperature = param.Opt[float64]{}
 		}
 		tools, err := convertTools(cfg.Tools)
 		if err != nil {
 			return p, err
 		}
-		cacheLastTool(tools)
+		if cc, ok := m.staticCacheControl(); ok {
+			cacheLastToolWith(tools, cc)
+		}
 		p.Tools = tools
 		for _, kind := range builtinKinds(cfg) {
 			switch kind {
@@ -396,8 +474,14 @@ func (m *anthropicModel) buildParams(req *model.LLMRequest, effort string) (anth
 	if len(msgs) == 0 {
 		return p, errors.New("anthropic: request has no messages")
 	}
-	cacheLastStableTurn(msgs)
+	if cc, ok := m.historyCacheControl(); ok {
+		cacheLastStableTurnWith(msgs, cc)
+	}
 	p.Messages = msgs
+
+	if m.cacheTTL == "1h" && !slices.Contains(p.Betas, anthropic.AnthropicBetaExtendedCacheTTL2025_04_11) {
+		p.Betas = append(p.Betas, anthropic.AnthropicBetaExtendedCacheTTL2025_04_11)
+	}
 
 	switch fb := m.fallbacks; {
 	case fb == "off" || !supportsFallbacks(string(p.Model)):
@@ -518,10 +602,13 @@ func convertContents(contents []*genai.Content) ([]anthropic.BetaMessageParam, e
 // tool declaration so the tool prefix is cached independently of the system
 // prompt and conversation history (Implements: MDL-21a, CA-28).
 func cacheLastTool(tools []anthropic.BetaToolUnionParam) {
+	cacheLastToolWith(tools, anthropic.NewBetaCacheControlEphemeralParam())
+}
+
+func cacheLastToolWith(tools []anthropic.BetaToolUnionParam, cc anthropic.BetaCacheControlEphemeralParam) {
 	if len(tools) == 0 {
 		return
 	}
-	cc := anthropic.NewBetaCacheControlEphemeralParam()
 	t := &tools[len(tools)-1]
 	switch {
 	case t.OfTool != nil:
@@ -535,33 +622,79 @@ func cacheLastTool(tools []anthropic.BetaToolUnionParam) {
 	}
 }
 
+// volatileTools are single-use / prunable tools whose large outputs should
+// not be anchored at the rolling cache breakpoint when a prior stable turn
+// is available.
+var volatileTools = map[string]bool{
+	"run_shell_command":         true,
+	"manage_background_process": true,
+	"web_fetch":                 true,
+}
+
+// isVolatileToolResultMsg reports whether msg is a user message whose blocks
+// are exclusively tool_result blocks matching volatile tool_use blocks in prev.
+func isVolatileToolResultMsg(prev, msg anthropic.BetaMessageParam) bool {
+	if msg.Role != anthropic.BetaMessageParamRoleUser || len(msg.Content) == 0 {
+		return false
+	}
+	toolNames := map[string]string{}
+	for _, b := range prev.Content {
+		if b.OfToolUse != nil && b.OfToolUse.ID != "" {
+			toolNames[b.OfToolUse.ID] = b.OfToolUse.Name
+		}
+	}
+	if len(toolNames) == 0 {
+		return false
+	}
+	for _, b := range msg.Content {
+		if b.OfToolResult == nil {
+			return false
+		}
+		name, ok := toolNames[b.OfToolResult.ToolUseID]
+		if !ok || !volatileTools[name] {
+			return false
+		}
+	}
+	return true
+}
+
 // cacheLastStableTurn places an ephemeral cache_control breakpoint on the
 // last cacheable block of the conversation's last stable turn (the
 // second-to-last message, when len(msgs) >= 2), so earlier turns and tool
 // results are read from the prompt cache as the conversation grows
-// (Implements: MDL-21a, CA-28).
+// (Implements: MDL-21a, CA-28). When len(msgs) >= 4 and msgs[len(msgs)-2]
+// contains exclusively volatile tool results, it anchors on msgs[len(msgs)-3]
+// instead.
 func cacheLastStableTurn(msgs []anthropic.BetaMessageParam) {
+	cacheLastStableTurnWith(msgs, anthropic.NewBetaCacheControlEphemeralParam())
+}
+
+func cacheLastStableTurnWith(msgs []anthropic.BetaMessageParam, cc anthropic.BetaCacheControlEphemeralParam) {
 	if len(msgs) < 2 {
 		return
 	}
-	content := msgs[len(msgs)-2].Content
+	target := len(msgs) - 2
+	if len(msgs) >= 4 && isVolatileToolResultMsg(msgs[target-1], msgs[target]) {
+		target--
+	}
+	content := msgs[target].Content
 	for i := len(content) - 1; i >= 0; i-- {
 		b := &content[i]
 		switch {
 		case b.OfText != nil:
-			b.OfText.CacheControl = anthropic.NewBetaCacheControlEphemeralParam()
+			b.OfText.CacheControl = cc
 			return
 		case b.OfToolUse != nil:
-			b.OfToolUse.CacheControl = anthropic.NewBetaCacheControlEphemeralParam()
+			b.OfToolUse.CacheControl = cc
 			return
 		case b.OfToolResult != nil:
-			b.OfToolResult.CacheControl = anthropic.NewBetaCacheControlEphemeralParam()
+			b.OfToolResult.CacheControl = cc
 			return
 		case b.OfImage != nil:
-			b.OfImage.CacheControl = anthropic.NewBetaCacheControlEphemeralParam()
+			b.OfImage.CacheControl = cc
 			return
 		case b.OfDocument != nil:
-			b.OfDocument.CacheControl = anthropic.NewBetaCacheControlEphemeralParam()
+			b.OfDocument.CacheControl = cc
 			return
 		}
 	}

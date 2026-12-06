@@ -34,7 +34,7 @@ import (
 	"github.com/retail-cortex/blitz/pkg/atomicfile"
 )
 
-// fileState is a file's state before a change. Its content is kept in the
+// fileState is a file's state before a change (.agents/specs/003 SEC-05). Its content is kept in the
 // store's blobs, by hash.
 type fileState struct {
 	Exists bool        `json:"exists"`

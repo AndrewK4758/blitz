@@ -55,7 +55,11 @@ func PruneText(s string, maxChars int) string {
 	head := int(float64(maxChars) * headShare)
 	h, t := textutil.HeadTail(out, head, maxChars-head)
 	omitted := len(out) - len(h) - len(t)
-	return fmt.Sprintf("%s\n\n[… %d chars (~%d tokens) omitted …]\n\n%s", h, omitted, (omitted+3)/4, t) // tokens at chars/4, as textutil.EstimateTokens
+	pruned := fmt.Sprintf("%s\n\n[… %d chars (~%d tokens) omitted …]\n\n%s", h, omitted, textutil.EstimateTokensN(omitted), t)
+	if len(pruned) >= len(out) {
+		return out
+	}
+	return pruned
 }
 
 // lastRedraws keeps, of each line a terminal redrew with carriage returns

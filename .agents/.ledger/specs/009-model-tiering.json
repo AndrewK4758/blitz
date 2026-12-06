@@ -1,0 +1,686 @@
+{
+  "spec": "009-model-tiering.md",
+  "items": {
+    "TIER-01": {
+      "text": "Model tiering must be opt-in (`[tiers] enabled = false` by default), with per-session overrides (`tier:*`) persisted in session metadata, overlaid onto `[tiers]` at turn start, and carried into sub-agent and background task runs.",
+      "fingerprint": "b42a6519815e",
+      "verified_at": "2026-12-05T22:38:09.019355126-05:00",
+      "verified_fingerprint": "b42a6519815e",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "docs/content/guide/model-tiering.md",
+          "line": 6,
+          "kind": "doc",
+          "text": "Spec: `.agents/specs/009-model-tiering.md` (implemented across `TIER-01` through `TIER-13`)."
+        },
+        {
+          "path": "pkg/api/tiers.go",
+          "line": 19,
+          "kind": "code",
+          "text": "// TIER-01, TIER-10)."
+        },
+        {
+          "path": "pkg/config/check.go",
+          "line": 197,
+          "kind": "code",
+          "text": "// [tiers] numeric thresholds (Implements: TIER-01)."
+        },
+        {
+          "path": "pkg/config/config.go",
+          "line": 120,
+          "kind": "code",
+          "text": "// Hub-and-Spoke escalation (.agents/specs/009 TIER-01)."
+        },
+        {
+          "path": "pkg/config/tiers.go",
+          "line": 19,
+          "kind": "code",
+          "text": "// Defaults for [tiers] thresholds (.agents/specs/009 TIER-01, TIER-05, TIER-06, TIER-07)."
+        },
+        {
+          "path": "pkg/config/tiers.go",
+          "line": 33,
+          "kind": "code",
+          "text": "// Hub-and-Spoke escalation (.agents/specs/009 TIER-01)."
+        },
+        {
+          "path": "pkg/config/tiers.go",
+          "line": 71,
+          "kind": "code",
+          "text": "// thresholds and trimmed model references (Implements: TIER-01)."
+        },
+        {
+          "path": "pkg/config/tiers_test.go",
+          "line": 25,
+          "kind": "test",
+          "text": "// (Implements: TIER-01)."
+        }
+      ]
+    },
+    "TIER-02": {
+      "text": "Agent markdown specs must accept an optional `tier` frontmatter field (`lightweight`, `mid`, or `frontier`), strictly validated on load and inert when tiering is disabled; all 12 built-in agents must be annotated with their role-aligned tier.",
+      "fingerprint": "22f6d5887b0d",
+      "verified_at": "2026-12-05T22:38:09.019355126-05:00",
+      "verified_fingerprint": "22f6d5887b0d",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "pkg/engine/agents/frontmatter.go",
+          "line": 38,
+          "kind": "code",
+          "text": "// lightweight, mid, or frontier; inert when tiering is off (Implements: TIER-02)."
+        },
+        {
+          "path": "pkg/engine/agents/frontmatter.go",
+          "line": 148,
+          "kind": "code",
+          "text": "// Model complexity tiers an agent spec may declare (Implements: TIER-02)."
+        },
+        {
+          "path": "pkg/engine/agents/frontmatter.go",
+          "line": 155,
+          "kind": "code",
+          "text": "// Tiers are the model complexity tiers an agent may declare (Implements: TIER-02)."
+        },
+        {
+          "path": "pkg/engine/agents/frontmatter.go",
+          "line": 158,
+          "kind": "code",
+          "text": "// ValidTier reports whether t names a valid model complexity tier (Implements: TIER-02)."
+        },
+        {
+          "path": "pkg/engine/agents/frontmatter_test.go",
+          "line": 309,
+          "kind": "test",
+          "text": "// (Implements: TIER-02)."
+        },
+        {
+          "path": "pkg/engine/tiers/config.go",
+          "line": 16,
+          "kind": "code",
+          "text": "// (.agents/specs/009 TIER-01, TIER-02)."
+        },
+        {
+          "path": "pkg/engine/tiers/config.go",
+          "line": 27,
+          "kind": "code",
+          "text": "// Model complexity tiers (.agents/specs/009 TIER-02)."
+        }
+      ]
+    },
+    "TIER-03": {
+      "text": "Model selection precedence for sub-agents must be strictly ordered: explicit `[agent_models]` pin or agent `default_model` \u003e explicit `invoke_agent` `tier` hint \u003e agent frontmatter `tier` \u003e session active model.",
+      "fingerprint": "2cd4fa51a3f6",
+      "verified_at": "2026-12-05T22:38:09.019355126-05:00",
+      "verified_fingerprint": "2cd4fa51a3f6",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "docs/content/guide/model-tiering.md",
+          "line": 57,
+          "kind": "doc",
+          "text": "When resolving a model for any agent or subtask, Blitz applies strict precedence (`TIER-03`):"
+        },
+        {
+          "path": "pkg/engine/runtime/tiers.go",
+          "line": 370,
+          "kind": "code",
+          "text": "// sub-agent or background task following strict TIER-03 precedence:"
+        },
+        {
+          "path": "pkg/engine/runtime/tiers.go",
+          "line": 379,
+          "kind": "code",
+          "text": "// building a tier model fails (Implements: TIER-03, TIER-04)."
+        },
+        {
+          "path": "pkg/engine/runtime/tiers.go",
+          "line": 389,
+          "kind": "code",
+          "text": "// 1. Explicit [agent_models] pin or agent default_model wins (TIER-03)."
+        },
+        {
+          "path": "pkg/engine/runtime/tiers.go",
+          "line": 421,
+          "kind": "code",
+          "text": "// 3. Explicit invoke_agent tier hint \u003e agent frontmatter tier (TIER-03)."
+        },
+        {
+          "path": "pkg/engine/runtime/tiers_test.go",
+          "line": 265,
+          "kind": "test",
+          "text": "// TestEngineTierRoutingAndPrecedence verifies TIER-01, TIER-03, TIER-04, and"
+        },
+        {
+          "path": "pkg/engine/runtime/tiers_test.go",
+          "line": 342,
+          "kind": "test",
+          "text": "// 3. Explicit invoke_agent tier hint overrides frontmatter tier (TIER-03)."
+        },
+        {
+          "path": "pkg/engine/runtime/tiers_test.go",
+          "line": 349,
+          "kind": "test",
+          "text": "// 4. [agent_models] pin beats both invoke_agent tier hint and frontmatter (TIER-03)."
+        }
+      ]
+    },
+    "TIER-04": {
+      "text": "Tier resolution must use a provider-aware same-provider default table (`gemini`, `anthropic`, `vertex-anthropic`, `openai`, `antigravity`, `claude-acp`, listed-model matching for `api`/`enterprise`, and graceful fallback to the active model for `bedrock`, `azure`, `ollama`, and unavailable models), honoring explicit `[tiers]` / session overrides (including cross-provider refs) and organization model policies (`ModelAllowed`).",
+      "fingerprint": "c8d7b0cb3d27",
+      "verified_at": "2026-12-05T22:38:09.019355126-05:00",
+      "verified_fingerprint": "cda6570de741",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "pkg/engine/models.go",
+          "line": 441,
+          "kind": "code",
+          "text": "// enterprise) for complexity-tier auto-matching (Implements: TIER-04, TIER-11)."
+        },
+        {
+          "path": "pkg/engine/models.go",
+          "line": 460,
+          "kind": "code",
+          "text": "// blocking startup or turns (Implements: TIER-04, TIER-11)."
+        },
+        {
+          "path": "pkg/engine/querybuilder.go",
+          "line": 93,
+          "kind": "code",
+          "text": "// tiering is enabled, else the main one (Implements: TIER-04)."
+        },
+        {
+          "path": "pkg/engine/runtime/engine_options.go",
+          "line": 173,
+          "kind": "code",
+          "text": "// references when model tiering is enabled (.agents/specs/009 TIER-04)."
+        },
+        {
+          "path": "pkg/engine/runtime/engine_options.go",
+          "line": 180,
+          "kind": "code",
+          "text": "// network latency (.agents/specs/009 TIER-04, TIER-11)."
+        },
+        {
+          "path": "pkg/engine/runtime/review.go",
+          "line": 60,
+          "kind": "code",
+          "text": "// (Implements: TIER-04)."
+        },
+        {
+          "path": "pkg/engine/runtime/review_test.go",
+          "line": 344,
+          "kind": "test",
+          "text": "// and falling back to e.llm when tiering is disabled (Implements: TIER-04)."
+        },
+        {
+          "path": "pkg/engine/runtime/tiers.go",
+          "line": 52,
+          "kind": "code",
+          "text": "// matching, or the active model (Implements: TIER-04)."
+        }
+      ]
+    },
+    "TIER-05": {
+      "text": "Confidence-based waterfall escalation must escalate a Lightweight or Mid-Tier sub-agent or turn to Frontier after `escalate_after_failures` (default 2) deterministic tool or test failures.",
+      "fingerprint": "0cb4cea92c9f",
+      "verified_at": "2026-12-05T22:38:09.019355126-05:00",
+      "verified_fingerprint": "0cb4cea92c9f",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "pkg/config/tiers.go",
+          "line": 19,
+          "kind": "code",
+          "text": "// Defaults for [tiers] thresholds (.agents/specs/009 TIER-01, TIER-05, TIER-06, TIER-07)."
+        },
+        {
+          "path": "pkg/engine/runtime/engine.go",
+          "line": 121,
+          "kind": "code",
+          "text": "// after escalation succeeds (Implements: TIER-05, TIER-11)."
+        },
+        {
+          "path": "pkg/engine/runtime/engine.go",
+          "line": 126,
+          "kind": "code",
+          "text": "// this run for waterfall and budget-cap escalation (Implements: TIER-05, TIER-06)."
+        },
+        {
+          "path": "pkg/engine/runtime/engine.go",
+          "line": 129,
+          "kind": "code",
+          "text": "// (Implements: TIER-05, TIER-06)."
+        },
+        {
+          "path": "pkg/engine/runtime/engine_callbacks.go",
+          "line": 446,
+          "kind": "code",
+          "text": "st.tierFailures.Store(0) // reset deterministic failure streak (TIER-05)"
+        },
+        {
+          "path": "pkg/engine/runtime/engine_callbacks.go",
+          "line": 486,
+          "kind": "code",
+          "text": "// failures (.agents/specs/009 TIER-05, TIER-13)."
+        },
+        {
+          "path": "pkg/engine/runtime/escalation.go",
+          "line": 63,
+          "kind": "code",
+          "text": "// (Implements: TIER-05, TIER-11)."
+        },
+        {
+          "path": "pkg/engine/runtime/escalation.go",
+          "line": 92,
+          "kind": "code",
+          "text": "// ctx with the Frontier tier), else to primary (Implements: TIER-05, TIER-11)."
+        }
+      ]
+    },
+    "TIER-06": {
+      "text": "Dynamic budget-cap escalation must escalate a lower-tier sub-agent to Frontier when it consumes at least `escalate_budget_pct` (default 60%) of its `max_turns` or task cost budget while failures remain unresolved.",
+      "fingerprint": "013804f917d9",
+      "verified_at": "2026-12-05T22:38:09.019355126-05:00",
+      "verified_fingerprint": "013804f917d9",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "pkg/config/tiers.go",
+          "line": 19,
+          "kind": "code",
+          "text": "// Defaults for [tiers] thresholds (.agents/specs/009 TIER-01, TIER-05, TIER-06, TIER-07)."
+        },
+        {
+          "path": "pkg/engine/runtime/engine.go",
+          "line": 126,
+          "kind": "code",
+          "text": "// this run for waterfall and budget-cap escalation (Implements: TIER-05, TIER-06)."
+        },
+        {
+          "path": "pkg/engine/runtime/engine.go",
+          "line": 129,
+          "kind": "code",
+          "text": "// (Implements: TIER-05, TIER-06)."
+        },
+        {
+          "path": "pkg/engine/runtime/escalation.go",
+          "line": 163,
+          "kind": "code",
+          "text": "// maxTurns while deterministic failures remain unresolved (Implements: TIER-06)."
+        },
+        {
+          "path": "pkg/engine/runtime/escalation.go",
+          "line": 200,
+          "kind": "code",
+          "text": "// (Implements: TIER-05, TIER-06, TIER-10)."
+        },
+        {
+          "path": "pkg/engine/runtime/escalation_test.go",
+          "line": 315,
+          "kind": "test",
+          "text": "// TestBudgetCapEscalation verifies TIER-06: when a lower-tier budgeted run"
+        }
+      ]
+    },
+    "TIER-07": {
+      "text": "Optional edge context compression (`edge_compress`) must route oversized noisy tool outputs (`web_fetch`, `run_shell_command`, `manage_background_process`, MCP tools; never `read_file` or edit tools) exceeding `edge_compress_bytes` (default 16384) through the Lightweight tier before entering Mid/Frontier context, failing open on error and preserving full stored history.",
+      "fingerprint": "360899f58274",
+      "verified_at": "2026-12-05T22:38:09.019355126-05:00",
+      "verified_fingerprint": "360899f58274",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "pkg/config/tiers.go",
+          "line": 19,
+          "kind": "code",
+          "text": "// Defaults for [tiers] thresholds (.agents/specs/009 TIER-01, TIER-05, TIER-06, TIER-07)."
+        },
+        {
+          "path": "pkg/engine/runtime/edgecompress.go",
+          "line": 48,
+          "kind": "code",
+          "text": "// (Implements: TIER-07)."
+        },
+        {
+          "path": "pkg/engine/runtime/edgecompress_test.go",
+          "line": 31,
+          "kind": "test",
+          "text": "// TestEdgeCompress verifies TIER-07: oversized outputs of prunable tools are"
+        },
+        {
+          "path": "pkg/engine/runtime/engine.go",
+          "line": 284,
+          "kind": "code",
+          "text": "edgeCache    sync.Map             // deterministic cache of edge-compressed tool outputs (TIER-07)"
+        }
+      ]
+    },
+    "TIER-08": {
+      "text": "Optional asymmetric review (`verify_diff`) must run a short, output-capped Frontier diff critique after a Mid-Tier `coder` modifies files and feed concise critical findings back for a targeted fix pass.",
+      "fingerprint": "f09f16fb5ede",
+      "verified_at": "2026-12-05T22:38:09.019355126-05:00",
+      "verified_fingerprint": "f09f16fb5ede",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "pkg/engine/runtime/engine.go",
+          "line": 132,
+          "kind": "code",
+          "text": "// so verify_diff knows when to critique changes (Implements: TIER-08)."
+        },
+        {
+          "path": "pkg/engine/runtime/escalation.go",
+          "line": 102,
+          "kind": "code",
+          "text": "// asymmetric verify_diff review; Implements: TIER-08)."
+        },
+        {
+          "path": "pkg/engine/runtime/escalation.go",
+          "line": 248,
+          "kind": "code",
+          "text": "// Mid-Tier sub-agent modifies workspace files (Implements: TIER-08)."
+        },
+        {
+          "path": "pkg/engine/runtime/escalation_test.go",
+          "line": 378,
+          "kind": "test",
+          "text": "// TestVerifyDiffAsymmetricReview verifies TIER-08: after a Mid-Tier sub-agent"
+        },
+        {
+          "path": "pkg/engine/runtime/escalation_test.go",
+          "line": 494,
+          "kind": "test",
+          "text": "// non-git directories cleanly (Implements: TIER-08)."
+        }
+      ]
+    },
+    "TIER-09": {
+      "text": "Prompt cache alignment must isolate OpenAI `prompt_cache_key` values per session and tier (`sessionID + \":\" + tier`) while preserving static system and tool prefixes across tiers.",
+      "fingerprint": "87674626d390",
+      "verified_at": "2026-12-05T22:38:09.019355126-05:00",
+      "verified_fingerprint": "87674626d390",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": ".agents/scratch/plan_b.md",
+          "line": 23,
+          "kind": "doc",
+          "text": "1. **Unscoped `prompt_cache_key` collisions (`pkg/engine/runtime/cachekey.go:90-101`)**: `openAICacheKeyMiddleware` hashes only `sessionID` (or `sessionID + \":…"
+        },
+        {
+          "path": ".agents/scratch/plan_b.md",
+          "line": 46,
+          "kind": "doc",
+          "text": "- Tier (`TIER-09`): if `tier := activeTierFrom(req.Context()); tier != \"\"` → `keyInput += \":\" + tier`"
+        },
+        {
+          "path": ".agents/scratch/plan_b.md",
+          "line": 119,
+          "kind": "doc",
+          "text": "- **Alternative A (Always include `Origin` in `prompt_cache_key`)**: Simpler (one line in `cachekey.go`), *rejected* because it violates `.agents/specs/009-mod…"
+        },
+        {
+          "path": ".agents/scratch/plan_b.md",
+          "line": 144,
+          "kind": "doc",
+          "text": "- Primary call (`i == 0`) produces exact legacy `cacheKeyForSession(sessionID)` and `cacheKeyForSession(sessionID + \":\" + tier)` (`TIER-09`)."
+        },
+        {
+          "path": "pkg/engine/runtime/cachekey.go",
+          "line": 91,
+          "kind": "code",
+          "text": "// tags an active tier on ctx (Implements: TIER-09)."
+        },
+        {
+          "path": "pkg/engine/runtime/cachekey_test.go",
+          "line": 116,
+          "kind": "test",
+          "text": "// Implements: TIER-09"
+        },
+        {
+          "path": "pkg/engine/runtime/engine.go",
+          "line": 445,
+          "kind": "code",
+          "text": "// dynamic effort, and telemetry stay aligned (Implements: TIER-09, TIER-11)."
+        },
+        {
+          "path": "pkg/engine/runtime/tiers.go",
+          "line": 34,
+          "kind": "code",
+          "text": "// and observability (Implements: TIER-09)."
+        }
+      ]
+    },
+    "TIER-10": {
+      "text": "Tiering settings must be exposed via `SessionService.GetSessionTiers` / `SetSessionTiers` Connect RPCs and `/tiers` with CLI and Desktop parity, and emit `blitz.tier.calls` and `blitz.tier.escalations` OpenTelemetry counters.",
+      "fingerprint": "f8dc21aeb69f",
+      "verified_at": "2026-12-05T22:38:09.019355126-05:00",
+      "verified_fingerprint": "f8dc21aeb69f",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "apps/cli/internal/tui/tiers.go",
+          "line": 27,
+          "kind": "code",
+          "text": "// settings (/tiers; .agents/specs/009 TIER-10)."
+        },
+        {
+          "path": "apps/cli/internal/tui/tiers.go",
+          "line": 56,
+          "kind": "code",
+          "text": "// and whether the arguments were valid (Implements: TIER-10)."
+        },
+        {
+          "path": "apps/cli/internal/tui/tiers.go",
+          "line": 123,
+          "kind": "code",
+          "text": "// tiersStatus formats t in one line (Implements: TIER-10, TIER-12)."
+        },
+        {
+          "path": "apps/cli/internal/tui/tiers_test.go",
+          "line": 52,
+          "kind": "test",
+          "text": "// invalid invocations (Implements: TIER-10, TIER-12)."
+        },
+        {
+          "path": "apps/cli/internal/tui/tiers_test.go",
+          "line": 116,
+          "kind": "test",
+          "text": "// handling (Implements: TIER-10, TIER-12)."
+        },
+        {
+          "path": "apps/desktop/web/src/Conversation.tsx",
+          "line": 109,
+          "kind": "code",
+          "text": "// Fetch the active session's model tiering state for the status bar (.agents/specs/009 TIER-10)."
+        },
+        {
+          "path": "apps/desktop/web/src/ModelMenu.test.ts",
+          "line": 83,
+          "kind": "test",
+          "text": "it(\"shows Dynamic checked when tiers are enabled, unchecks models, and omits makeDefault (TIER-10, MOD-12)\", () =\u003e {"
+        },
+        {
+          "path": "apps/desktop/web/src/ModelMenu.test.ts",
+          "line": 106,
+          "kind": "test",
+          "text": "it(\"shows Dynamic unchecked and selected model checked when tiers are disabled (TIER-10, MOD-12)\", () =\u003e {"
+        }
+      ]
+    },
+    "TIER-11": {
+      "text": "Subtask routing and live endpoint escalation must route unpinned `/plan` turns to `frontier` and approved `CarryOutPrompt` execution passes to `mid` when tiering is enabled, promote stalled lower-tier sub-agents directly onto the Frontier model endpoint (`escalatingModel`) for subsequent recovery turns after escalation succeeds (failing open when Frontier is unavailable), and supply cached `api`/`enterprise` gateway model lists to `ResolveTierRef` without per-turn network latency.",
+      "fingerprint": "829b9af06ed4",
+      "verified_at": "2026-12-05T22:38:09.019355126-05:00",
+      "verified_fingerprint": "829b9af06ed4",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "pkg/engine/models.go",
+          "line": 441,
+          "kind": "code",
+          "text": "// enterprise) for complexity-tier auto-matching (Implements: TIER-04, TIER-11)."
+        },
+        {
+          "path": "pkg/engine/models.go",
+          "line": 460,
+          "kind": "code",
+          "text": "// blocking startup or turns (Implements: TIER-04, TIER-11)."
+        },
+        {
+          "path": "pkg/engine/runtime/engine.go",
+          "line": 118,
+          "kind": "code",
+          "text": "// /plan -\u003e frontier, CarryOutPrompt -\u003e mid; Implements: TIER-11)."
+        },
+        {
+          "path": "pkg/engine/runtime/engine.go",
+          "line": 121,
+          "kind": "code",
+          "text": "// after escalation succeeds (Implements: TIER-05, TIER-11)."
+        },
+        {
+          "path": "pkg/engine/runtime/engine.go",
+          "line": 445,
+          "kind": "code",
+          "text": "// dynamic effort, and telemetry stay aligned (Implements: TIER-09, TIER-11)."
+        },
+        {
+          "path": "pkg/engine/runtime/engine.go",
+          "line": 525,
+          "kind": "code",
+          "text": "// a subtask tier override (Implements: TIER-11), one built for it alone"
+        },
+        {
+          "path": "pkg/engine/runtime/engine_options.go",
+          "line": 180,
+          "kind": "code",
+          "text": "// network latency (.agents/specs/009 TIER-04, TIER-11)."
+        },
+        {
+          "path": "pkg/engine/runtime/engine_options.go",
+          "line": 193,
+          "kind": "code",
+          "text": "// is enabled and no explicit model override is set (.agents/specs/009 TIER-11)."
+        }
+      ]
+    },
+    "TIER-12": {
+      "text": "Dynamic thinking effort dialing must preserve `xhigh` distinctly across configuration and providers (`minimal|low|medium|high|xhigh|max`), default `dynamic_effort` to `true` whenever tiering is enabled (configurable via `[tiers] dynamic_effort` and `/tiers effort on|off`), dial `reasoning_effort` by active tier, failures, escalation, and estimated prompt size on effort-capable models without ever overriding explicit `/effort`, `[model_settings]`, or agent frontmatter settings or mutating `thinking_budget` mid-conversation.",
+      "fingerprint": "ca44992b845b",
+      "verified_at": "2026-12-05T22:38:09.019355126-05:00",
+      "verified_fingerprint": "01885a725e01",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "apps/cli/internal/tui/tiers.go",
+          "line": 123,
+          "kind": "code",
+          "text": "// tiersStatus formats t in one line (Implements: TIER-10, TIER-12)."
+        },
+        {
+          "path": "apps/cli/internal/tui/tiers_test.go",
+          "line": 52,
+          "kind": "test",
+          "text": "// invalid invocations (Implements: TIER-10, TIER-12)."
+        },
+        {
+          "path": "apps/cli/internal/tui/tiers_test.go",
+          "line": 116,
+          "kind": "test",
+          "text": "// handling (Implements: TIER-10, TIER-12)."
+        },
+        {
+          "path": "apps/desktop/web/src/dev/fakeChecks.ts",
+          "line": 70,
+          "kind": "code",
+          "text": "/** An effort as the service reads one (config.ParseEffort; Implements: TIER-12), or null. */"
+        },
+        {
+          "path": "apps/desktop/web/src/slashCommands.ts",
+          "line": 184,
+          "kind": "code",
+          "text": "* apps/cli/internal/tui/tiers.go (Implements: TIER-10, TIER-12)."
+        },
+        {
+          "path": "apps/desktop/web/src/slashCommands.ts",
+          "line": 213,
+          "kind": "code",
+          "text": "/** s in one line, as the terminal says it (Implements: TIER-10, TIER-12). */"
+        },
+        {
+          "path": "pkg/api/tiers.go",
+          "line": 47,
+          "kind": "code",
+          "text": "// enabled (tier:dynamic_effort; Implements: TIER-12)."
+        },
+        {
+          "path": "pkg/client/sessionmodel_test.go",
+          "line": 66,
+          "kind": "test",
+          "text": "// The conversation's model tiering (.agents/specs/009 TIER-10, TIER-12)."
+        }
+      ]
+    },
+    "TIER-13": {
+      "text": "Cost-per-finished-task telemetry must accumulate end-to-end USD cost, model-call count, tool failures, escalation state, and outcome (`ok`, `limit`, `canceled`, `error`) per finished turn and sub-agent (rolling child sub-agent spend into the parent turn without double-charging session billing), export `blitz.task.cost_usd` and `blitz.task.calls` OpenTelemetry histograms, persist compact numeric `task_outcome` audit records, and aggregate per-`(agent, tier)` Task Economics in harness evidence for `/reflect` threshold recalibration.",
+      "fingerprint": "3d609ee2d8cf",
+      "verified_at": "2026-12-05T22:38:09.019355126-05:00",
+      "verified_fingerprint": "3d609ee2d8cf",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "docs/content/guide/model-tiering.md",
+          "line": 6,
+          "kind": "doc",
+          "text": "Spec: `.agents/specs/009-model-tiering.md` (implemented across `TIER-01` through `TIER-13`)."
+        },
+        {
+          "path": "pkg/engine/audit/audit.go",
+          "line": 53,
+          "kind": "code",
+          "text": "KindTaskOutcome = \"task_outcome\" // end-to-end cost, calls, and outcome of a finished turn or sub-agent (TIER-13)"
+        },
+        {
+          "path": "pkg/engine/harness/evidence.go",
+          "line": 148,
+          "kind": "code",
+          "text": "// audit records (Implements: TIER-13)."
+        },
+        {
+          "path": "pkg/engine/harness/evidence.go",
+          "line": 170,
+          "kind": "code",
+          "text": "// so /reflect can recalibrate model tiering thresholds (Implements: TIER-13)."
+        },
+        {
+          "path": "pkg/engine/harness/evidence.go",
+          "line": 264,
+          "kind": "code",
+          "text": "// econ aggregates KindTaskOutcome entries by (agent, tier) (TIER-13)."
+        },
+        {
+          "path": "pkg/engine/harness/evidence.go",
+          "line": 502,
+          "kind": "code",
+          "text": "// task economics (Implements: TIER-13)."
+        },
+        {
+          "path": "pkg/engine/harness/evidence_test.go",
+          "line": 441,
+          "kind": "test",
+          "text": "// Text() for /reflect recalibration (Implements: TIER-13)."
+        },
+        {
+          "path": "pkg/engine/runtime/engine.go",
+          "line": 135,
+          "kind": "code",
+          "text": "// task economics for OTel histograms and /reflect (Implements: TIER-13)."
+        }
+      ]
+    }
+  }
+}

@@ -435,3 +435,59 @@ func TestScore(t *testing.T) {
 	assert.Equal(t, 2, ev.Patterns())
 	assert.Equal(t, 3, ev.Score())
 }
+
+// TestTaskEconomicsAggregation verifies KindTaskOutcome audit records are
+// aggregated by (agent, tier), preserved by About("agents"), and formatted in
+// Text() for /reflect recalibration (Implements: TIER-13).
+func TestTaskEconomicsAggregation(t *testing.T) {
+	ev := Build(Inputs{
+		Since: t0,
+		Audit: []audit.Entry{
+			{
+				Time: at(1), Session: "s1", Kind: audit.KindTaskOutcome,
+				Agent: "coder", Decision: "ok",
+				Args: map[string]any{"tier": "mid", "escalated": false, "cost_usd": 0.02, "calls": float64(2), "failures": float64(0)},
+			},
+			{
+				Time: at(2), Session: "s1", Kind: audit.KindTaskOutcome,
+				Agent: "coder", Decision: "error",
+				Args: map[string]any{"tier": "mid", "escalated": true, "cost_usd": 0.06, "calls": int64(6), "failures": int64(3)},
+			},
+			{
+				Time: at(3), Session: "s1", Kind: audit.KindTaskOutcome,
+				Agent: "web-retriever", Decision: "ok",
+				Args: map[string]any{"tier": "lightweight", "escalated": false, "cost_usd": float32(0.005), "calls": int(1), "failures": int(0)},
+			},
+			{
+				Time: at(4), Session: "s1", Kind: audit.KindTaskOutcome,
+				Decision: "ok",
+				Args:     map[string]any{"cost_usd": 0, "calls": 1},
+			},
+		},
+	})
+	require.Len(t, ev.TaskEconomics, 3)
+	assert.Equal(t, "blitz", ev.TaskEconomics[0].Agent)
+	assert.Equal(t, "default", ev.TaskEconomics[0].Tier)
+
+	coder := ev.TaskEconomics[1]
+	assert.Equal(t, "coder", coder.Agent)
+	assert.Equal(t, "mid", coder.Tier)
+	assert.Equal(t, 2, coder.Tasks)
+	assert.InDelta(t, 0.04, coder.AvgCostUSD, 1e-9)
+	assert.InDelta(t, 4.0, coder.AvgCalls, 1e-9)
+	assert.Equal(t, 1, coder.Escalated)
+	assert.Equal(t, 1, coder.Failed)
+
+	text := ev.Text()
+	assert.Contains(t, text, "Task Economics:")
+	assert.Contains(t, text, "- coder (mid): 2 tasks, avg $0.0400/task, avg 4.0 calls/task, 50% escalated, 50% failed")
+	assert.Contains(t, text, "- web-retriever (lightweight): 1 tasks, avg $0.0050/task, avg 1.0 calls/task, 0% escalated, 0% failed")
+
+	assert.Equal(t, ev.TaskEconomics, ev.About("agents").TaskEconomics)
+	assert.Empty(t, ev.About("skills").TaskEconomics)
+
+	// Cover helper fallback branches cleanly.
+	assert.Equal(t, float64(0), floatArg("bad"))
+	assert.Equal(t, float64(5), floatArg(int64(5)))
+	assert.Equal(t, int64(0), int64Arg("bad"))
+}

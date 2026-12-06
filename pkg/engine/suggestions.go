@@ -273,8 +273,8 @@ No Markdown, no commentary.`
 
 // askIdeas has the suggestions model write ideas from recent.
 func (w *Workspace) askIdeas(ctx context.Context, recent []*session.SessionRecord) ([]idea, error) {
-	ref := cmp.Or(w.cfg.Suggestions.Model, w.cfg.Permissions.Auto.Model)
-	llm, err := w.newModel(ctx, w.settings(), ref)
+	cfg := w.settings()
+	llm, err := w.newModel(ctx, cfg, suggestionsModelRef(cfg))
 	if err != nil {
 		return nil, err
 	}

@@ -19,6 +19,7 @@ import (
 
 	"github.com/retail-cortex/blitz/pkg/api"
 	"github.com/retail-cortex/blitz/pkg/engine/optimizer"
+	"github.com/retail-cortex/blitz/pkg/engine/tiers"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -40,6 +41,8 @@ func TestOnlyTheOwnerWritesMetadata(t *testing.T) {
 	require.NoError(t, workspace.SetLastTurn(rec.ID, "00-trace-span-01", 1))
 	require.NoError(t, workspace.SetUsage(rec.ID, api.Usage{Calls: 2, Priced: true}))
 	require.NoError(t, workspace.SetOptimizer(rec.ID, optimizer.Settings{Enabled: true}))
+	on := true
+	require.NoError(t, workspace.SetTiers(rec.ID, tiers.Settings{Enabled: &on, Lightweight: "gpt-5-mini"}))
 	// ...while the run goes on writing its own.
 	require.NoError(t, run.AddMessage("model", "all current"))
 
@@ -49,6 +52,10 @@ func TestOnlyTheOwnerWritesMetadata(t *testing.T) {
 	o, err := workspace.Optimizer(rec.ID)
 	require.NoError(t, err)
 	assert.True(t, o.Enabled, "read back from the owner")
+	ts, err := workspace.Tiers(rec.ID)
+	require.NoError(t, err)
+	assert.True(t, ts.IsEnabled(), "tier settings read back from the owner")
+	assert.Equal(t, "gpt-5-mini", ts.Lightweight)
 	u, ok := run.Usage(rec.ID)
 	require.True(t, ok)
 	assert.Equal(t, 2, u.Calls)

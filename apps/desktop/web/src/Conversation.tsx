@@ -28,7 +28,7 @@ import { Composer } from "./conversation/Composer";
 import { executeSlashCommand } from "./conversation/executeSlashCommand";
 import { DeleteSessionsDialog, EmptyState, ForceRewindDialog, SessionBar } from "./conversation/SessionChrome";
 import { HistoryContent } from "./HistoryMenu";
-import { TaskList } from "./conversation/StatusCards";
+import { TaskList } from "./conversation/StatusCards"; // .agents/specs/007 DESK-05
 import { useAttachments } from "./conversation/useAttachments";
 import { useBackgroundTasks } from "./conversation/useBackgroundTasks";
 import { useConversationEvents } from "./conversation/useConversationEvents";
@@ -40,7 +40,7 @@ import { useConversationShell } from "./conversation/useConversationShell";
 import { useConversationVoice } from "./conversation/useConversationVoice";
 import { useSessionOps } from "./conversation/useSessionOps";
 import { isUnavailable, message, reason } from "./errors";
-import { openSettings, takePendingLoad } from "./events";
+import { configChangedEvent, openSettings, takePendingLoad, type ConfigChangedDetail } from "./events";
 import { dragType, treeDrag } from "./files/tree";
 import type { SessionInfo } from "./gen/blitz/v1/session_pb";
 import { Decision, type Task, type Usage } from "./gen/blitz/v1/turn_pb";
@@ -52,7 +52,7 @@ import { plainReason } from "./providerStatus";
 import { ShellRunContext, shellLine } from "./shellRun";
 import type { CommandContext } from "./slashCommands";
 import { useApp } from "./state";
-import { publishStatus } from "./status";
+import { publishStatus, tiersOf } from "./status";
 import { fromMessages, latestTurn, turnAnswers, withTools, type Entry } from "./turns";
 import { VoiceBar, VoiceButton } from "./voice/VoiceControls";
 import { dropWait, type Pending } from "./waits";
@@ -106,6 +106,32 @@ export function Conversation({
   // The status bar shows the session's usage, and the last turn's.
   useEffect(() => publishStatus(dir, { total, turn: turnUsage }), [dir, total, turnUsage]);
   useEffect(() => publishStatus(dir, { conversationModel: session?.model || undefined, sessionId: session?.id }), [dir, session?.model, session?.id]);
+  // Fetch the active session's model tiering state for the status bar (.agents/specs/009 TIER-10).
+  useEffect(() => {
+    const id = session?.id;
+    if (!id) {
+      publishStatus(dir, { tiers: undefined });
+      return;
+    }
+    let live = true;
+    const load = () =>
+      sessions
+        .getSessionTiers({ workspace: dir, sessionId: id })
+        .then((r) => {
+          if (live) publishStatus(dir, { tiers: tiersOf(r.settings) });
+        })
+        .catch(() => {}); // ignore gracefully for older daemons
+    void load();
+    const on = (e: Event) => {
+      const d = (e as CustomEvent<ConfigChangedDetail>).detail;
+      if (!d.dir || d.dir === dir) void load();
+    };
+    window.addEventListener(configChangedEvent, on);
+    return () => {
+      live = false;
+      window.removeEventListener(configChangedEvent, on);
+    };
+  }, [dir, session?.id]);
   const [error, setError] = useState("");
   const [draft, setDraft] = useState("");
   const [customCommands, setCustomCommands] = useState<CommandSpec[]>([]);

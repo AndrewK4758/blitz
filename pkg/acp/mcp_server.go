@@ -178,7 +178,7 @@ func (s *IDEMCPServer) handleConn(conn net.Conn) {
 					},
 					"serverInfo": map[string]any{
 						"name":    "blitz",
-						"version": "1.3.5",
+						"version": ClientVersion,
 					},
 				},
 			}

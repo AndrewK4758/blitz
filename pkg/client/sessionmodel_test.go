@@ -63,6 +63,33 @@ func TestRemoteSessionModelAndLedger(t *testing.T) {
 	assert.ErrorIs(t, err, api.ErrSessionNotFound)
 	_, err = r.SetSessionOptimizer(ctx, "../bad", api.OptimizerSettings{})
 	assert.ErrorIs(t, err, api.ErrSessionNotFound)
+	// The conversation's model tiering (.agents/specs/009 TIER-10, TIER-12).
+	ts, err := r.SetSessionTiers(ctx, s.ID, api.TierSettings{
+		Enabled:       true,
+		Lightweight:   "gpt-5-mini",
+		Mid:           "gpt-5",
+		Frontier:      "gpt-5.4-pro",
+		Escalate:      true,
+		EdgeCompress:  true,
+		VerifyDiff:    true,
+		DynamicEffort: true,
+	})
+	require.NoError(t, err)
+	assert.True(t, ts.Enabled)
+	assert.Equal(t, "gpt-5-mini", ts.Lightweight)
+	assert.Equal(t, 2, ts.EscalateAfterFailures)
+	assert.Equal(t, 60, ts.EscalateBudgetPct)
+	assert.Equal(t, 16384, ts.EdgeCompressBytes)
+	assert.True(t, ts.DynamicEffort)
+	ts, err = r.SessionTiers(ctx, s.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "gpt-5.4-pro", ts.Frontier)
+	assert.True(t, ts.VerifyDiff)
+	assert.True(t, ts.DynamicEffort)
+	_, err = r.SessionTiers(ctx, "../bad")
+	assert.ErrorIs(t, err, api.ErrSessionNotFound)
+	_, err = r.SetSessionTiers(ctx, "../bad", api.TierSettings{})
+	assert.ErrorIs(t, err, api.ErrSessionNotFound)
 	_, err = r.PreviewSessionModel(ctx, "../bad", "x")
 	assert.ErrorIs(t, err, api.ErrSessionNotFound)
 

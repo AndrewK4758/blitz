@@ -66,7 +66,7 @@ Current Claude models (Opus 4.7 and later, Sonnet 5, Fable) decide how much to t
 
 The key is the model name. Every model uses its own settings: the main model, pinned agents, and each fallback. `/model_settings gpt-5 temperature=0.3` changes them from the next model call and saves them. A setting the provider doesn't accept is left out of the request, and `/model_settings` warns.
 
-`/effort high` (or `--effort high`) sets the reasoning effort for every model call in the session, over each model's own; `/effort auto` goes back to them.
+`/effort high` (or `--effort high`) sets the reasoning effort for every model call in the session, over each model's own (`minimal`, `low`, `medium`, `high`, `xhigh`, or `max`); `/effort auto` goes back to them. For automatic tier routing, dynamic effort dialing, and cost-per-task savings, see [Model tiering & savings](model-tiering.md).
 
 ## The optimizer
 

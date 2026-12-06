@@ -19,6 +19,7 @@ So "workspace settings" are yours and private; "project settings" travel with th
 | [Configuration](configuration.md) | Where settings live, sharing settings with your team, per-workspace settings |
 | [Safety](safety.md) | Approvals, permission modes and rules, the sandboxes, checkpoints, the audit log |
 | [Models](models.md) | Retries, fallback models, per-agent models, per-model settings, cost |
+| [Model tiering & savings](model-tiering.md) | Complexity-based tier routing, dynamic effort dialing, escalation, edge compression, and cost-per-task savings |
 | [Agents and tools](agents.md) | Using and switching agents, agency, a model per agent, writing your own, delegation, the tools |
 | [MCP servers](mcp.md) | Adding a server's tools, its approvals, prompts and resources, and what to do when one misbehaves |
 | [Connectors](connectors.md) | The systems your agents reach, set up in Studio; add your own kinds with a YAML descriptor |

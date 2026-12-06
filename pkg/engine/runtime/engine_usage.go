@@ -68,12 +68,14 @@ func (e *Engine) RecordImage(ctx context.Context, sessionID, model string, usage
 	e.saveUsage(ctx, sessionID)
 }
 
-// charge records a model call in its session's totals and ledger, and
-// saves the totals.
-func (e *Engine) charge(ctx context.Context, c Charge) {
+// charge records a model call in its session's totals and ledger, saves the
+// totals, and returns the priced call record.
+func (e *Engine) charge(ctx context.Context, c Charge) api.Call {
 	e.restoreUsage(c.Session)
-	e.keepCall(ctx, c.Session, e.usage.Charge(ctx, c))
+	call := e.usage.Charge(ctx, c)
+	e.keepCall(ctx, c.Session, call)
 	e.saveUsage(ctx, c.Session)
+	return call
 }
 
 // keepCall adds c to sessionID's ledger, when the store keeps ledgers.

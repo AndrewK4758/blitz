@@ -70,6 +70,13 @@ service SessionService {
   // and returns them resolved (OPT-09; SESSION_NOT_FOUND;
   // an unknown mode is INVALID_SETTING).
   rpc SetSessionOptimizer(SetSessionOptimizerRequest) returns (SetSessionOptimizerResponse);
+  // A conversation's model tiering settings, resolved against global [tiers]
+  // (.agents/specs/009 TIER-10; SESSION_NOT_FOUND).
+  rpc GetSessionTiers(GetSessionTiersRequest) returns (GetSessionTiersResponse);
+  // Replaces a conversation's model tiering settings from its next model call,
+  // and returns them resolved (TIER-10; SESSION_NOT_FOUND;
+  // invalid thresholds or model references are INVALID_SETTING).
+  rpc SetSessionTiers(SetSessionTiersRequest) returns (SetSessionTiersResponse);
   // Deletes a saved session or snapshot, by ID (another workspace's too):
   // its transcript and history. The workspace's active session, or one a
   // background run uses, is refused (SESSION_OPEN); an unknown ID is
@@ -328,6 +335,56 @@ message SetSessionOptimizerRequest {
 // Response message for SessionService.SetSessionOptimizer.
 message SetSessionOptimizerResponse {
   OptimizerSettings settings = 1;
+}
+
+// A conversation's resolved model tiering settings
+// (.agents/specs/009 TIER-01, TIER-10).
+message TierSettings {
+  // Master opt-in switch (tier:enabled).
+  bool enabled = 1;
+  // Optional model override for the Lightweight tier (tier:lightweight).
+  string lightweight = 2;
+  // Optional model override for the Mid-Tier (tier:mid).
+  string mid = 3;
+  // Optional model override for the Frontier tier (tier:frontier).
+  string frontier = 4;
+  // Enable waterfall and budget-cap escalation (tier:escalate).
+  bool escalate = 5;
+  // Deterministic failures before escalating to Frontier (tier:escalate_after_failures).
+  int32 escalate_after_failures = 6;
+  // Budget percentage (1-100) burned with failures before escalating (tier:escalate_budget_pct).
+  int32 escalate_budget_pct = 7;
+  // Route oversized noisy tool outputs through Lightweight tier (tier:edge_compress).
+  bool edge_compress = 8;
+  // Byte threshold above which eligible tool outputs are edge-compressed (tier:edge_compress_bytes).
+  int32 edge_compress_bytes = 9;
+  // Run Frontier diff review after Mid-Tier coder modifies files (tier:verify_diff).
+  bool verify_diff = 10;
+  // Dial reasoning effort dynamically by tier, failures, and prompt size when tiering is enabled (tier:dynamic_effort).
+  bool dynamic_effort = 11;
+}
+
+// Request message for SessionService.GetSessionTiers.
+message GetSessionTiersRequest {
+  string workspace = 1;
+  string session_id = 2;
+}
+
+// Response message for SessionService.GetSessionTiers.
+message GetSessionTiersResponse {
+  TierSettings settings = 1;
+}
+
+// Request message for SessionService.SetSessionTiers.
+message SetSessionTiersRequest {
+  string workspace = 1;
+  string session_id = 2;
+  TierSettings settings = 3;
+}
+
+// Response message for SessionService.SetSessionTiers.
+message SetSessionTiersResponse {
+  TierSettings settings = 1;
 }
 
 // Request message for SessionService.SetSessionModel.

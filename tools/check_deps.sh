@@ -13,8 +13,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# The monorepo's dependency rules (AGENTS.md, Layout), checked on the
-# build graph. Libraries only: tests may use the engine and servicetest.
+# The monorepo's dependency rules (AGENTS.md, Layout; .agents/specs/002
+# TOOL-02, TOOL-03), checked on the build graph. Libraries only: tests may
+# use the engine and servicetest.
 #
 #   bazel run //tools:check_deps
 set -euo pipefail

@@ -2,6 +2,7 @@
 name: harness-update
 display_name: "Harness Update"
 description: "Revisits a workspace's skills, agents or rules and guardrails against its specification (.agents/specs/), its instructions and what happened in its runs: finds what's missing, out of date, failing or no longer needed, and changes only what the user chooses"
+tier: "mid"
 agency_level: "medium"
 tools:
   - harness_evidence

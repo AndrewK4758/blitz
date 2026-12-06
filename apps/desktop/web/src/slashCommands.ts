@@ -30,7 +30,8 @@ import { efforts, modeOf } from "./options";
 import { reloadSummary } from "./reload";
 import type { GetSettingsResponse, SearchStatus } from "./gen/blitz/v1/workspace_pb";
 import type { ModelPreview } from "./gen/blitz/v1/session_pb";
-import { publishStatus, tokens } from "./status";
+import { publishStatus, statusOf, tiersOf, tokens, type Tiers } from "./status";
+export type { Tiers };
 import { searchSources, type SearchSource } from "./search";
 
 /** The groups, in /help's order (titles: help.group.<id>, shared with the terminal). */
@@ -163,6 +164,63 @@ export const optimizerStatus = (o: Optimizer) =>
     mode: o.mode,
     tokens: String(o.maxToolTokens),
     filler: t(o.stripFiller ? "optimize.on" : "optimize.off"),
+  });
+
+const sameTiers = (a: Tiers, b: Tiers) =>
+  a.enabled === b.enabled &&
+  a.lightweight === b.lightweight &&
+  a.mid === b.mid &&
+  a.frontier === b.frontier &&
+  a.escalate === b.escalate &&
+  a.escalateAfterFailures === b.escalateAfterFailures &&
+  a.escalateBudgetPct === b.escalateBudgetPct &&
+  a.edgeCompress === b.edgeCompress &&
+  a.edgeCompressBytes === b.edgeCompressBytes &&
+  a.verifyDiff === b.verifyDiff &&
+  a.dynamicEffort === b.dynamicEffort;
+
+/**
+ * cur as /tiers's words change it, or undefined when invalid, matching
+ * apps/cli/internal/tui/tiers.go (Implements: TIER-10, TIER-12).
+ */
+export function parseTiers(args: string[], cur: Tiers): Tiers | undefined {
+  const next = { ...cur };
+  const clearOrValue = (v: string) => {
+    const low = v.toLowerCase();
+    return low === "auto" || low === "default" || low === "clear" ? "" : v;
+  };
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i].toLowerCase();
+    if (a === "status") continue;
+    else if (a === "on" || a === "off") next.enabled = a === "on";
+    else if (a === "lightweight" || a === "mid" || a === "frontier") {
+      const v = args[++i];
+      if (!v) return undefined;
+      next[a] = clearOrValue(v);
+    } else if (a === "escalate" || a === "compress" || a === "verify" || a === "effort") {
+      const v = args[++i];
+      if (v !== "on" && v !== "off") return undefined;
+      const on = v === "on";
+      if (a === "escalate") next.escalate = on;
+      else if (a === "compress") next.edgeCompress = on;
+      else if (a === "verify") next.verifyDiff = on;
+      else next.dynamicEffort = on;
+    } else return undefined;
+  }
+  return next;
+}
+
+/** s in one line, as the terminal says it (Implements: TIER-10, TIER-12). */
+export const tiersStatus = (s: Tiers) =>
+  t("tiers.status", {
+    state: t(s.enabled ? "tiers.on" : "tiers.off"),
+    lightweight: s.lightweight || t("tiers.auto"),
+    mid: s.mid || t("tiers.auto"),
+    frontier: s.frontier || t("tiers.auto"),
+    escalate: t(s.escalate ? "tiers.on" : "tiers.off"),
+    compress: t(s.edgeCompress ? "tiers.on" : "tiers.off"),
+    verify: t(s.verifyDiff ? "tiers.on" : "tiers.off"),
+    effort: t(s.dynamicEffort ? "tiers.on" : "tiers.off"),
   });
 
 /**
@@ -464,7 +522,13 @@ export const builtinCommands: Builtin[] = [
         return;
       }
       const r = await sessions.setSessionModel({ workspace: c.dir, sessionId: c.sessionId, model: ref });
-      publishStatus(c.dir, { conversationModel: ref });
+      const curTiers = statusOf(c.dir).tiers;
+      if (curTiers?.enabled) {
+        const tr = await sessions.setSessionTiers({ workspace: c.dir, sessionId: c.sessionId, settings: { ...curTiers, enabled: false } });
+        publishStatus(c.dir, { conversationModel: ref, tiers: tiersOf(tr.settings) });
+      } else {
+        publishStatus(c.dir, { conversationModel: ref });
+      }
       c.say(modelNotice(r.preview));
     },
   },
@@ -485,6 +549,23 @@ export const builtinCommands: Builtin[] = [
       if (!sameOptimizer(next, was)) now = optimizerOf((await sessions.setSessionOptimizer({ workspace: c.dir, sessionId: c.sessionId, settings: next })).settings);
       c.say(optimizerStatus(now));
       if (now.enabled && !was.enabled) c.say(t("optimize.experimental"));
+    },
+  },
+  {
+    name: "tiers",
+    args: "[status|on|off|lightweight <model>|mid <model>|frontier <model>|escalate on|off|compress on|off|verify on|off]",
+    group: "agents",
+    describe: "help.tiers",
+    // The conversation's model tiering and escalation settings (.agents/specs/009 TIER-10).
+    async run(c) {
+      if (!c.sessionId) return c.say(t("tiers.no_session"));
+      const was = tiersOf((await sessions.getSessionTiers({ workspace: c.dir, sessionId: c.sessionId })).settings);
+      const next = parseTiers(words(c.args), was);
+      if (!next) return c.say(t("tiers.usage"), "error");
+      let now = was;
+      if (!sameTiers(next, was)) now = tiersOf((await sessions.setSessionTiers({ workspace: c.dir, sessionId: c.sessionId, settings: next })).settings);
+      publishStatus(c.dir, { tiers: now });
+      c.say(tiersStatus(now));
     },
   },
   {

@@ -42,6 +42,7 @@ go_library(
         "//pkg/atomicfile",
         "//pkg/engine/jsonl",
         "//pkg/engine/optimizer",
+        "//pkg/engine/tiers",
         "@org_golang_google_adk_v2//session",
     ],
 )
@@ -67,6 +68,7 @@ go_test(
     deps = [
         "//pkg/api",
         "//pkg/engine/optimizer",
+        "//pkg/engine/tiers",
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
         "@org_golang_google_adk_v2//model",

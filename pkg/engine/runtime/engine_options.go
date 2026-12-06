@@ -16,9 +16,11 @@ package runtime
 
 import (
 	"context"
+	"strings"
 
 	"github.com/retail-cortex/blitz/pkg/api"
 	"github.com/retail-cortex/blitz/pkg/engine/optimizer"
+	"github.com/retail-cortex/blitz/pkg/engine/tiers"
 	"github.com/retail-cortex/blitz/pkg/engine/tools"
 	"google.golang.org/adk/v2/model"
 	"google.golang.org/adk/v2/session"
@@ -165,4 +167,30 @@ func WithConversationModel(llm model.LLM) ExecOption {
 // them too.
 func WithOptimizer(o optimizer.Settings) ExecOption {
 	return func(s *runState) { s.optimizer = o }
+}
+
+// WithTierBuilder supplies how Engine lazily constructs models for tier
+// references when model tiering is enabled (.agents/specs/009 TIER-04).
+func WithTierBuilder(fn func(ctx context.Context, ref string) (model.LLM, error)) Option {
+	return func(e *Engine) { e.tierBuilder = fn }
+}
+
+// WithListedModels supplies cached gateway model IDs (for api/enterprise
+// providers) to ResolveTierRef so tier auto-matching runs without per-turn
+// network latency (.agents/specs/009 TIER-04, TIER-11).
+func WithListedModels(fn func() []string) Option {
+	return func(e *Engine) { e.listedModels = fn }
+}
+
+// WithTiers runs the turn with the conversation's model tiering settings
+// (.agents/specs/009 TIER-01); its sub-agent and background task runs
+// inherit them.
+func WithTiers(t tiers.Settings) ExecOption {
+	return func(s *runState) { s.tiers = t.Clone() }
+}
+
+// WithTierOverride routes an unpinned root turn to tier when model tiering
+// is enabled and no explicit model override is set (.agents/specs/009 TIER-11).
+func WithTierOverride(tier string) ExecOption {
+	return func(s *runState) { s.tierOverride = strings.ToLower(strings.TrimSpace(tier)) }
 }

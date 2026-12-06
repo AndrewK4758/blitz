@@ -122,6 +122,25 @@ type APIConfig struct {
 // NoModelsList is ModelsPath for a gateway that doesn't list its models.
 const NoModelsList = "none"
 
+var (
+	apiModelVendorRE = regexp.MustCompile(`^(?:anthropic|openai|google|vertex|vertex_ai|bedrock|azure)/`)
+	apiModelRegionRE = regexp.MustCompile(`^(?:us|eu|apac|global|jp|au|us-gov|ca)\.`)
+)
+
+// normalizeAPIModelName strips leading gateway/vendor/region/publisher prefixes
+// so APIOf routes vendor-qualified IDs to the right wire API.
+func normalizeAPIModelName(model string) string {
+	n := strings.ToLower(strings.TrimSpace(model))
+	n = apiModelVendorRE.ReplaceAllString(n, "")
+	n = strings.TrimPrefix(n, "models/")
+	if i := strings.LastIndex(n, "/models/"); i >= 0 {
+		n = n[i+len("/models/"):]
+	}
+	n = apiModelRegionRE.ReplaceAllString(n, "")
+	n = strings.TrimPrefix(n, "anthropic.")
+	return n
+}
+
 // APIOf is the API model speaks behind the gateway (MDL-112): APIs says,
 // else its "*", else the name: Claude's Messages, Gemini's own API, and
 // OpenAI's Responses for any other.
@@ -129,7 +148,7 @@ func (a APIConfig) APIOf(model string) string {
 	if api := cmp.Or(a.APIs[model], a.APIs["*"]); api != "" {
 		return api
 	}
-	name := strings.ToLower(model)
+	name := normalizeAPIModelName(model)
 	switch {
 	case strings.HasPrefix(name, "claude"):
 		return GatewayMessages

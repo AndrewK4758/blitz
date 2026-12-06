@@ -2,6 +2,7 @@
 name: web-retriever
 display_name: "Web Retriever"
 description: "Documentation crawler, technical research, and structured data extraction"
+tier: "lightweight"
 agency_level: "high"
 tools:
   - web_fetch

@@ -37,6 +37,7 @@ import (
 )
 
 func newServiceCommand(g *globalFlags) *cobra.Command {
+	// Installs and manages the per-user service login item (.agents/specs/005 SRV-05).
 	cmd := &cobra.Command{
 		Use:   "service",
 		Short: "Start the Blitz service at login (install, uninstall, restart, status)",

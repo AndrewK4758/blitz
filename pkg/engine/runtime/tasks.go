@@ -354,7 +354,7 @@ func (e *Engine) StartTask(ctx context.Context, agentName, prompt, isolation str
 			defer isolated.Close()
 		}
 		result, err := e.InvokeSubagent(runCtx, agentName, prompt)
-		if errors.Is(err, api.ErrMaxTurns) && own.turns.Load() > int64(own.maxTurns) {
+		if errors.Is(err, api.ErrMaxTurns) && own.maxTurns > 0 && own.turns.Load() > int64(own.maxTurns) {
 			// Its own budget ran out: say where it's set, as its time
 			// and cost limits do.
 			err = fmt.Errorf("%w: %s sets it", err, budgetKey)

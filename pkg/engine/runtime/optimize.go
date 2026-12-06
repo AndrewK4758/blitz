@@ -20,6 +20,7 @@ import (
 
 	"github.com/retail-cortex/blitz/pkg/engine/optimizer"
 	"github.com/retail-cortex/blitz/pkg/observability"
+	"github.com/retail-cortex/blitz/pkg/textutil"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/genai"
@@ -50,7 +51,7 @@ func (e *Engine) optimize(ctx context.Context, contents []*genai.Content) []*gen
 		attribute.Bool("opt.enabled", true),
 		attribute.String("opt.mode", s.Mode),
 		attribute.Int("opt.chars_saved", stats.Total()),
-		attribute.Int("opt.tokens_saved_est", (stats.Total()+3)/4),
+		attribute.Int("opt.tokens_saved_est", textutil.EstimateTokensN(stats.Total())),
 	))
 	return out
 }

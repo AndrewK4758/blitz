@@ -26,7 +26,7 @@ import (
 
 // newDoctorCommand is blitz doctor: blitzd doctor runs the checks (they
 // build models, sandboxes and MCP clients, which only the service
-// carries), with this run's settings, and prints them here. It needn't
+// carries), with this run's settings, and prints them here (.agents/specs/006 CLI-06). It needn't
 // have a service running.
 func newDoctorCommand(g *globalFlags) *cobra.Command {
 	var online bool

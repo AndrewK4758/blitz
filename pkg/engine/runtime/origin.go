@@ -16,6 +16,7 @@ package runtime
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -141,6 +142,10 @@ func stampResponse(o Origin, resp *model.LLMResponse) {
 // Anthropic, a conversation that opens with the user. req is shared with a
 // fallback chain's other members, so a changed one is a copy.
 func adaptRequest(o Origin, req *model.LLMRequest) *model.LLMRequest {
+	return adaptRequestWithPrune(o, req, true)
+}
+
+func adaptRequestWithPrune(o Origin, req *model.LLMRequest, prune bool) *model.LLMRequest {
 	if req == nil {
 		return nil
 	}
@@ -148,7 +153,11 @@ func adaptRequest(o Origin, req *model.LLMRequest) *model.LLMRequest {
 	// ADK names the agent's model on every request, which for a fallback
 	// chain is its primary: each member asks for itself (MDL-60).
 	cp.Model = o.Model
-	contents, called := asClientCalls(o, pruneRequestContents(req.Contents)) // another model's provider tools (CA-82), pruned (CA-28a)
+	raw := req.Contents
+	if prune {
+		raw = pruneRequestContents(raw) // pruned (CA-28a)
+	}
+	contents, called := asClientCalls(o, raw) // another model's provider tools (CA-82)
 	cp.Config = declareCalled(wireTools(req.Config), called)
 	cp.Contents = make([]*genai.Content, 0, len(contents))
 	var pending []*genai.FunctionCall // calls of the previous content without an ID
@@ -513,24 +522,57 @@ func editedPathsOf(fr *genai.FunctionResponse) []string {
 	return nil
 }
 
+type prunedRequestKey struct{}
+
+// withPrunedRequest marks ctx so downstream wrappers (imageModel,
+// settingsModel) skip redundant pruning passes when beforeModel already
+// pruned the request up to the session's cache-safe horizon.
+func withPrunedRequest(ctx context.Context) context.Context {
+	return context.WithValue(ctx, prunedRequestKey{}, true)
+}
+
+// isPrunedRequest reports whether request pruning has already been performed
+// for ctx (either via withPrunedRequest or via beforeModel on runState).
+func isPrunedRequest(ctx context.Context) bool {
+	if v, _ := ctx.Value(prunedRequestKey{}).(bool); v {
+		return true
+	}
+	if st := stateFrom(ctx); st != nil && st.pruned.Load() {
+		return true
+	}
+	return false
+}
+
 // pruneRequestContents returns a copy of contents with superseded read_file
 // results, aged voluminous run_shell_command outputs, and aged browser
 // screenshots stubbed out for the outgoing request (Implements: CA-28a, WEB-36a).
 // Stored session events are never mutated in place.
 func pruneRequestContents(contents []*genai.Content) []*genai.Content {
-	if len(contents) == 0 {
+	return pruneRequestContentsBefore(contents, len(contents))
+}
+
+// pruneRequestContentsBefore prunes only entries at index < cut (computing
+// turnsAfter and lastEdit strictly within contents[:cut]), leaving
+// contents[cut:] byte-for-byte untouched so active warm turns remain
+// append-only and preserve the prompt cache prefix.
+func pruneRequestContentsBefore(contents []*genai.Content, cut int) []*genai.Content {
+	if len(contents) == 0 || cut <= 0 {
 		return contents
 	}
-	turnsAfter := make([]int, len(contents))
+	if cut > len(contents) {
+		cut = len(contents)
+	}
+	turnsAfter := make([]int, cut)
 	turns := 0
-	for i := len(contents) - 1; i >= 0; i-- {
+	for i := cut - 1; i >= 0; i-- {
 		turnsAfter[i] = turns
 		if isUserPromptTurn(contents[i]) {
 			turns++
 		}
 	}
 	lastEdit := map[string]int{}
-	for i, c := range contents {
+	for i := 0; i < cut; i++ {
+		c := contents[i]
 		if c == nil {
 			continue
 		}
@@ -551,7 +593,8 @@ func pruneRequestContents(contents []*genai.Content) []*genai.Content {
 		}
 	}
 
-	for i, c := range contents {
+	for i := 0; i < cut; i++ {
+		c := contents[i]
 		if c == nil {
 			if out != nil {
 				out[i] = nil
@@ -633,6 +676,7 @@ func pruneRequestContents(contents []*genai.Content) []*genai.Content {
 		}
 	}
 	if out != nil {
+		copy(out[cut:], contents[cut:])
 		return out
 	}
 	return contents

@@ -15,9 +15,15 @@
 package runtime
 
 import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/retail-cortex/blitz/pkg/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/adk/v2/model"
@@ -337,4 +343,225 @@ func TestPruneRequestContents(t *testing.T) {
 	fetchOut, _ := fetchResp["content"].(string)
 	assert.Contains(t, fetchOut, "… [pruned] …")
 	assert.Less(t, len(fetchOut), len(bigFetch))
+}
+
+func TestPruneRequestContentsBefore(t *testing.T) {
+	bigShell := strings.Repeat("S", 5000)
+	history := []*genai.Content{
+		genai.NewContentFromText("turn 1", genai.RoleUser),
+		{Role: genai.RoleModel, Parts: []*genai.Part{
+			{FunctionCall: &genai.FunctionCall{ID: "c1", Name: "read_file", Args: map[string]any{"path": "a.go"}}},
+			{FunctionCall: &genai.FunctionCall{ID: "c2", Name: "run_shell_command"}},
+		}},
+		{Role: genai.RoleUser, Parts: []*genai.Part{
+			{FunctionResponse: &genai.FunctionResponse{ID: "c1", Name: "read_file", Response: map[string]any{
+				"path": "a.go", "content": "v1 content", "total_lines": 1,
+			}}},
+			{FunctionResponse: &genai.FunctionResponse{ID: "c2", Name: "run_shell_command", Response: map[string]any{
+				"exit_code": 0, "output": bigShell,
+			}}},
+		}},
+		genai.NewContentFromText("turn 2", genai.RoleUser),
+		{Role: genai.RoleUser, Parts: []*genai.Part{
+			{FunctionResponse: &genai.FunctionResponse{ID: "c3", Name: "replace_in_file", Response: map[string]any{
+				"path": "a.go", "success": true,
+			}}},
+		}},
+		genai.NewContentFromText("turn 3", genai.RoleUser),
+		genai.NewContentFromText("turn 4", genai.RoleUser),
+		genai.NewContentFromText("turn 5", genai.RoleUser),
+	}
+
+	// cut <= 0 returns contents untouched.
+	assert.Equal(t, history, pruneRequestContentsBefore(history, 0))
+	assert.Equal(t, history, pruneRequestContentsBefore(history, -5))
+
+	// cut > len clamps to len.
+	assert.Equal(t, pruneRequestContents(history), pruneRequestContentsBefore(history, len(history)+10))
+
+	// cut = 4: the edit at index 4 is at or after cut, and turns 3..5 are after cut,
+	// so neither read_file nor run_shell_command before cut is pruned.
+	at4 := pruneRequestContentsBefore(history, 4)
+	assert.Equal(t, "v1 content", at4[2].Parts[0].FunctionResponse.Response["content"])
+	assert.Equal(t, bigShell, at4[2].Parts[1].FunctionResponse.Response["output"])
+
+	// cut = 5: edit at index 4 IS within [:5], so read_file at index 2 is pruned,
+	// while turnsAfter within [:5] is only 1, so bigShell is untouched.
+	at5 := pruneRequestContentsBefore(history, 5)
+	assert.Nil(t, at5[2].Parts[0].FunctionResponse.Response["content"])
+	assert.Equal(t, bigShell, at5[2].Parts[1].FunctionResponse.Response["output"])
+	// Appending more turns after index 5 with cut frozen at 5 produces byte-for-byte
+	// identical output for the [:5] prefix!
+	extended := append(append([]*genai.Content(nil), history...),
+		genai.NewContentFromText("turn 6", genai.RoleUser),
+		genai.NewContentFromText("turn 7", genai.RoleUser),
+	)
+	at5Ext := pruneRequestContentsBefore(extended, 5)
+	b1, err := json.Marshal(at5[:5])
+	require.NoError(t, err)
+	b2, err := json.Marshal(at5Ext[:5])
+	require.NoError(t, err)
+	assert.Equal(t, string(b1), string(b2), "frozen cut must keep prefix byte-for-byte identical as new turns append")
+	// Entries at >= cut are strictly untouched.
+	assert.Same(t, extended[5], at5Ext[5])
+	assert.Same(t, extended[len(extended)-1], at5Ext[len(at5Ext)-1])
+}
+
+func TestEngineCacheSafePruning(t *testing.T) {
+	f := newEngineWith(t, fixtureOpts{cfg: func(c *config.Config) { c.Blitz.PermissionMode = "accept-edits" }},
+		// Turn 1: read a.go
+		toolCall("read_file", map[string]any{"path": "a.go"}),
+		textContent("read done"),
+		// Turn 2 (warm): edit a.go
+		toolCall("replace_in_file", map[string]any{"path": "a.go", "target_content": "alpha", "replacement_content": "beta"}),
+		textContent("edit done"),
+		// Turn 3 (warm): ask follow-up — read_file from turn 1 must NOT be mutated while warm
+		textContent("warm follow-up"),
+		// Turn 4 (cold, +6m): pruneCut advances once and stubs superseded read_file
+		textContent("cold turn"),
+		// Turn 5 (warm, +30s): read b.go + edit b.go, then follow-up — prefix [:cut] stays identical, new turns stay unpruned
+		toolCall("read_file", map[string]any{"path": "b.go"}),
+		toolCall("replace_in_file", map[string]any{"path": "b.go", "target_content": "one", "replacement_content": "two"}),
+		textContent("warm after cold"),
+	)
+	require.NoError(t, os.WriteFile(filepath.Join(f.cfg.Tools.WorkspaceDir, "a.go"), []byte("alpha\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(f.cfg.Tools.WorkspaceDir, "b.go"), []byte("one\n"), 0o644))
+
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	f.eng.now = func() time.Time { return now }
+
+	findReadContent := func(contents []*genai.Content, path string) (content any, status any, found bool) {
+		for _, c := range contents {
+			if c == nil {
+				continue
+			}
+			for _, p := range c.Parts {
+				if p != nil && p.FunctionResponse != nil && p.FunctionResponse.Name == "read_file" {
+					if p.FunctionResponse.Response["path"] == path {
+						return p.FunctionResponse.Response["content"], p.FunctionResponse.Response["status"], true
+					}
+				}
+			}
+		}
+		return nil, nil, false
+	}
+
+	_, err := collect(t, f.eng, "s1", "read a.go")
+	require.NoError(t, err)
+
+	now = now.Add(30 * time.Second)
+	editEvs, err := collect(t, f.eng, "s1", "edit a.go")
+	require.NoError(t, err)
+	for _, ev := range editEvs {
+		if ev.Content == nil {
+			continue
+		}
+		for _, p := range ev.Content.Parts {
+			if p.FunctionResponse != nil && p.FunctionResponse.Name == "replace_in_file" {
+				require.Empty(t, p.FunctionResponse.Response["error"], "replace_in_file failed: %#v", p.FunctionResponse.Response)
+				require.Equal(t, true, p.FunctionResponse.Response["success"], "replace_in_file response: %#v", p.FunctionResponse.Response)
+			}
+		}
+	}
+
+	now = now.Add(30 * time.Second)
+	_, err = collect(t, f.eng, "s1", "still warm")
+	require.NoError(t, err)
+
+	// On the warm follow-up (request index 4), a.go's original read_file must NOT be mutated.
+	warmReq := f.llm.Requests[len(f.llm.Requests)-1]
+	content, status, found := findReadContent(warmReq.Contents, "a.go")
+	require.True(t, found)
+	assert.Contains(t, content, "alpha", "warm turn must not retroactively prune earlier read_file")
+	assert.Nil(t, status)
+
+	// Go idle past warmCacheWindow (6 minutes) -> cache is cold, pruneCut advances once.
+	now = now.Add(6 * time.Minute)
+	_, err = collect(t, f.eng, "s1", "after idle")
+	require.NoError(t, err)
+	coldReq := f.llm.Requests[len(f.llm.Requests)-1]
+	content, status, found = findReadContent(coldReq.Contents, "a.go")
+	require.True(t, found)
+	assert.Nil(t, content, "cold turn must prune superseded read_file")
+	assert.Contains(t, status, "superseded")
+	coldCut := len(coldReq.Contents)
+	coldPrefix, err := json.Marshal(coldReq.Contents[:coldCut])
+	require.NoError(t, err)
+
+	// Next turn is warm again (+30s): prefix [:coldCut] stays byte-for-byte identical
+	// and newly read+edited b.go at >= coldCut stays unpruned.
+	now = now.Add(30 * time.Second)
+	_, err = collect(t, f.eng, "s1", "read and edit b.go")
+	require.NoError(t, err)
+	afterWarmReq := f.llm.Requests[len(f.llm.Requests)-1]
+	require.Greater(t, len(afterWarmReq.Contents), coldCut)
+	warmPrefix, err := json.Marshal(afterWarmReq.Contents[:coldCut])
+	require.NoError(t, err)
+	assert.Equal(t, string(coldPrefix), string(warmPrefix), "prefix before frozen pruneCut must remain byte-for-byte identical")
+	bContent, bStatus, bFound := findReadContent(afterWarmReq.Contents, "b.go")
+	require.True(t, bFound)
+	assert.Contains(t, bContent, "one", "entries after frozen pruneCut must stay unpruned on warm turns")
+	assert.Nil(t, bStatus)
+
+	// History shrink (n < pruneCut) resets pruneCut cleanly.
+	assert.Equal(t, 0, f.eng.pruneCutFor("s1", 2))
+
+	// TruncateSession and ForgetSession clear cache state.
+	f.eng.cacheStateMu.Lock()
+	f.eng.cacheState["s1"] = sessionCacheState{lastCall: now, pruneCut: 5}
+	f.eng.cacheStateMu.Unlock()
+	require.NoError(t, f.eng.TruncateSession(context.Background(), "s1", 1))
+	f.eng.cacheStateMu.Lock()
+	_, hasAfterTruncate := f.eng.cacheState["s1"]
+	f.eng.cacheStateMu.Unlock()
+	assert.False(t, hasAfterTruncate, "TruncateSession must clear cache state")
+
+	f.eng.cacheStateMu.Lock()
+	f.eng.cacheState["s1"] = sessionCacheState{lastCall: now, pruneCut: 5}
+	f.eng.cacheStateMu.Unlock()
+	f.eng.ForgetSession(context.Background(), "s1")
+	f.eng.cacheStateMu.Lock()
+	_, hasAfterForget := f.eng.cacheState["s1"]
+	f.eng.cacheStateMu.Unlock()
+	assert.False(t, hasAfterForget, "ForgetSession must clear cache state")
+}
+
+func TestWithPrunedRequestSkipsRedundantPruning(t *testing.T) {
+	mkReq := func() *model.LLMRequest {
+		return &model.LLMRequest{Contents: []*genai.Content{
+			genai.NewContentFromText("turn 1", genai.RoleUser),
+			{Role: genai.RoleModel, Parts: []*genai.Part{
+				{FunctionCall: &genai.FunctionCall{ID: "c1", Name: "read_file", Args: map[string]any{"path": "a.go"}}},
+			}},
+			{Role: genai.RoleUser, Parts: []*genai.Part{
+				{FunctionResponse: &genai.FunctionResponse{ID: "c1", Name: "read_file", Response: map[string]any{
+					"path": "a.go", "content": "old", "total_lines": 1,
+				}}},
+			}},
+			{Role: genai.RoleModel, Parts: []*genai.Part{
+				{FunctionCall: &genai.FunctionCall{ID: "c2", Name: "replace_in_file", Args: map[string]any{"path": "a.go"}}},
+			}},
+			{Role: genai.RoleUser, Parts: []*genai.Part{
+				{FunctionResponse: &genai.FunctionResponse{ID: "c2", Name: "replace_in_file", Response: map[string]any{
+					"path": "a.go", "success": true,
+				}}},
+			}},
+		}}
+	}
+
+	// Standalone settingsModel without withPrunedRequest prunes.
+	inner1 := NewMockLLM("m", textContent("ok"))
+	sm1 := &settingsModel{inner: inner1, provider: "openai"}
+	for _, err := range sm1.GenerateContent(context.Background(), mkReq(), false) {
+		require.NoError(t, err)
+	}
+	assert.Nil(t, inner1.Requests[0].Contents[2].Parts[0].FunctionResponse.Response["content"])
+
+	// With withPrunedRequest, imageModel + settingsModel skip redundant pruning.
+	inner2 := NewMockLLM("m", textContent("ok"))
+	im := withImages(&settingsModel{inner: inner2, provider: "openai"}, &mediaSource{})
+	for _, err := range im.GenerateContent(withPrunedRequest(context.Background()), mkReq(), false) {
+		require.NoError(t, err)
+	}
+	assert.Equal(t, "old", inner2.Requests[0].Contents[2].Parts[0].FunctionResponse.Response["content"])
 }

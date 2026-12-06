@@ -99,6 +99,7 @@ func (e *Engine) SetModel(ctx context.Context, llm model.LLM) error {
 		e.llm = prev
 		return err
 	}
+	e.clearTierCache()
 	return nil
 }
 

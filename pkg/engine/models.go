@@ -327,6 +327,7 @@ func (w *Workspace) ReloadProviders(ctx context.Context, cfg *config.Config) err
 	w.models = nil // the providers may have changed (MOD-04)
 	w.modelsMu.Unlock()
 	err := w.rebuildModels(ctx)
+	w.refreshGatewayModels()
 	w.holdLocalAuto()
 	return err
 }
@@ -418,7 +419,88 @@ func (w *Workspace) ListModels(ctx context.Context, refresh bool) (api.ModelList
 	w.modelsMu.Lock()
 	w.models, w.modelsUntil = &out, time.Now().Add(fresh)
 	w.modelsMu.Unlock()
+	if out.DefaultProvider == "api" || out.DefaultProvider == "enterprise" {
+		var ids []string
+		for _, p := range out.Providers {
+			if strings.EqualFold(p.Provider, out.DefaultProvider) {
+				for _, m := range p.Models {
+					if m.ID != "" {
+						ids = append(ids, m.ID)
+					}
+				}
+			}
+		}
+		if len(ids) > 0 {
+			w.setListedModels(ids)
+		}
+	}
 	return out, nil
+}
+
+// listedModelIDs returns a snapshot of cached gateway model IDs (api or
+// enterprise) for complexity-tier auto-matching (Implements: TIER-04, TIER-11).
+func (w *Workspace) listedModelIDs() []string {
+	w.listedMu.RLock()
+	defer w.listedMu.RUnlock()
+	if len(w.listedModels) == 0 {
+		return nil
+	}
+	return slices.Clone(w.listedModels)
+}
+
+func (w *Workspace) setListedModels(ids []string) {
+	w.listedMu.Lock()
+	w.listedModels = slices.Clone(ids)
+	w.listedMu.Unlock()
+}
+
+// refreshGatewayModels seeds cached gateway model IDs from config and, when
+// api or enterprise is the active provider, asynchronously fetches the
+// gateway's model list so ResolveTierRef can auto-match tiers without
+// blocking startup or turns (Implements: TIER-04, TIER-11).
+func (w *Workspace) refreshGatewayModels() {
+	cfg := w.settings()
+	if cfg == nil {
+		return
+	}
+	prov := ""
+	switch {
+	case cfg.Enterprise.URL != "":
+		prov = "enterprise"
+	case strings.EqualFold(cfg.LLM.Provider, "api"):
+		prov = "api"
+		w.setListedModels(cfg.LLM.API.Models)
+		if strings.EqualFold(strings.TrimSpace(cfg.LLM.API.ModelsPath), config.NoModelsList) {
+			return
+		}
+	default:
+		w.setListedModels(nil)
+		return
+	}
+	if w.bgCtx == nil {
+		return
+	}
+	w.bg.Add(1)
+	go func() {
+		defer w.bg.Done()
+		rctx, cancel := context.WithTimeout(w.bgCtx, 10*time.Second)
+		defer cancel()
+		listed := runtime.ChatModels(listModels(rctx, cfg, prov))
+		var ids []string
+		for _, pm := range listed {
+			if !strings.EqualFold(pm.Provider, prov) {
+				continue
+			}
+			for _, m := range pm.Models {
+				if m.ID != "" {
+					ids = append(ids, m.ID)
+				}
+			}
+		}
+		if len(ids) > 0 {
+			w.setListedModels(ids)
+		}
+	}()
 }
 
 // agentAtWork reports whether the agent is acting in the workspace: a

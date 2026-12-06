@@ -172,12 +172,15 @@ func (m ModelInfo) CompactionPoint(configured int) int {
 }
 
 // canonicalModel is the name a model is known by in Blitz's table,
-// whatever the provider calls it: lower case, without Gemini's
-// "models/", Bedrock's region and vendor prefixes and version suffix
-// ("us.anthropic.claude-opus-4-1-20250805-v1:0"), Vertex AI's publisher
-// path and "@version" ("claude-opus-4-1@20250805").
+// whatever the provider calls it: lower case, without gateway vendor
+// prefixes ("anthropic/", "openai/", "google/", "vertex/", "vertex_ai/",
+// "bedrock/", "azure/"), Gemini's "models/", Bedrock's region and vendor
+// prefixes and version suffix ("us.anthropic.claude-opus-4-1-20250805-v1:0"),
+// Vertex AI's publisher path and "@version" ("claude-opus-4-1@20250805"), and
+// with dot-separated Claude version numbers normalized to hyphens.
 func canonicalModel(name string) string {
 	n := strings.ToLower(strings.TrimSpace(name))
+	n = gatewayVendorPrefix.ReplaceAllString(n, "")
 	n = strings.TrimPrefix(n, "models/")
 	if i := strings.LastIndex(n, "/models/"); i >= 0 {
 		n = n[i+len("/models/"):]
@@ -188,32 +191,58 @@ func canonicalModel(name string) string {
 	if i := strings.IndexByte(n, '@'); i > 0 {
 		n = n[:i]
 	}
+	if strings.HasPrefix(n, "claude-") {
+		for claudeDotVersion.MatchString(n) {
+			n = claudeDotVersion.ReplaceAllString(n, "$1-$2")
+		}
+	}
 	return n
 }
 
 var (
-	bedrockRegion  = regexp.MustCompile(`^(us|eu|apac|global|jp|au|us-gov|ca)\.`)
-	bedrockVersion = regexp.MustCompile(`-v\d+(:\d+)?$`)
+	gatewayVendorPrefix = regexp.MustCompile(`^(?:anthropic|openai|google|vertex|vertex_ai|bedrock|azure)/`)
+	bedrockRegion       = regexp.MustCompile(`^(us|eu|apac|global|jp|au|us-gov|ca)\.`)
+	bedrockVersion      = regexp.MustCompile(`-v\d+(:\d+)?$`)
+	claudeDotVersion    = regexp.MustCompile(`(\d)\.(\d)`)
 )
 
 // bedrockID reports whether name is one of Bedrock's model IDs.
 func bedrockID(name string) bool {
-	n := strings.ToLower(name)
+	n := strings.ToLower(strings.TrimSpace(name))
+	n = strings.TrimPrefix(n, "bedrock/")
 	return strings.HasPrefix(bedrockRegion.ReplaceAllString(n, ""), "anthropic.")
 }
 
-// wireAPI is the wire API a configured provider's models usually speak (a
-// model built knows its own: Info's api).
-func wireAPI(provider string) string {
+// wireAPIFor is the wire API a configured provider's model usually speaks, and
+// whether provider is one Blitz recognizes (a model built knows its own: Info's
+// api).
+func wireAPIFor(provider, modelName string) (api string, known bool) {
+	name := canonicalModel(modelName)
 	switch provider {
 	case "gemini", "vertex":
-		return "gemini"
+		return "gemini", true
 	case "anthropic", "vertex-anthropic", "bedrock", "azure-foundry", "claude-acp":
-		return "anthropic"
+		return "anthropic", true
+	case "azure":
+		if isClaude(name) {
+			return "anthropic", true
+		}
+		return "openai", true
+	case "openai", "ollama":
+		return "openai", true
+	case "api", "enterprise":
+		switch {
+		case isClaude(name):
+			return "anthropic", true
+		case strings.HasPrefix(name, "gemini"):
+			return "gemini", true
+		default:
+			return "openai", true
+		}
 	case "antigravity":
-		return "antigravity"
+		return "antigravity", true
 	}
-	return "openai"
+	return "openai", false
 }
 
 // registry holds what's known of models beyond Blitz's table: what
@@ -280,7 +309,7 @@ func setCatalog(m enterprise.Model) {
 func Info(api, provider, model string) ModelInfo {
 	name := canonicalModel(model)
 	if api == "" {
-		api = wireAPI(provider)
+		api, _ = wireAPIFor(provider, name)
 	}
 	m := builtinInfo(api, name)
 	m.API, m.Provider, m.Name = api, provider, name
@@ -383,6 +412,9 @@ func infoOf(m model.LLM) (ModelInfo, bool) {
 	switch m := m.(type) {
 	case *imageModel:
 		return infoOf(m.inner)
+	case *escalatingModel:
+		cur, _ := m.current()
+		return infoOf(cur)
 	case *fallbackModel:
 		return infoOf(m.chain[0])
 	case *settingsModel:
@@ -428,17 +460,30 @@ func builtinInfo(api, name string) ModelInfo {
 			m.media = mediaGemini
 		}
 		m.ContextWindow, m.MaxOutput = 1_048_576, 65_536
-		m.Thinking, m.Effort = ThinkingBudget, !strings.HasPrefix(name, "gemini-2")
-		if strings.HasPrefix(name, "gemini-1") || strings.HasPrefix(name, "gemini-2.0") {
+		m.Thinking = ThinkingBudget
+		m.Effort = !strings.HasPrefix(name, "gemini-2") && !strings.HasPrefix(name, "gemini-1")
+		switch {
+		case strings.HasPrefix(name, "gemini-2.5-pro"):
+			m.Thinking = ThinkingAlways
+		case strings.HasPrefix(name, "gemini-1") || strings.HasPrefix(name, "gemini-2.0"):
 			m.Thinking, m.MaxOutput = ThinkingNone, 8_192
 		}
+	case strings.HasPrefix(name, "gpt-5.4"):
+		m.ContextWindow, m.MaxOutput = 1_050_000, 128_000
+		m.Thinking, m.Effort, m.Sampling = ThinkingAdaptive, true, false
 	case strings.HasPrefix(name, "gpt-5"):
 		m.ContextWindow, m.MaxOutput = 400_000, 128_000
+		m.Thinking, m.Effort, m.Sampling = ThinkingAdaptive, true, false
+	case strings.HasPrefix(name, "codex-mini"):
+		m.ContextWindow, m.MaxOutput = 200_000, 100_000
 		m.Thinking, m.Effort, m.Sampling = ThinkingAdaptive, true, false
 	case strings.HasPrefix(name, "gpt-4.1"):
 		m.ContextWindow, m.MaxOutput = 1_047_576, 32_768
 	case strings.HasPrefix(name, "gpt-4o"):
 		m.ContextWindow, m.MaxOutput = 128_000, 16_384
+	case strings.HasPrefix(name, "o1-mini"):
+		m.ContextWindow, m.MaxOutput = 128_000, 65_536
+		m.Thinking, m.Effort, m.Sampling = ThinkingAdaptive, true, false
 	case openAIReasoning.MatchString(name):
 		m.ContextWindow, m.MaxOutput = 200_000, 100_000
 		m.Thinking, m.Effort, m.Sampling = ThinkingAdaptive, true, false

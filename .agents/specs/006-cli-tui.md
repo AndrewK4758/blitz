@@ -13,13 +13,13 @@ The `blitz` executable provides both an interactive terminal REPL and a non-inte
 
 ## Non-goals
 - Re-implementing a graphical IDE within terminal curses.
-- Requiring `blitzd` to be running for standalone one-shot CLI execution.
+- Embedding `pkg/engine` directly in the CLI binary; all workspace turns execute through `blitzd` (shared daemon or ephemeral `--local` instance).
 
 ## Requirements
 - `CLI-01`: Cold startup latency of `blitz` must not exceed 50 milliseconds (target ~20 ms).
-- `CLI-02`: Interactive REPL mode must support multi-line prompt editing, history search, and slash commands (including `/undo`, `/help`, `/model`, `/doctor`).
+- `CLI-02`: Interactive REPL mode must support multi-line prompt editing, history search, and slash commands (including `/undo`, `/help`, `/model`, `/doctor`, `/optimize`).
 - `CLI-03`: Single-argument or piped invocations (e.g. `blitz "query"`) must execute non-interactively and exit with distinct exit codes reflecting completion, error, or budget exhaustion.
-- `CLI-04`: Scriptable output must support raw JSON and streaming line-delimited JSON formats with `--json`.
+- `CLI-04`: Scriptable output must support raw JSON and streaming line-delimited JSON formats with `--output-format json|stream-json` (and `--input-format stream-json`), plus `--json` on inspection subcommands.
 - `CLI-05`: File modifications must display colored unified diffs in the terminal prior to prompting for developer approval.
 - `CLI-06`: Diagnostic checks via `blitz doctor` must verify environment configuration, API keys, and sandbox functionality.
 

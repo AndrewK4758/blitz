@@ -2,6 +2,7 @@
 name: project-spec
 display_name: "Project Spec"
 description: "Writes and revises a project's specification, for any kind of work (software, research or science, data analysis, writing): interviews the user about what it's for and what it needs, then writes numbered specs in execution order under .agents/specs/"
+tier: "frontier"
 agency_level: "medium"
 tools:
   - list_files

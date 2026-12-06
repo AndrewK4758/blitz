@@ -36,7 +36,7 @@ type ModelSettings struct {
 	// Seed makes sampling repeatable where the provider allows it.
 	Seed *int `toml:"seed"`
 	// ReasoningEffort is how hard the model thinks: minimal, low, medium,
-	// high or max (providers map it to their own levels).
+	// high, xhigh, or max (providers map it to their own levels).
 	ReasoningEffort *string `toml:"reasoning_effort"`
 	// ThinkingBudget is the most tokens the model may spend thinking; 0
 	// turns thinking off where the model allows it. Claude models that
@@ -45,15 +45,12 @@ type ModelSettings struct {
 	ThinkingBudget *int `toml:"thinking_budget"`
 }
 
-// Efforts are the reasoning effort levels, lowest first.
-var Efforts = []string{"minimal", "low", "medium", "high", "max"}
+// Efforts are the reasoning effort levels, lowest first (Implements: TIER-12).
+var Efforts = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
 
-// ParseEffort reads an effort level (xhigh counts as max).
+// ParseEffort reads an effort level (Implements: TIER-12).
 func ParseEffort(s string) (string, error) {
 	e := strings.ToLower(strings.TrimSpace(s))
-	if e == "xhigh" {
-		e = "max"
-	}
 	for _, x := range Efforts {
 		if e == x {
 			return e, nil

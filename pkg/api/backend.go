@@ -161,6 +161,11 @@ type SessionBackend interface {
 	// (.agents/specs/008 OPT-09; /optimize).
 	SessionOptimizer(ctx context.Context, id string) (OptimizerSettings, error)
 	SetSessionOptimizer(ctx context.Context, id string, s OptimizerSettings) (OptimizerSettings, error)
+	// SessionTiers is conversation id's resolved model tiering settings, and
+	// SetSessionTiers replaces them from its next model call
+	// (.agents/specs/009 TIER-10; /tiers).
+	SessionTiers(ctx context.Context, id string) (TierSettings, error)
+	SetSessionTiers(ctx context.Context, id string, s TierSettings) (TierSettings, error)
 }
 
 // AgentModelBackend manages agent definitions, models, model settings, and permission rules.

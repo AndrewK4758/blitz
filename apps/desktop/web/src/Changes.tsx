@@ -37,7 +37,7 @@ import { useAdvanced } from "./state";
 
 const lang = (path: string) => languageFor(path);
 
-/** Coloured, highlighted diff of one or more files. */
+/** Coloured, highlighted diff of one or more files (.agents/specs/007 DESK-03). */
 export function DiffView({ files, compact }: { files: FileDiff[]; compact?: boolean }) {
   return (
     <div className={`diff ${compact ? "compact" : ""}`}>

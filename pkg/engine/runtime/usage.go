@@ -17,6 +17,7 @@ package runtime
 import (
 	"cmp"
 	"context"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -24,9 +25,10 @@ import (
 	"time"
 
 	"github.com/retail-cortex/blitz/pkg/api"
-
 	"github.com/retail-cortex/blitz/pkg/config"
 	"github.com/retail-cortex/blitz/pkg/observability"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/genai"
 )
 
@@ -107,7 +109,24 @@ type Charge struct {
 // and as the ledger entry it returns, for the session's store to keep.
 func (t *UsageTracker) Charge(ctx context.Context, c Charge) api.Call {
 	call := t.bill(ctx, c)
-	t.add(c.Session, call.Usage)
+	prevCalls := t.add(c.Session, call.Usage)
+	if prevCalls > 0 && call.Usage.Input >= 1024 && call.Usage.Cached == 0 && call.Usage.CacheWrite > 0 {
+		slog.DebugContext(ctx, "prompt cache miss on multi-turn session",
+			"session", c.Session,
+			"model", call.Model,
+			"prev_calls", prevCalls,
+			"input_tokens", call.Usage.Input,
+			"cache_write_tokens", call.Usage.CacheWrite,
+		)
+		if span := trace.SpanFromContext(ctx); span.IsRecording() {
+			span.AddEvent("cache_miss", trace.WithAttributes(
+				attribute.String("model", call.Model),
+				attribute.Int("prev_calls", prevCalls),
+				attribute.Int64("input_tokens", call.Usage.Input),
+				attribute.Int64("cache_write_tokens", call.Usage.CacheWrite),
+			))
+		}
+	}
 	if c.Task != "" {
 		t.add(c.Task, call.Usage)
 	}
@@ -129,6 +148,8 @@ func (t *UsageTracker) Charge(ctx context.Context, c Charge) api.Call {
 func (t *UsageTracker) bill(ctx context.Context, c Charge) api.Call {
 	u := t.Estimate(c.Model, c.Usage, c.CacheWrites)
 	observability.RecordTokens(ctx, c.Model, u.Input, u.Output, u.Cached, u.CostUSD, u.Priced)
+	observability.RecordCacheWrite(ctx, c.Model, u.CacheWrite)
+	observability.RecordCacheHitRatio(ctx, c.Model, u.Input, u.Cached)
 	call := api.Call{
 		Time: t.now().UTC(), API: c.Origin.API, Provider: c.Origin.Provider,
 		Model: cmp.Or(c.Model, c.Origin.Model), Purpose: cmp.Or(c.Purpose, api.PurposeTurn), Task: c.Task, Usage: u,
@@ -142,7 +163,7 @@ func (t *UsageTracker) bill(ctx context.Context, c Charge) api.Call {
 	return call
 }
 
-func (t *UsageTracker) add(session string, u api.Usage) {
+func (t *UsageTracker) add(session string, u api.Usage) int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	s := t.sessions[session]
@@ -150,7 +171,9 @@ func (t *UsageTracker) add(session string, u api.Usage) {
 		s = &api.Usage{Priced: true}
 		t.sessions[session] = s
 	}
+	prevCalls := s.Calls
 	s.Add(u)
+	return prevCalls
 }
 
 // CacheWriteTokensKey is the LLMResponse.CustomMetadata key a model uses to
@@ -209,6 +232,8 @@ func (t *UsageTracker) RecordWrites(session, model string, m *genai.GenerateCont
 func (t *UsageTracker) RecordCall(ctx context.Context, session, model string, m *genai.GenerateContentResponseUsageMetadata, cacheWrites int64) api.Usage {
 	u := t.Estimate(model, m, cacheWrites)
 	observability.RecordTokens(ctx, model, u.Input, u.Output, u.Cached, u.CostUSD, u.Priced)
+	observability.RecordCacheWrite(ctx, model, u.CacheWrite)
+	observability.RecordCacheHitRatio(ctx, model, u.Input, u.Cached)
 	t.add(session, u)
 	return u
 }

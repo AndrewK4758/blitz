@@ -116,6 +116,9 @@ type Config struct {
 	// A pin wins over the agent's own default_model; unpinned agents use
 	// the configured model. Set with /pin_model, removed with /unpin.
 	AgentModels map[string]string `toml:"agent_models"`
+	// Tiers configures opt-in complexity-based model tiering and
+	// Hub-and-Spoke escalation (.agents/specs/009 TIER-01).
+	Tiers TiersConfig `toml:"tiers"`
 	// ModelSettings are per-model generation settings, keyed by model name
 	// (a "provider/" prefix is ignored). They win over the global
 	// temperature and max_tokens. Set with /model_settings.
@@ -434,6 +437,12 @@ type AnthropicConfig struct {
 	// by refusal category; client-side on Vertex AI, where "default" is
 	// claude-opus-4-8. A model ID pins one fallback model; "off" disables it.
 	Fallbacks string `toml:"fallbacks"`
+	// CacheTTL controls prompt-cache breakpoints on Anthropic requests:
+	// "" or "5m" (default ephemeral 5-minute TTL), "1h" (1-hour extended TTL
+	// on static tools and static system blocks with 5m on conversation history
+	// for a monotonic TTL layout), or "off" (disables explicit cache_control
+	// breakpoints).
+	CacheTTL string `toml:"cache_ttl"`
 }
 
 // UsesOAuth reports whether Claude authenticates with an `ant auth login`
@@ -997,8 +1006,16 @@ func DefaultConfig() *Config {
 			},
 		},
 		Suggestions: SuggestionsConfig{Ideas: true},
-		Git:         GitConfig{AutoAdd: true},
-		Usage:       UsageConfig{Count: true},
+		Tiers: TiersConfig{
+			Enabled:               false,
+			EscalateAfterFailures: DefaultEscalateAfterFailures,
+			EscalateBudgetPct:     DefaultEscalateBudgetPct,
+			EdgeCompress:          false,
+			EdgeCompressBytes:     DefaultEdgeCompressBytes,
+			VerifyDiff:            false,
+		},
+		Git:   GitConfig{AutoAdd: true},
+		Usage: UsageConfig{Count: true},
 		Workers: WorkersConfig{
 			Enabled:  true,
 			Paths:    []string{".agents/workers", "workers"},

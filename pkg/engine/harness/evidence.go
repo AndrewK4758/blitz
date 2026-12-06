@@ -143,6 +143,19 @@ type Item struct {
 // at a limit, an action the user refused.
 func (it Item) Patterned() bool { return it.Count >= 2 || it.costly }
 
+// TaskEconomic summarizes finished-task cost, model-call count, escalation,
+// and failure rates for one (agent, tier) pair drawn from KindTaskOutcome
+// audit records (Implements: TIER-13).
+type TaskEconomic struct {
+	Agent      string
+	Tier       string
+	Tasks      int
+	AvgCostUSD float64
+	AvgCalls   float64
+	Escalated  int
+	Failed     int
+}
+
 // Evidence is what went wrong in a workspace's sessions since a time.
 type Evidence struct {
 	Since time.Time
@@ -153,6 +166,9 @@ type Evidence struct {
 	// Used counts the turns each skill and agent was in ("skill/deploy",
 	// "agent/qa"), whether they went well or not.
 	Used map[string]int
+	// TaskEconomics aggregates KindTaskOutcome audit records by (agent, tier)
+	// so /reflect can recalibrate model tiering thresholds (Implements: TIER-13).
+	TaskEconomics []TaskEconomic
 	// NoAudit means the audit log is off, so there's no evidence.
 	NoAudit bool
 }
@@ -211,6 +227,9 @@ func (e Evidence) About(about string) Evidence {
 			out.Used[k] = n
 		}
 	}
+	if about == "agents" {
+		out.TaskEconomics = slices.Clone(e.TaskEconomics)
+	}
 	return out
 }
 
@@ -224,6 +243,17 @@ type turnState struct {
 	at       time.Time
 }
 
+// econAcc accumulates task outcome records for one (agent, tier) pair.
+type econAcc struct {
+	agent     string
+	tier      string
+	tasks     int
+	costUSD   float64
+	calls     int64
+	escalated int
+	failed    int
+}
+
 // builder groups occurrences into items.
 type builder struct {
 	in    Inputs
@@ -231,6 +261,8 @@ type builder struct {
 	// scratch are the sessions that wrote or ran each scratch file, by
 	// kind and path.
 	scratch map[string]map[string]bool
+	// econ aggregates KindTaskOutcome entries by (agent, tier) (TIER-13).
+	econ map[[2]string]*econAcc
 }
 
 // fix is a failed call's occurrence waiting for what worked after it.
@@ -242,7 +274,12 @@ type fix struct {
 
 // Build makes the evidence from in.
 func Build(in Inputs) Evidence {
-	b := &builder{in: in, items: map[string]*Item{}, scratch: map[string]map[string]bool{}}
+	b := &builder{
+		in:      in,
+		items:   map[string]*Item{},
+		scratch: map[string]map[string]bool{},
+		econ:    map[[2]string]*econAcc{},
+	}
 	// waiting are the session's failed calls this turn, for what worked
 	// after them (HE-60).
 	waiting := map[string][]fix{}
@@ -370,6 +407,8 @@ func Build(in Inputs) Evidence {
 			case audit.DecisionLimit:
 				b.add(t, Limited, b.agent(e.Session), e.Detail, e.Time, t.prompt, true)
 			}
+		case audit.KindTaskOutcome:
+			b.addTaskOutcome(e)
 		}
 	}
 	for _, t := range turns {
@@ -459,9 +498,78 @@ func (b *builder) agent(session string) string {
 	return cmp.Or(b.in.Sessions[session].Agent, "blitz")
 }
 
+// addTaskOutcome folds a KindTaskOutcome audit entry into per-(agent, tier)
+// task economics (Implements: TIER-13).
+func (b *builder) addTaskOutcome(e audit.Entry) {
+	agent := cmp.Or(e.Agent, b.agent(e.Session))
+	tier := cmp.Or(audit.Arg(e.Args, "tier"), "default")
+	key := [2]string{agent, tier}
+	acc := b.econ[key]
+	if acc == nil {
+		acc = &econAcc{agent: agent, tier: tier}
+		b.econ[key] = acc
+	}
+	acc.tasks++
+	acc.costUSD += floatArg(e.Args["cost_usd"])
+	acc.calls += int64Arg(e.Args["calls"])
+	if boolArg(e.Args["escalated"]) {
+		acc.escalated++
+	}
+	if e.Decision != "" && e.Decision != "ok" {
+		acc.failed++
+	}
+}
+
+func floatArg(v any) float64 {
+	switch x := v.(type) {
+	case float64:
+		return x
+	case float32:
+		return float64(x)
+	case int:
+		return float64(x)
+	case int64:
+		return float64(x)
+	default:
+		return 0
+	}
+}
+
+func int64Arg(v any) int64 {
+	switch x := v.(type) {
+	case int64:
+		return x
+	case int:
+		return int64(x)
+	case float64:
+		return int64(x)
+	default:
+		return 0
+	}
+}
+
+func boolArg(v any) bool {
+	b, _ := v.(bool)
+	return b
+}
+
 // evidence orders and caps the items.
 func (b *builder) evidence(used map[string]int) Evidence {
 	ev := Evidence{Since: b.in.Since, Used: used, NoAudit: b.in.NoAudit}
+	for _, acc := range b.econ {
+		ev.TaskEconomics = append(ev.TaskEconomics, TaskEconomic{
+			Agent:      acc.agent,
+			Tier:       acc.tier,
+			Tasks:      acc.tasks,
+			AvgCostUSD: acc.costUSD / float64(acc.tasks),
+			AvgCalls:   float64(acc.calls) / float64(acc.tasks),
+			Escalated:  acc.escalated,
+			Failed:     acc.failed,
+		})
+	}
+	slices.SortFunc(ev.TaskEconomics, func(a, b TaskEconomic) int {
+		return cmp.Or(strings.Compare(a.Agent, b.Agent), strings.Compare(a.Tier, b.Tier))
+	})
 	for _, it := range b.items {
 		if (it.Kind == ScratchRemade || it.Kind == ScratchScript) && it.Count < 2 {
 			continue // used in one session: what scratch is for
@@ -600,6 +708,19 @@ func (e Evidence) Text() string {
 			fmt.Fprintf(&b, " %s %d;", k, e.Used[k])
 		}
 		b.WriteByte('\n')
+	}
+	if len(e.TaskEconomics) > 0 {
+		b.WriteString("\nTask Economics:\n")
+		for _, te := range e.TaskEconomics {
+			escPct := 0
+			failPct := 0
+			if te.Tasks > 0 {
+				escPct = (te.Escalated*100 + te.Tasks/2) / te.Tasks
+				failPct = (te.Failed*100 + te.Tasks/2) / te.Tasks
+			}
+			fmt.Fprintf(&b, "- %s (%s): %d tasks, avg $%.4f/task, avg %.1f calls/task, %d%% escalated, %d%% failed\n",
+				te.Agent, te.Tier, te.Tasks, te.AvgCostUSD, te.AvgCalls, escPct, failPct)
+		}
 	}
 	return b.String()
 }

@@ -12,3 +12,4 @@ Blitz is a zero-gimmick, high-performance Go coding agent (kind: software) compr
 - [006-cli-tui.md](006-cli-tui.md) — Terminal interactive REPL (`blitz`), one-shot execution, slash commands, and streaming JSON scriptability.
 - [007-desktop-app.md](007-desktop-app.md) — Electron desktop IDE environment, file tree navigation, diff inspection, and session integration.
 - [008-prompt-optimizer.md](008-prompt-optimizer.md) — Per-session prompt and tool-output optimizer: coding and general profiles, request-time pruning, savings telemetry, `/optimize`.
+- [009-model-tiering.md](009-model-tiering.md) — Opt-in complexity-based model tiering and Hub-and-Spoke escalation: agent `tier` frontmatter, provider tier resolution, waterfall/budget escalation, edge compression, asymmetric review, cache-key isolation, `/tiers`.

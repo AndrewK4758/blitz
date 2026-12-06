@@ -31,7 +31,7 @@ import (
 	"golang.org/x/term"
 )
 
-// Output formats for non-interactive runs.
+// Output formats for non-interactive runs (.agents/specs/006 CLI-04).
 const (
 	formatText       = "text"
 	formatJSON       = "json"        // one result object at the end

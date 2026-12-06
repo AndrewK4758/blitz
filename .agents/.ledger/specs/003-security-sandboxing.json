@@ -1,0 +1,158 @@
+{
+  "spec": "003-security-sandboxing.md",
+  "items": {
+    "SEC-01": {
+      "text": "On Linux, shell commands must run within Bubblewrap (`bwrap`) containers restricting filesystem and network access according to policy.",
+      "fingerprint": "e366d1ec2532",
+      "verified_at": "2026-12-05T13:49:08.412925802-06:00",
+      "verified_fingerprint": "e366d1ec2532",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "docs/content/about/specs/spec_039_secrets.md",
+          "line": 21,
+          "kind": "test",
+          "text": "- **SEC-01** A secret has a key (letters, digits, `_`, `.` and `-`, up to 64) and a scope: `global`, or a workspace's own (`config.SecretScope`: its settings f…"
+        },
+        {
+          "path": "pkg/engine/tools/ossandbox.go",
+          "line": 76,
+          "kind": "code",
+          "text": "// (.agents/specs/001 OVER-02; .agents/specs/003 SEC-01, SEC-02)."
+        }
+      ]
+    },
+    "SEC-02": {
+      "text": "On macOS, shell commands must be constrained using Seatbelt sandbox profiles.",
+      "fingerprint": "7a91473f1ed7",
+      "verified_at": "2026-12-05T13:49:08.412925802-06:00",
+      "verified_fingerprint": "7a91473f1ed7",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "docs/content/about/specs/spec_039_secrets.md",
+          "line": 22,
+          "kind": "test",
+          "text": "- **SEC-02** The OS store is the macOS Keychain, the Secret Service on Linux, and *since v0.7.1* the Windows Credential Manager (generic credentials `dev.blitz…"
+        },
+        {
+          "path": "docs/content/about/specs/spec_039_secrets.md",
+          "line": 23,
+          "kind": "test",
+          "text": "- **SEC-02** *2026-11-05 (scan N26-safety-enterprise#20, #21: a multi-line secret, such as a service account's JSON, came back from the Keychain as hex, since …"
+        },
+        {
+          "path": "pkg/engine/tools/ossandbox.go",
+          "line": 76,
+          "kind": "code",
+          "text": "// (.agents/specs/001 OVER-02; .agents/specs/003 SEC-01, SEC-02)."
+        }
+      ]
+    },
+    "SEC-03": {
+      "text": "File write and delete operations outside the configured workspace root must be blocked by the file sandbox.",
+      "fingerprint": "191285536dca",
+      "verified_at": "2026-12-05T13:49:08.412925802-06:00",
+      "verified_fingerprint": "191285536dca",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "docs/content/about/specs/spec_039_secrets.md",
+          "line": 24,
+          "kind": "test",
+          "text": "- **SEC-03** Secrets are listed by name from an index beside the settings, `secret-names.toml` (key and when it was set; never a value), so every store can lis…"
+        },
+        {
+          "path": "pkg/engine/tools/workspace.go",
+          "line": 39,
+          "kind": "code",
+          "text": "// (.agents/specs/003 SEC-03)."
+        }
+      ]
+    },
+    "SEC-04": {
+      "text": "An interactive approval gate must prompt developers before executing file modifications or shell commands, offering single-turn, session-long, or permanent approval options.",
+      "fingerprint": "08dccdaf845c",
+      "verified_at": "2026-12-05T13:49:08.412925802-06:00",
+      "verified_fingerprint": "08dccdaf845c",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "docs/content/about/specs/spec_039_secrets.md",
+          "line": 25,
+          "kind": "test",
+          "text": "- **SEC-04** A secret is named in a prompt, an agent's or the workspace's instructions, and an MCP server's `env` and `headers` values, with its scope or witho…"
+        },
+        {
+          "path": "pkg/service/server/broker.go",
+          "line": 33,
+          "kind": "code",
+          "text": "// and waits for the client's Approve or Answer (.agents/specs/003 SEC-04; .agents/specs/005 SRV-03)."
+        }
+      ]
+    },
+    "SEC-05": {
+      "text": "Every turn that modifies files must create a reversible checkpoint allowing restoration via `/undo`.",
+      "fingerprint": "c2885270facf",
+      "verified_at": "2026-12-05T13:49:08.412925802-06:00",
+      "verified_fingerprint": "c2885270facf",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "docs/content/about/specs/spec_039_secrets.md",
+          "line": 26,
+          "kind": "test",
+          "text": "- **SEC-05** Values go in only as the model is called: the system instruction in the agent's `InstructionProvider`, the messages in copies made in `beforeModel…"
+        },
+        {
+          "path": "pkg/engine/tools/checkpoint.go",
+          "line": 37,
+          "kind": "code",
+          "text": "// fileState is a file's state before a change (.agents/specs/003 SEC-05). Its content is kept in the"
+        }
+      ]
+    },
+    "SEC-06": {
+      "text": "Provider API keys must be retrieved from and written to the native OS keychain via `blitz config set-key`.",
+      "fingerprint": "8042ca77a1cb",
+      "verified_at": "2026-12-05T13:49:08.412925802-06:00",
+      "verified_fingerprint": "8042ca77a1cb",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "apps/cli/configkeys.go",
+          "line": 51,
+          "kind": "code",
+          "text": "// settings file referring to them (.agents/specs/001 OVER-03; .agents/specs/003 SEC-06). --workspace works on the workspace's"
+        },
+        {
+          "path": "docs/content/about/specs/spec_039_secrets.md",
+          "line": 27,
+          "kind": "test",
+          "text": "- **SEC-06** Each value used is remembered by the redactor (`redact.Remember`), so logs, telemetry and the audit log mask it, and an answer that echoes it show…"
+        }
+      ]
+    },
+    "SEC-07": {
+      "text": "Pre-commit secret scanning hooks (`blitz security scan-secrets`) must prevent accidental commits containing credentials.",
+      "fingerprint": "ef4545171be3",
+      "verified_at": "2026-12-05T13:49:08.412925802-06:00",
+      "verified_fingerprint": "ef4545171be3",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "apps/cli/security.go",
+          "line": 78,
+          "kind": "code",
+          "text": "// .agents/specs/003 SEC-07). It"
+        },
+        {
+          "path": "docs/content/about/specs/spec_039_secrets.md",
+          "line": 28,
+          "kind": "test",
+          "text": "- **SEC-07** `ConfigService.ListSecrets`, `SetSecret` and `DeleteSecret`, each for a scope (an empty workspace for the global one): a list gives names, when ea…"
+        }
+      ]
+    }
+  }
+}

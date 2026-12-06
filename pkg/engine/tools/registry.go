@@ -757,7 +757,8 @@ var workflowTools = []string{"todo", "exit_plan_mode", "enter_plan_mode"}
 // WorkflowTools returns the workflow tools that are registered.
 func (r *Registry) WorkflowTools() []tool.Tool { return r.GetToolsForAgent(workflowTools) }
 
-// GetAllTools returns all registered tools (aliases de-duplicated).
+// GetAllTools returns all registered tools (aliases de-duplicated), sorted
+// deterministically by name for stable prompt-cache tool declarations.
 func (r *Registry) GetAllTools() []tool.Tool {
 	var list []tool.Tool
 	seen := make(map[string]bool)
@@ -767,6 +768,7 @@ func (r *Registry) GetAllTools() []tool.Tool {
 			seen[t.Name()] = true
 		}
 	}
+	slices.SortFunc(list, func(a, b tool.Tool) int { return cmp.Compare(a.Name(), b.Name()) })
 	return list
 }
 

@@ -16,7 +16,8 @@
 
 // What the Electron main process decides that needs no Electron, kept
 // apart to be tested plainly: the host's link, which links leave the
-// window, the macOS menu, and the checks on what the page asks for.
+// window, the macOS menu, and the checks on what the page asks for
+// (.agents/specs/007 DESK-06).
 
 /** The calls the page makes to the window (the rest go to the host, /host/). */
 export const windowMethods = [

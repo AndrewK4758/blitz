@@ -1,0 +1,149 @@
+{
+  "spec": "006-cli-tui.md",
+  "items": {
+    "CLI-01": {
+      "text": "Cold startup latency of `blitz` must not exceed 50 milliseconds (target ~20 ms).",
+      "fingerprint": "d06b2ad1b0aa",
+      "verified_at": "2026-12-05T13:49:08.479618878-06:00",
+      "verified_fingerprint": "d06b2ad1b0aa",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "apps/cli/main.go",
+          "line": 21,
+          "kind": "code",
+          "text": "// .agents/specs/001 OVER-01; .agents/specs/006 CLI-01, CLI-03)."
+        },
+        {
+          "path": "docs/content/about/_index.md",
+          "line": 18,
+          "kind": "doc",
+          "text": "Blitz is specified in a set of documents, written from the code and kept with it: each has numbered requirements (`CLI-01`, `FS-30`, …) that trace to the code …"
+        },
+        {
+          "path": "docs/content/about/specs/_index.md",
+          "line": 7,
+          "kind": "test",
+          "text": "Reverse-engineered from the source at commit `53f8c53`. Specs 001–025 describe behaviour as implemented, with numbered requirements (`CLI-01`, `FS-30`, …) that…"
+        },
+        {
+          "path": "docs/content/about/specs/spec_020_cli.md",
+          "line": 96,
+          "kind": "test",
+          "text": "- **CLI-01** If `-p -` is given, or no `-p` and stdin is not a TTY and `-i` is not set, the prompt is read from stdin (max 10 MiB) and trimmed."
+        }
+      ]
+    },
+    "CLI-02": {
+      "text": "Interactive REPL mode must support multi-line prompt editing, history search, and slash commands (including `/undo`, `/help`, `/model`, `/doctor`).",
+      "fingerprint": "821e2c831f39",
+      "verified_at": "2026-12-05T13:49:08.479618878-06:00",
+      "verified_fingerprint": "0367ca4cab74",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "apps/cli/internal/tui/repl.go",
+          "line": 19,
+          "kind": "code",
+          "text": "// one held by the service (spec_019_tui; .agents/specs/006 CLI-02, CLI-05)."
+        },
+        {
+          "path": "docs/content/about/specs/spec_020_cli.md",
+          "line": 97,
+          "kind": "test",
+          "text": "- **CLI-02** Positional arguments frame piped input: `args + \"\\n\\n\" + piped` when both exist; args alone or piped alone otherwise."
+        }
+      ]
+    },
+    "CLI-03": {
+      "text": "Single-argument or piped invocations (e.g. `blitz \"query\"`) must execute non-interactively and exit with distinct exit codes reflecting completion, error, or budget exhaustion.",
+      "fingerprint": "355b58edc646",
+      "verified_at": "2026-12-05T13:49:08.479618878-06:00",
+      "verified_fingerprint": "355b58edc646",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "apps/cli/main.go",
+          "line": 21,
+          "kind": "code",
+          "text": "// .agents/specs/001 OVER-01; .agents/specs/006 CLI-01, CLI-03)."
+        },
+        {
+          "path": "docs/content/about/specs/spec_020_cli.md",
+          "line": 98,
+          "kind": "test",
+          "text": "- **CLI-03** Empty stdin when stdin was to be read is a usage error (\"stdin was empty (use -i …)\")."
+        }
+      ]
+    },
+    "CLI-04": {
+      "text": "Scriptable output must support raw JSON and streaming line-delimited JSON formats with `--json`.",
+      "fingerprint": "d457173abe51",
+      "verified_at": "2026-12-05T13:49:08.479618878-06:00",
+      "verified_fingerprint": "63548437fa5d",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "apps/cli/oneshot.go",
+          "line": 34,
+          "kind": "code",
+          "text": "// Output formats for non-interactive runs (.agents/specs/006 CLI-04)."
+        },
+        {
+          "path": "docs/content/about/specs/spec_020_cli.md",
+          "line": 99,
+          "kind": "test",
+          "text": "- **CLI-04** `-p TEXT` together with positional arguments is a usage error."
+        }
+      ]
+    },
+    "CLI-05": {
+      "text": "File modifications must display colored unified diffs in the terminal prior to prompting for developer approval.",
+      "fingerprint": "cc7192f5c508",
+      "verified_at": "2026-12-05T13:49:08.479618878-06:00",
+      "verified_fingerprint": "cc7192f5c508",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "apps/cli/internal/tui/repl.go",
+          "line": 19,
+          "kind": "code",
+          "text": "// one held by the service (spec_019_tui; .agents/specs/006 CLI-02, CLI-05)."
+        },
+        {
+          "path": "docs/content/about/specs/spec_020_cli.md",
+          "line": 100,
+          "kind": "test",
+          "text": "- **CLI-05** A run is one-shot iff a prompt exists and `-i` is not set."
+        }
+      ]
+    },
+    "CLI-06": {
+      "text": "Diagnostic checks via `blitz doctor` must verify environment configuration, API keys, and sandbox functionality.",
+      "fingerprint": "e23808ec1e27",
+      "verified_at": "2026-12-05T13:49:08.479618878-06:00",
+      "verified_fingerprint": "e23808ec1e27",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "apps/cli/doctor.go",
+          "line": 29,
+          "kind": "code",
+          "text": "// carries), with this run's settings, and prints them here (.agents/specs/006 CLI-06). It needn't"
+        },
+        {
+          "path": "docs/content/about/specs/spec_020_cli.md",
+          "line": 102,
+          "kind": "test",
+          "text": "- **CLI-06** `--plan`, a non-text `--output-format`, or any of `--max-turns`/`--max-cost-usd`/`--timeout` without a one-shot prompt is a usage error. Negative …"
+        },
+        {
+          "path": "docs/content/about/specs/spec_027_parity.md",
+          "line": 132,
+          "kind": "test",
+          "text": "- **PAR-CLI-01 (P0, S)** ✅ *Done 2026-09-26 (ROADMAP 25.2; now [spec_020_cli](spec_020_cli.md) CLI-06 and [spec_018_workspace](spec_018_workspace.md) WS-29).* …"
+        }
+      ]
+    }
+  }
+}

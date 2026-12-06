@@ -37,7 +37,7 @@ func TestModelSettingsCommand(t *testing.T) {
 	out := run("/model_settings openai/gpt-5 temperature=0.3 max_tokens=2048 seed=7")
 	assert.Contains(t, out, "gpt-5 now uses temperature=0.3 max_tokens=2048 seed=7", "set:\n%s", out)
 	assert.Contains(t, out, "Saved in", "set:\n%s", out)
-	assert.Contains(t, out, "openai doesn't accept seed for gpt-5", "no warning about the unsupported seed:\n%s", out)
+	assert.Contains(t, out, "openai doesn't accept temperature, seed for gpt-5", "no warning about unsupported temperature/seed:\n%s", out)
 	s := local(app).Engine().ModelSettings("gpt-5")
 	require.NotNil(t, s.Temperature, "engine: %+v", s)
 	require.Equal(t, 0.3, *s.Temperature, "engine: %+v", s)

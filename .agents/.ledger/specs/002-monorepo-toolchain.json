@@ -1,0 +1,95 @@
+{
+  "spec": "002-monorepo-toolchain.md",
+  "items": {
+    "TOOL-01": {
+      "text": "Build orchestration must be managed through Bazel 9.2 (`.bazelversion`), downloading pinned versions of Go, Node, pnpm, buf, and Hugo.",
+      "fingerprint": "eb4d0540c7d8",
+      "verified_at": "2026-12-05T13:49:08.454273374-06:00",
+      "verified_fingerprint": "eb4d0540c7d8",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "MODULE.bazel",
+          "line": 15,
+          "kind": "code",
+          "text": "# Bazel 9.2 module configuration (.agents/specs/002 TOOL-01)."
+        }
+      ]
+    },
+    "TOOL-02": {
+      "text": "Applications in `apps/` must depend only on shared packages in `pkg/` and must never depend directly on each other (`bazel run //tools:check_deps`).",
+      "fingerprint": "2871d0a83f54",
+      "verified_at": "2026-12-05T13:49:08.454273374-06:00",
+      "verified_fingerprint": "2871d0a83f54",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "tools/check_deps.sh",
+          "line": 17,
+          "kind": "code",
+          "text": "# TOOL-02, TOOL-03), checked on the build graph. Libraries only: tests may"
+        }
+      ]
+    },
+    "TOOL-03": {
+      "text": "Frontend packages must never depend on `pkg/engine`.",
+      "fingerprint": "d4fe778b2107",
+      "verified_at": "2026-12-05T13:49:08.454273374-06:00",
+      "verified_fingerprint": "d4fe778b2107",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "tools/check_deps.sh",
+          "line": 17,
+          "kind": "code",
+          "text": "# TOOL-02, TOOL-03), checked on the build graph. Libraries only: tests may"
+        }
+      ]
+    },
+    "TOOL-04": {
+      "text": "Every source file must contain the standard Apache 2.0 license header verified via `bazel run //tools:license_headers`.",
+      "fingerprint": "f8de8728d5b0",
+      "verified_at": "2026-12-05T13:49:08.454273374-06:00",
+      "verified_fingerprint": "f8de8728d5b0",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "tools/license_headers.sh",
+          "line": 17,
+          "kind": "code",
+          "text": "# pinned in go.mod; .agents/specs/002 TOOL-04). Adds missing headers;"
+        }
+      ]
+    },
+    "TOOL-05": {
+      "text": "Format checks must be verified prior to commits via `tools/check_format.sh`.",
+      "fingerprint": "4b477541ecb9",
+      "verified_at": "2026-12-05T13:49:08.454273374-06:00",
+      "verified_fingerprint": "4b477541ecb9",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "tools/check_format.sh",
+          "line": 18,
+          "kind": "code",
+          "text": "# TOOL-05). Uses Bazel's own Go."
+        }
+      ]
+    },
+    "TOOL-06": {
+      "text": "Third-party notices and licenses must be generated and tracked via `tools/third_party_notices.sh`.",
+      "fingerprint": "80ae972d05f6",
+      "verified_at": "2026-12-05T13:49:08.454273374-06:00",
+      "verified_fingerprint": "80ae972d05f6",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "tools/third_party_notices.sh",
+          "line": 19,
+          "kind": "code",
+          "text": "# TOOL-06). --check (CI) fails"
+        }
+      ]
+    }
+  }
+}

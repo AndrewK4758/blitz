@@ -2,6 +2,7 @@
 name: harness-reflect
 display_name: "Harness Reflect"
 description: "Learns from a workspace's runs: reads what went wrong in its sessions (failed commands, denials, corrections, undos, limits), finds the patterns, and proposes the smallest change to the harness for each: an experience entry, an instruction, a skill step, an agent's tools, a rule; changes only what the user chooses"
+tier: "mid"
 agency_level: "medium"
 tools:
   - harness_evidence
@@ -37,7 +38,7 @@ Work through these steps in order, and keep a todo list of them.
    - an entry in `.agents/EXPERIENCE.md`, for what agents learned; when the evidence says what worked, the entry says what to do, not only what failed ("Deploy with `make deploy`; there is no `make push`."). Without a "then worked", never guess the fix: say what failed and how to find out;
    - a line in `.agents/AGENTS.md` (a command, a boundary, a gotcha), when it's a rule the project sets;
    - a step in a skill whose runs failed at that step;
-   - an agent's `tools` or instructions, when it was denied the same tool repeatedly or its turns were stopped or corrected;
+   - an agent's `tools`, `tier`, or instructions, when it was denied the same tool repeatedly, its turns were stopped or corrected, or Task Economics show a lower tier burning high retries/escalations or costing more per finished task (in which case you may also propose adjusting `[tiers]` thresholds);
    - a rule or guardrail, when the same unwanted action keeps reaching the user;
    - a support script in `.agents/scripts/`, for a `scratch_script` (the scratch script, read and saved there under a name that says what it does) or a `scratch_remade` (a script that makes that file, from the commands that made it), listed under `## Scripts` in `.agents/AGENTS.md` with one line on what it does, so the next agent runs it instead of writing it again.
 

@@ -74,3 +74,48 @@ func TestInvokeAgentBackground(t *testing.T) {
 		})
 	}
 }
+
+// TestInvokeAgentTierHint verifies invoke_agent validates the optional tier
+// hint and forwards it via context (Implements: TIER-03).
+func TestInvokeAgentTierHint(t *testing.T) {
+	reg, err := agents.NewRegistry()
+	require.NoError(t, err)
+
+	cases := []struct {
+		name     string
+		tier     string
+		wantTier string
+		wantErr  string
+	}{
+		{name: "empty tier", tier: "", wantTier: ""},
+		{name: "lightweight", tier: "lightweight", wantTier: "lightweight"},
+		{name: "mid", tier: "mid", wantTier: "mid"},
+		{name: "frontier with whitespace and case", tier: " Frontier ", wantTier: "frontier"},
+		{name: "invalid tier rejected", tier: "ultra", wantErr: `tier "ultra"`},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotTier string
+			hooks := NewHooks(Policy{})
+			hooks.SetSubagentInvoker(func(ctx context.Context, agentName, prompt string) (string, error) {
+				gotTier = InvokeTier(ctx)
+				return "ok", nil
+			})
+			rt := toolOf(t)(NewInvokeAgentTool(reg, hooks))
+			args := map[string]any{"agent_name": "coder", "prompt": "implement feature"}
+			if tc.tier != "" {
+				args["tier"] = tc.tier
+			}
+			out, err := rt.Run(createTestToolContextWith(context.Background()), args)
+			require.NoError(t, err)
+			if tc.wantErr != "" {
+				assert.Contains(t, errOf(out), tc.wantErr)
+				assert.Empty(t, gotTier)
+				return
+			}
+			assert.Empty(t, errOf(out))
+			assert.Equal(t, tc.wantTier, gotTier)
+		})
+	}
+}

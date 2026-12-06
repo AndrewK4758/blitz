@@ -46,7 +46,16 @@ func TestRecogniseRefusal(t *testing.T) {
 		{`Unsupported parameter: 'stream' is not supported with this model.`, modelfacts.NoStream, ""},
 		{`Unsupported parameter: 'temperature' is not supported with this model.`, modelfacts.NoParam, "temperature"},
 		{`Invalid JSON payload received. Unknown name "topK": Cannot find field.`, modelfacts.NoParam, "top_k"},
+		{`Invalid JSON payload received. Unknown name "topP": Cannot find field.`, modelfacts.NoParam, "top_p"},
 		{`seed: Extra inputs are not permitted`, modelfacts.NoParam, "seed"},
+		{"`temperature` is deprecated for this model", modelfacts.NoParam, "temperature"},
+		{"temperature must be 0.0", modelfacts.NoParam, "temperature"},
+		{"required default temperature is 0.0", modelfacts.NoParam, "temperature"},
+		{"only the default temperature is supported", modelfacts.NoParam, "temperature"},
+		{"temperature may only be set to 1 when thinking is enabled", modelfacts.NoParam, "temperature"},
+		{"temperature cannot be set when thinking is enabled", modelfacts.NoParam, "temperature"},
+		{"temperature and top_p cannot both be specified for this model", modelfacts.NoParam, "top_p"},
+		{"top_p and temperature cannot both be specified", modelfacts.NoParam, "top_p"},
 		{`Unsupported parameter: 'reasoning.effort' is not supported with this model.`, modelfacts.NoThinking, ""},
 		{`Developer instruction is not enabled for models/gemma-3`, modelfacts.NoSystem, ""},
 		{`This model's maximum context length is 8192 tokens. However, your messages resulted in 9001 tokens.`, modelfacts.ContextWindow, "8192"},
@@ -91,10 +100,22 @@ func TestApplyFacts(t *testing.T) {
 			},
 		}
 	}
-	full := Info("openai", "openai", "gpt-4o")
+	full := Info("gemini", "gemini", "gemini-3-pro")
 	same, stream := applyFacts(full, req(), true)
 	assert.True(t, stream)
 	assert.Len(t, same.Config.Tools, 2, "nothing refused, nothing changed")
+	assert.NotNil(t, same.Config.Temperature)
+	assert.NotNil(t, same.Config.TopP)
+	assert.NotNil(t, same.Config.ThinkingConfig)
+
+	noSampling, _ := applyFacts(Info("openai", "openai", "gpt-5"), req(), true)
+	assert.Nil(t, noSampling.Config.Temperature, "Sampling: false strips temperature upfront")
+	assert.Nil(t, noSampling.Config.TopP, "Sampling: false strips top_p upfront")
+	assert.NotNil(t, noSampling.Config.ThinkingConfig)
+
+	noThinking, _ := applyFacts(Info("openai", "openai", "gpt-4o"), req(), true)
+	assert.NotNil(t, noThinking.Config.Temperature)
+	assert.Nil(t, noThinking.Config.ThinkingConfig, "known ThinkingNone strips ThinkingConfig upfront")
 
 	limited := full
 	limited.Tools, limited.Vision, limited.Streams = ToolsNone, false, false

@@ -15,7 +15,7 @@ The specifications in `.agents/specs/` (indexed in `.agents/specs/README.md`) de
 ## Build, Test, and Verification Commands
 - Build everything: `bazel build //...`
 - Run CLI: `bazel run //apps/cli:blitz -- <args>`
-- Run daemon: `bazel run //apps/daemon:blitzd`
+- Run daemon: `bazel run //apps/service:blitzd`
 - Run all tests: `bazel test --config=race //...`
 - Run single test target / test case: `bazel test //pkg/engine/...` or `bazel test //pkg/engine:engine_test --test_filter=TestSpecific`
 - Format code: `tools/check_format.sh`
@@ -26,7 +26,7 @@ The specifications in `.agents/specs/` (indexed in `.agents/specs/README.md`) de
 - Update third-party notices: `tools/third_party_notices.sh`
 
 ## Workspace Layout
-- `apps/`: User-facing applications (`cli/`, `daemon/`, `desktop/`).
+- `apps/`: User-facing applications (`cli/`, `service/`, `desktop/`, `electron/`, `tray/`, `vscode/`).
 - `pkg/`: Core shared libraries, engine, protocol, agent runtimes, and ACP adapters.
 - `proto/`: Protocol buffer definitions for Connect RPC interfaces.
 - `docs/`: Documentation site and architectural specifications (`docs/content/about/specs/`).

@@ -48,7 +48,7 @@ func printUpdated(cmd *cobra.Command, path string) {
 }
 
 // keyCommands manage providers' API keys: kept in the OS keychain, the
-// settings file referring to them. --workspace works on the workspace's
+// settings file referring to them (.agents/specs/001 OVER-03; .agents/specs/003 SEC-06). --workspace works on the workspace's
 // own settings (--dir, else the current directory) instead of the global
 // ones.
 func keyCommands(g *globalFlags) []*cobra.Command {

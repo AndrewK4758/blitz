@@ -16,7 +16,7 @@
 # Measures the Go tests' coverage of apps/ and pkg/ (not tools, generated
 # code or dependencies), writes the summary for the docs site's coverage
 # page (docs/data/coverage.json, not committed), and fails when the total
-# is below tools/coverage/floor.txt. A Go library no test links isn't in
+# is below tools/coverage/floor.txt (.agents/specs/001 OVER-04). A Go library no test links isn't in
 # the total: the summary lists it as not counted.
 #
 #   tools/coverage.sh [bazel flags…] [-- //tools/coverage flags…]

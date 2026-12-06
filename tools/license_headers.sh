@@ -14,7 +14,8 @@
 # limitations under the License.
 
 # The Apache 2.0 header on every source file (addlicense, the version
-# pinned in go.mod). Adds missing headers; --check only reports them:
+# pinned in go.mod; .agents/specs/002 TOOL-04). Adds missing headers;
+# --check only reports them:
 #   bazel run //tools:license_headers
 #   bazel run //tools:license_headers -- --check
 set -euo pipefail

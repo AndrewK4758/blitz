@@ -1,0 +1,345 @@
+{
+  "spec": "008-prompt-optimizer.md",
+  "items": {
+    "OPT-01": {
+      "text": "Optimizer settings must be stored per session, read once per turn, and carried into the turn's sub-agent runs.",
+      "fingerprint": "4fa3cec60d71",
+      "verified_at": "2026-12-05T13:28:35.532104251-06:00",
+      "verified_fingerprint": "4fa3cec60d71",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "pkg/api/optimizer.go",
+          "line": 19,
+          "kind": "code",
+          "text": "// (.agents/specs/008 OPT-01, OPT-09)."
+        },
+        {
+          "path": "pkg/engine/optimizer.go",
+          "line": 73,
+          "kind": "code",
+          "text": "// when it is on (OPT-01)."
+        },
+        {
+          "path": "pkg/engine/optimizer/config.go",
+          "line": 43,
+          "kind": "code",
+          "text": "// Settings are a session's optimizer settings (OPT-01). The zero value is"
+        },
+        {
+          "path": "pkg/engine/optimizer_test.go",
+          "line": 29,
+          "kind": "test",
+          "text": "// (.agents/specs/008 OPT-01, OPT-09)."
+        },
+        {
+          "path": "pkg/engine/runtime/engine_options.go",
+          "line": 164,
+          "kind": "code",
+          "text": "// optimizer settings (.agents/specs/008 OPT-01); its sub-agent runs get"
+        },
+        {
+          "path": "pkg/engine/session/session.go",
+          "line": 97,
+          "kind": "code",
+          "text": "// OPT-01)."
+        },
+        {
+          "path": "pkg/engine/session/session_test.go",
+          "line": 361,
+          "kind": "test",
+          "text": "// (.agents/specs/008 OPT-01)."
+        },
+        {
+          "path": "proto/blitz/v1/session.proto",
+          "line": 297,
+          "kind": "code",
+          "text": "// (.agents/specs/008 OPT-01)."
+        }
+      ]
+    },
+    "OPT-02": {
+      "text": "With `opt:enabled` false the request contents must be sent unchanged.",
+      "fingerprint": "df4de0a92a66",
+      "verified_at": "2026-12-05T13:28:35.532104251-06:00",
+      "verified_fingerprint": "df4de0a92a66",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "pkg/engine/optimizer/apply.go",
+          "line": 34,
+          "kind": "code",
+          "text": "// Apply is contents optimized by s (OPT-02..07): user prompt text by s's"
+        },
+        {
+          "path": "pkg/engine/runtime/optimize_test.go",
+          "line": 46,
+          "kind": "test",
+          "text": "// off sends the conversation exactly as stored (.agents/specs/008 OPT-02,"
+        },
+        {
+          "path": "38acefc6",
+          "kind": "commit",
+          "text": "Blitz 1.3.7: an experimental optimizer for each conversation (#140)"
+        }
+      ]
+    },
+    "OPT-03": {
+      "text": "The optimizer must work on copies of the request contents, never mutate stored events, and be deterministic so prompt-cache prefixes stay stable between calls.",
+      "fingerprint": "c13c19e8ddaf",
+      "verified_at": "2026-12-05T13:28:35.532104251-06:00",
+      "verified_fingerprint": "c13c19e8ddaf",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "pkg/engine/optimizer/apply_test.go",
+          "line": 67,
+          "kind": "test",
+          "text": "// Nothing in the input changed (OPT-03)."
+        },
+        {
+          "path": "pkg/engine/runtime/optimize_test.go",
+          "line": 47,
+          "kind": "test",
+          "text": "// OPT-03)."
+        },
+        {
+          "path": "38acefc6",
+          "kind": "commit",
+          "text": "Blitz 1.3.7: an experimental optimizer for each conversation (#140)"
+        }
+      ]
+    },
+    "OPT-04": {
+      "text": "In the `coding` profile, protected spans must stay byte-for-byte intact and prose may only lose trailing whitespace and filler.",
+      "fingerprint": "b5fbb5b8db84",
+      "verified_at": "2026-12-05T13:28:35.532104251-06:00",
+      "verified_fingerprint": "b5fbb5b8db84",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "pkg/engine/optimizer/config.go",
+          "line": 27,
+          "kind": "code",
+          "text": "// ModeCoding only trims what cannot change meaning (OPT-04)."
+        },
+        {
+          "path": "pkg/engine/optimizer/filler.go",
+          "line": 22,
+          "kind": "code",
+          "text": "// Filler is politeness that carries no instruction (OPT-04, OPT-05). It is"
+        },
+        {
+          "path": "pkg/engine/optimizer/prompt.go",
+          "line": 24,
+          "kind": "code",
+          "text": "// (OPT-04): trailing spaces and tabs on prose lines and, with filler,"
+        },
+        {
+          "path": "38acefc6",
+          "kind": "commit",
+          "text": "Blitz 1.3.7: an experimental optimizer for each conversation (#140)"
+        }
+      ]
+    },
+    "OPT-05": {
+      "text": "In the `general` profile, prose must be filler-stripped and whitespace-collapsed, JSON prose minified, and code spans protected.",
+      "fingerprint": "a7f17468e902",
+      "verified_at": "2026-12-05T13:28:35.532104251-06:00",
+      "verified_fingerprint": "a7f17468e902",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "pkg/engine/optimizer/config.go",
+          "line": 25,
+          "kind": "code",
+          "text": "// ModeGeneral compresses prose: filler, whitespace, JSON (OPT-05)."
+        },
+        {
+          "path": "pkg/engine/optimizer/filler.go",
+          "line": 22,
+          "kind": "code",
+          "text": "// Filler is politeness that carries no instruction (OPT-04, OPT-05). It is"
+        },
+        {
+          "path": "pkg/engine/optimizer/prompt.go",
+          "line": 73,
+          "kind": "code",
+          "text": "// OptimizeGeneral is text with its prose compressed (OPT-05): runs of"
+        },
+        {
+          "path": "38acefc6",
+          "kind": "commit",
+          "text": "Blitz 1.3.7: an experimental optimizer for each conversation (#140)"
+        }
+      ]
+    },
+    "OPT-06": {
+      "text": "Tool output pruning must follow the tool output rules above and leave exempt tools and keys unchanged.",
+      "fingerprint": "8f5abe155731",
+      "verified_at": "2026-12-05T13:28:35.532104251-06:00",
+      "verified_fingerprint": "8f5abe155731",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "pkg/engine/optimizer/tool.go",
+          "line": 26,
+          "kind": "code",
+          "text": "// edited against (OPT-06). read_file, search, grep, glob and edit results"
+        },
+        {
+          "path": "pkg/engine/optimizer/tool.go",
+          "line": 45,
+          "kind": "code",
+          "text": "// PruneText is tool output s with its noise removed (OPT-06): terminal"
+        },
+        {
+          "path": "38acefc6",
+          "kind": "commit",
+          "text": "Blitz 1.3.7: an experimental optimizer for each conversation (#140)"
+        }
+      ]
+    },
+    "OPT-07": {
+      "text": "A panic or error inside the optimizer must be recovered, logged as a warning, and the unmodified contents sent.",
+      "fingerprint": "c477548fc05e",
+      "verified_at": "2026-12-05T13:28:35.532104251-06:00",
+      "verified_fingerprint": "c477548fc05e",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "pkg/engine/optimizer/apply_test.go",
+          "line": 104,
+          "kind": "test",
+          "text": "require.Error(t, err, \"a panic is reported (OPT-07)\")"
+        },
+        {
+          "path": "pkg/engine/runtime/optimize.go",
+          "line": 35,
+          "kind": "code",
+          "text": "// out as they were (OPT-07)."
+        },
+        {
+          "path": "pkg/engine/runtime/optimize_test.go",
+          "line": 64,
+          "kind": "test",
+          "text": "// A failing optimizer sends the request as it was (OPT-07)."
+        },
+        {
+          "path": "38acefc6",
+          "kind": "commit",
+          "text": "Blitz 1.3.7: an experimental optimizer for each conversation (#140)"
+        }
+      ]
+    },
+    "OPT-08": {
+      "text": "Each optimized call must record a `blitz.optimizer.chars_saved` counter (attributes `mode`, `kind` = `prompt` | `tool`) and an `optimizer` event on the turn's span with `opt.enabled`, `opt.mode`, `opt.chars_saved` and `opt.tokens_saved_est`, carrying sizes only, never content.",
+      "fingerprint": "6475f77857c0",
+      "verified_at": "2026-12-05T13:28:35.532104251-06:00",
+      "verified_fingerprint": "6475f77857c0",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "pkg/observability/metrics.go",
+          "line": 96,
+          "kind": "code",
+          "text": "// (.agents/specs/008 OPT-08)."
+        },
+        {
+          "path": "38acefc6",
+          "kind": "commit",
+          "text": "Blitz 1.3.7: an experimental optimizer for each conversation (#140)"
+        }
+      ]
+    },
+    "OPT-09": {
+      "text": "Settings must be readable and writable over `SessionService.GetSessionOptimizer` / `SetSessionOptimizer`, and with `/optimize [status|on|off|coding|general] [tokens N] [filler on|off]` in both the terminal and the desktop composer, read the same way in each.",
+      "fingerprint": "e4b5606f16f8",
+      "verified_at": "2026-12-05T13:28:35.532104251-06:00",
+      "verified_fingerprint": "e4b5606f16f8",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "apps/cli/internal/tui/optimize.go",
+          "line": 27,
+          "kind": "code",
+          "text": "// optimizer (/optimize; .agents/specs/008 OPT-09), warning when it turns"
+        },
+        {
+          "path": "apps/desktop/web/src/slashCommands.ts",
+          "line": 477,
+          "kind": "code",
+          "text": "// OPT-09): shown, or changed from its next model call; turning it on"
+        },
+        {
+          "path": "pkg/api/backend.go",
+          "line": 161,
+          "kind": "code",
+          "text": "// (.agents/specs/008 OPT-09; /optimize)."
+        },
+        {
+          "path": "pkg/api/optimizer.go",
+          "line": 19,
+          "kind": "code",
+          "text": "// (.agents/specs/008 OPT-01, OPT-09)."
+        },
+        {
+          "path": "pkg/client/sessionmodel_test.go",
+          "line": 55,
+          "kind": "test",
+          "text": "// The conversation's optimizer (.agents/specs/008 OPT-09)."
+        },
+        {
+          "path": "pkg/engine/optimizer.go",
+          "line": 30,
+          "kind": "code",
+          "text": "// settings, resolved (.agents/specs/008 OPT-09)."
+        },
+        {
+          "path": "pkg/engine/optimizer_test.go",
+          "line": 29,
+          "kind": "test",
+          "text": "// (.agents/specs/008 OPT-01, OPT-09)."
+        },
+        {
+          "path": "pkg/service/server/handlers_test.go",
+          "line": 434,
+          "kind": "test",
+          "text": "// The conversation's optimizer (.agents/specs/008 OPT-09)."
+        }
+      ]
+    },
+    "OPT-10": {
+      "text": "Turning the optimizer on (from off) must immediately show the user a warning that it is experimental and may reduce the agent's accuracy, and how to turn it off; showing or adjusting it while already on must not repeat the warning.",
+      "fingerprint": "866531e963ba",
+      "verified_at": "2026-12-05T13:28:35.532104251-06:00",
+      "verified_fingerprint": "866531e963ba",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "apps/cli/internal/tui/optimize.go",
+          "line": 28,
+          "kind": "code",
+          "text": "// on that it is experimental (OPT-10)."
+        },
+        {
+          "path": "apps/desktop/web/src/slashCommands.test.ts",
+          "line": 357,
+          "kind": "test",
+          "text": "it(\"warns once, when it turns on (OPT-10)\", async () =\u003e {"
+        },
+        {
+          "path": "apps/desktop/web/src/slashCommands.ts",
+          "line": 478,
+          "kind": "code",
+          "text": "// says at once that it is experimental (OPT-10)."
+        },
+        {
+          "path": "38acefc6",
+          "kind": "commit",
+          "text": "Blitz 1.3.7: an experimental optimizer for each conversation (#140)"
+        }
+      ]
+    }
+  }
+}

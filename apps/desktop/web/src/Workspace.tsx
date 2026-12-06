@@ -23,7 +23,7 @@ import { CommitDialog } from "./CommitDialog";
 import { Conversation } from "./Conversation";
 import { changesAfter, filesTouchedEvent, goToFile, historyEvent, openFileEvent, openTerminalEvent, openWebEvent, revealInTreeEvent, takePendingView, viewEvent, type HistoryDetail, type OpenFileDetail, type OpenTerminalDetail, type OpenWebDetail, type ViewDetail } from "./events";
 import { HistoryDrawer } from "./files/HistoryDrawer";
-import { EditorPane } from "./files/EditorPane";
+import { EditorPane } from "./files/EditorPane"; // .agents/specs/007 DESK-02
 import { FilesShelf } from "./files/FilesShelf";
 import { FileLinksProvider } from "./files/links";
 import { reportUnsaved } from "./files/unsaved";

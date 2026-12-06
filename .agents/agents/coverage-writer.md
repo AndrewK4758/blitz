@@ -2,6 +2,7 @@
 name: coverage-writer
 display_name: Coverage Writer
 description: Authors table-driven Testify tests and mocks to meet or exceed the 94% coverage floor
+tier: mid
 tools:
   - read_file
   - list_files

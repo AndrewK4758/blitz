@@ -22,8 +22,10 @@ import { backgroundRuns, driveFlow, fakeFlowRuns, fakeFlows, runStopped, watchRu
 import { active, msg, notFound, now, state } from "./fakeHelpers";
 import { runTurn } from "./fakeTurn";
 import { fakeReasoning } from "./fakeReasoning";
+import { tiersOf, type Tiers } from "../status";
 
 let fakeGoal: { condition: string; continues: number; max: number; last: string } | undefined;
+const fakeTiers = new Map<string, Tiers>();
 
 /** Returns the fake ConnectRPC handler implementation for SessionService. */
 export function fakeSessionService(): ServiceImpl<typeof SessionService> {
@@ -90,6 +92,12 @@ export function fakeSessionService(): ServiceImpl<typeof SessionService> {
       return { preview: { model, tokens: 12_000n, costUsd: 0.04, priced: true, compacts: false, unseen: [], noTools: false, activePin: "" } };
     },
     previewSessionModel: ({ model }) => ({ preview: { model, tokens: 12_000n, costUsd: 0.04, priced: true, compacts: false, unseen: [], noTools: false, activePin: "" } }),
+    getSessionTiers: ({ sessionId }) => ({ settings: fakeTiers.get(sessionId) ?? tiersOf() }),
+    setSessionTiers: ({ sessionId, settings }) => {
+      const next = tiersOf(settings);
+      fakeTiers.set(sessionId, next);
+      return { settings: next };
+    },
     renameSession: ({ workspace, title }) => {
       const sess = active(state(workspace));
       sess.title = title;

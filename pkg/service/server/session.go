@@ -222,6 +222,64 @@ func optimizerFromMsg(m *pb.OptimizerSettings) api.OptimizerSettings {
 	return api.OptimizerSettings{Enabled: m.GetEnabled(), Mode: m.GetMode(), MaxToolTokens: int(m.GetMaxToolTokens()), StripFiller: m.GetStripFiller()}
 }
 
+func (h sessionService) GetSessionTiers(ctx context.Context, r req[pb.GetSessionTiersRequest]) (*connect.Response[pb.GetSessionTiersResponse], error) {
+	w, err := h.s.workspace(ctx, r.Msg.Workspace)
+	if err != nil {
+		return nil, err
+	}
+	t, err := w.SessionTiers(ctx, r.Msg.SessionId)
+	if err != nil {
+		return nil, toAPI(err)
+	}
+	return ok(&pb.GetSessionTiersResponse{Settings: tiersMsg(t)})
+}
+
+func (h sessionService) SetSessionTiers(ctx context.Context, r req[pb.SetSessionTiersRequest]) (*connect.Response[pb.SetSessionTiersResponse], error) {
+	w, err := h.s.workspace(ctx, r.Msg.Workspace)
+	if err != nil {
+		return nil, err
+	}
+	t, err := w.SetSessionTiers(ctx, r.Msg.SessionId, tiersFromMsg(r.Msg.Settings))
+	if err != nil {
+		return nil, toAPI(err)
+	}
+	return ok(&pb.SetSessionTiersResponse{Settings: tiersMsg(t)})
+}
+
+// tiersMsg is t on the wire (Implements: TIER-10).
+func tiersMsg(t api.TierSettings) *pb.TierSettings {
+	return &pb.TierSettings{
+		Enabled:               t.Enabled,
+		Lightweight:           t.Lightweight,
+		Mid:                   t.Mid,
+		Frontier:              t.Frontier,
+		Escalate:              t.Escalate,
+		EscalateAfterFailures: int32(t.EscalateAfterFailures),
+		EscalateBudgetPct:     int32(t.EscalateBudgetPct),
+		EdgeCompress:          t.EdgeCompress,
+		EdgeCompressBytes:     int32(t.EdgeCompressBytes),
+		VerifyDiff:            t.VerifyDiff,
+		DynamicEffort:         t.DynamicEffort,
+	}
+}
+
+// tiersFromMsg is m off the wire (nil: the zero value, off).
+func tiersFromMsg(m *pb.TierSettings) api.TierSettings {
+	return api.TierSettings{
+		Enabled:               m.GetEnabled(),
+		Lightweight:           m.GetLightweight(),
+		Mid:                   m.GetMid(),
+		Frontier:              m.GetFrontier(),
+		Escalate:              m.GetEscalate(),
+		EscalateAfterFailures: int(m.GetEscalateAfterFailures()),
+		EscalateBudgetPct:     int(m.GetEscalateBudgetPct()),
+		EdgeCompress:          m.GetEdgeCompress(),
+		EdgeCompressBytes:     int(m.GetEdgeCompressBytes()),
+		VerifyDiff:            m.GetVerifyDiff(),
+		DynamicEffort:         m.GetDynamicEffort(),
+	}
+}
+
 func (h sessionService) DeleteSession(ctx context.Context, r req[pb.DeleteSessionRequest]) (*connect.Response[pb.DeleteSessionResponse], error) {
 	w, err := h.s.workspace(ctx, r.Msg.Workspace)
 	if err != nil {

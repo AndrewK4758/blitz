@@ -39,6 +39,36 @@ export interface Cursor {
   server?: string;
 }
 
+/** A conversation's resolved model tiering settings (.agents/specs/009 TIER-10). */
+export interface Tiers {
+  enabled: boolean;
+  lightweight: string;
+  mid: string;
+  frontier: string;
+  escalate: boolean;
+  escalateAfterFailures: number;
+  escalateBudgetPct: number;
+  edgeCompress: boolean;
+  edgeCompressBytes: number;
+  verifyDiff: boolean;
+  dynamicEffort: boolean;
+}
+
+/** Normalizes partial tier settings from the daemon (.agents/specs/009 TIER-10). */
+export const tiersOf = (s?: Partial<Tiers>): Tiers => ({
+  enabled: s?.enabled ?? false,
+  lightweight: s?.lightweight ?? "",
+  mid: s?.mid ?? "",
+  frontier: s?.frontier ?? "",
+  escalate: s?.escalate ?? true,
+  escalateAfterFailures: s?.escalateAfterFailures || 2,
+  escalateBudgetPct: s?.escalateBudgetPct || 60,
+  edgeCompress: s?.edgeCompress ?? false,
+  edgeCompressBytes: s?.edgeCompressBytes || 16384,
+  verifyDiff: s?.verifyDiff ?? false,
+  dynamicEffort: s?.dynamicEffort ?? true,
+});
+
 /** A workspace's state for the status bar. */
 interface WorkspaceStatus {
   settings?: GetSettingsResponse;
@@ -56,6 +86,8 @@ interface WorkspaceStatus {
   conversationModel?: string;
   /** The open conversation, which the model menu moves (spec_061 MOD-12). */
   sessionId?: string;
+  /** The open conversation's resolved model tiering settings (.agents/specs/009 TIER-10). */
+  tiers?: Tiers;
 }
 
 const empty: WorkspaceStatus = {};

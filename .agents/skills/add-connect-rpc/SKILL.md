@@ -15,8 +15,12 @@ Serves:
 ## Procedure
 
 1. **Modify or author Protobuf definitions**:
-   - Edit proto files under `proto/` (e.g. `proto/blitz/v1/daemon.proto`).
-   - Validate proto linting with `tools/buf.sh lint`.
+   - Edit proto files under `proto/blitz/v1/` (e.g. `proto/blitz/v1/session.proto`, `proto/blitz/v1/workspace.proto`, `proto/blitz/v1/config.proto`).
+   - Format and validate proto linting via Bazel:
+     ```bash
+     bazel run //tools:buf -- format -w
+     bazel test //proto/blitz/v1:blitzv1_proto_lint
+     ```
 
 2. **Regenerate code bindings**:
    - Update Bazel BUILD rules if adding new proto packages:

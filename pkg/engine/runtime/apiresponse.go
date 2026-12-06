@@ -17,6 +17,7 @@ package runtime
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,26 +41,38 @@ var samplingParams = []string{"temperature", "top_p"}
 // droppableParams are the request fields the api provider leaves out once
 // the gateway refuses them for the model (MDL-104b): tuning the request
 // can do without, never what it says.
-var droppableParams = []string{"temperature", "top_p", "reasoning", "max_output_tokens", "parallel_tool_calls"}
+var droppableParams = []string{"temperature", "top_p", "top_k", "seed", "reasoning", "reasoning_effort", "max_output_tokens", "parallel_tool_calls", "prompt_cache_key"}
 
 // rejectsSampling reports whether a model behind a gateway refuses
 // temperature and top_p: current Claude models (as for the anthropic
-// provider) and OpenAI's reasoning models.
+// provider) and OpenAI's reasoning models, matching modelinfo.go.
 func rejectsSampling(model string) bool {
-	m := canonicalModel(model)
-	if strings.HasPrefix(m, "claude-") {
-		return !supportsSampling(m)
-	}
-	for _, p := range []string{"gpt-5", "o1", "o3", "o4"} {
-		if strings.HasPrefix(m, p) {
-			return true
-		}
-	}
-	return false
+	return !builtinInfo("", canonicalModel(model)).Sampling
 }
 
-// unsupportedParamText finds the field in OpenAI's refusal message.
-var unsupportedParamText = regexp.MustCompile(`Unsupported (?:parameter|value): '([^']+)'`)
+// Refusal message shapes across OpenAI, Anthropic, Gemini, and corporate
+// gateways.
+var (
+	unsupportedParamText = regexp.MustCompile(`(?i)Unsupported (?:parameter|value): '([^']+)'`)
+	bothSamplingText     = regexp.MustCompile(`(?i)\b(?:temperature and top_p|top_p and temperature)\b[^.\n]*cannot both be specified`)
+	backtickParamText    = regexp.MustCompile("(?i)`(temperature|top_p|top_k|seed|reasoning|reasoning_effort|max_output_tokens|parallel_tool_calls|prompt_cache_key)`\\s+is\\s+(?:deprecated|not supported)")
+	paramRefusalBefore   = regexp.MustCompile(`(?i)(?:required default|only the default)\s+(temperature|top_p|top_k|seed)\b`)
+	paramRefusalAfter    = regexp.MustCompile(`(?i)\b(temperature|top_p|top_k|seed|reasoning|reasoning_effort|max_output_tokens|parallel_tool_calls|prompt_cache_key)\b[^.\n]*(?:is not supported|not supported|is deprecated|cannot be set|must be|only the default|may only be set|extra inputs are not permitted)`)
+	unknownNameParamText = regexp.MustCompile(`Unknown name "([A-Za-z_]+)"`)
+)
+
+func normalizeParamName(name string) string {
+	switch strings.ToLower(name) {
+	case "topp":
+		return "top_p"
+	case "topk":
+		return "top_k"
+	case "maxoutputtokens":
+		return "max_output_tokens"
+	default:
+		return strings.ToLower(name)
+	}
+}
 
 // unsupportedParam is the request field a 400's body says the model
 // doesn't take: OpenAI's code unsupported_parameter or unsupported_value
@@ -67,7 +80,8 @@ var unsupportedParamText = regexp.MustCompile(`Unsupported (?:parameter|value): 
 // neither.
 func unsupportedParam(errBody []byte) string {
 	var e struct {
-		Error struct {
+		Message string `json:"message"`
+		Error   struct {
 			Code    string `json:"code"`
 			Param   string `json:"param"`
 			Message string `json:"message"`
@@ -77,12 +91,49 @@ func unsupportedParam(errBody []byte) string {
 		return ""
 	}
 	if (e.Error.Code == "unsupported_parameter" || e.Error.Code == "unsupported_value") && e.Error.Param != "" {
-		return e.Error.Param
+		return normalizeParamName(e.Error.Param)
 	}
-	if m := unsupportedParamText.FindStringSubmatch(e.Error.Message); m != nil {
-		return m[1]
+	msg := cmp.Or(e.Error.Message, e.Message)
+	if msg == "" {
+		return ""
+	}
+	if bothSamplingText.MatchString(msg) {
+		return "top_p"
+	}
+	for _, re := range []*regexp.Regexp{unsupportedParamText, backtickParamText, paramRefusalBefore, paramRefusalAfter, unknownNameParamText} {
+		if m := re.FindStringSubmatch(msg); m != nil {
+			return normalizeParamName(m[1])
+		}
 	}
 	return ""
+}
+
+// stripBodyFields removes the fields in drop from a JSON object body without
+// injecting Responses-only fields; a body that isn't a JSON object is left as
+// it is.
+func stripBodyFields(body []byte, drop []string) []byte {
+	if len(drop) == 0 {
+		return body
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(body, &m) != nil || m == nil {
+		return body
+	}
+	changed := false
+	for _, k := range drop {
+		if _, ok := m[k]; ok {
+			delete(m, k)
+			changed = true
+		}
+	}
+	if !changed {
+		return body
+	}
+	out, err := json.Marshal(m)
+	if err != nil {
+		return body
+	}
+	return out
 }
 
 // hasField reports whether body is a JSON object with the field.

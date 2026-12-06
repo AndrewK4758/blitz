@@ -164,7 +164,7 @@ describe("setModelSetting (ModelSettings.Set)", () => {
     ["a temperature over 2", "temperature", "3", "temperature must be a number in [0, 2]"],
     ["a top P of 0", "top_p", "0", "top_p must be a number in (0, 1]"],
     ["max tokens", "max_tokens", "1024", { maxTokens: 1024 }],
-    ["xhigh effort", "reasoning_effort", "xhigh", { reasoningEffort: "max" }],
+    ["xhigh effort", "reasoning_effort", "xhigh", { reasoningEffort: "xhigh" }],
     ["a key it doesn't know", "temp", "1", 'unknown setting "temp" (known: temperature, max_tokens, top_p, seed, reasoning_effort, thinking_budget)'],
   ])("%s", (_, key, text, want) => expect(setModelSetting({}, key, text)).toEqual(want));
 });

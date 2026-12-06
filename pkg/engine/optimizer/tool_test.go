@@ -52,6 +52,8 @@ func TestPruneTextSmall(t *testing.T) {
 	assert.Equal(t, "ok\n", PruneText("ok\n", 100), "clean output is unchanged")
 	assert.Equal(t, "a\n\nb", PruneText("a\n\n\n\nb", 0), "no budget still cleans")
 	assert.Equal(t, "100%\r\ndone", PruneText("10%\r50%\r100%\r\ndone", 100), "redraws keep what was shown last")
+	shortOver := strings.Repeat("x", 105)
+	assert.Equal(t, shortOver, PruneText(shortOver, 100), "truncation is skipped when the marker would make output longer")
 }
 
 func TestPruneTextUTF8(t *testing.T) {

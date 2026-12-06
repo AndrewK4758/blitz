@@ -84,10 +84,10 @@ var testRE = regexp.MustCompile(`(?i)(^|/)(tests?|__tests__|spec|specs)/|[._-](t
 // or code (anything else: scripts, configuration, notebooks).
 func EvidenceKind(p string) string {
 	switch {
-	case testRE.MatchString(p):
-		return "test"
 	case strings.EqualFold(path.Ext(p), ".md"), strings.EqualFold(path.Ext(p), ".txt"), strings.EqualFold(path.Ext(p), ".rst"), strings.EqualFold(path.Ext(p), ".adoc"):
 		return "doc"
+	case testRE.MatchString(p):
+		return "test"
 	}
 	return "code"
 }

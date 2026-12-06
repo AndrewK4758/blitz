@@ -81,4 +81,13 @@ func HeadTail(s string, head, tail int) (h, t string) {
 
 // EstimateTokens is about how many tokens text is (four characters each),
 // the estimate used wherever no tokenizer is at hand.
-func EstimateTokens(text string) int { return (len(text) + 3) / 4 }
+func EstimateTokens(text string) int { return EstimateTokensN(len(text)) }
+
+// EstimateTokensN is about how many tokens a string of chars bytes is
+// (four characters each, rounded up).
+func EstimateTokensN(chars int) int {
+	if chars <= 0 {
+		return 0
+	}
+	return (chars + 3) / 4
+}

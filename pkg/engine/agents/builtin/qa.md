@@ -2,6 +2,7 @@
 name: qa
 display_name: "QA"
 description: "Quality assurance testing, test-driven development, regression suites, and edge-case discovery"
+tier: "mid"
 agency_level: "high"
 tools:
   - list_files

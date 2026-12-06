@@ -412,8 +412,13 @@ func (w *Workspace) cmdSettingsShow(context.Context, api.BlitzCommand, map[strin
 	if s.ModeNote != "" {
 		out["mode_note"] = s.ModeNote
 	}
-	if cur, ok := w.ActiveSession(); ok && cur.Model != "" {
-		out["conversation_model"] = cur.Model
+	if cur, ok := w.ActiveSession(); ok {
+		if cur.Model != "" {
+			out["conversation_model"] = cur.Model
+		}
+		if ts, err := w.SessionTiers(context.Background(), cur.ID); err == nil {
+			out["tiers"] = ts
+		}
 	}
 	return out, nil
 }

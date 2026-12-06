@@ -25,7 +25,7 @@ import { Markdown } from "../Markdown";
 import { useAdvanced } from "../state";
 import { parseDiff } from "../turns";
 
-/** An approval request, with its decisions (the canvas shows one too). */
+/** An approval request, with its decisions (the canvas shows one too; .agents/specs/007 DESK-04). */
 export function ApprovalCard({ req, onDecide, who, autoFocus = true }: { req: ApprovalRequest; onDecide: (d: Decision) => void; who?: string; autoFocus?: boolean }) {
   const files = req.diff ? parseDiff(req.diff) : [];
   const advanced = useAdvanced(); // Always allow: advanced

@@ -443,6 +443,37 @@ func TestSessionHandlers(t *testing.T) {
 	assert.Equal(t, "SESSION_NOT_FOUND", reason(t, unary(s.GetSessionOptimizer, &pb.GetSessionOptimizerRequest{Workspace: dir, SessionId: "../nope"})))
 	assert.Equal(t, "INVALID_WORKSPACE", reason(t, unary(s.GetSessionOptimizer, &pb.GetSessionOptimizerRequest{Workspace: "relative", SessionId: id})))
 	assert.Equal(t, "INVALID_WORKSPACE", reason(t, unary(s.SetSessionOptimizer, &pb.SetSessionOptimizerRequest{Workspace: "relative", SessionId: id})))
+	// The conversation's model tiering (.agents/specs/009 TIER-10, TIER-12).
+	tr, err := s.SetSessionTiers(ctx, connect.NewRequest(&pb.SetSessionTiersRequest{
+		Workspace: dir,
+		SessionId: id,
+		Settings: &pb.TierSettings{
+			Enabled:       true,
+			Lightweight:   "gpt-5-mini",
+			Frontier:      "gpt-5.4-pro",
+			Escalate:      true,
+			EdgeCompress:  true,
+			VerifyDiff:    true,
+			DynamicEffort: true,
+		},
+	}))
+	require.NoError(t, err)
+	assert.Equal(t, int32(2), tr.Msg.Settings.EscalateAfterFailures, "returned resolved")
+	assert.Equal(t, int32(60), tr.Msg.Settings.EscalateBudgetPct)
+	assert.Equal(t, int32(16384), tr.Msg.Settings.EdgeCompressBytes)
+	assert.True(t, tr.Msg.Settings.DynamicEffort)
+	gotTiers, err := s.GetSessionTiers(ctx, connect.NewRequest(&pb.GetSessionTiersRequest{Workspace: dir, SessionId: id}))
+	require.NoError(t, err)
+	assert.True(t, gotTiers.Msg.Settings.Enabled)
+	assert.Equal(t, "gpt-5-mini", gotTiers.Msg.Settings.Lightweight)
+	assert.Equal(t, "gpt-5.4-pro", gotTiers.Msg.Settings.Frontier)
+	assert.True(t, gotTiers.Msg.Settings.EdgeCompress)
+	assert.True(t, gotTiers.Msg.Settings.VerifyDiff)
+	assert.True(t, gotTiers.Msg.Settings.DynamicEffort)
+	assert.Equal(t, "INVALID_SETTING", reason(t, unary(s.SetSessionTiers, &pb.SetSessionTiersRequest{Workspace: dir, SessionId: id, Settings: &pb.TierSettings{EscalateBudgetPct: 150}})))
+	assert.Equal(t, "SESSION_NOT_FOUND", reason(t, unary(s.GetSessionTiers, &pb.GetSessionTiersRequest{Workspace: dir, SessionId: "../nope"})))
+	assert.Equal(t, "INVALID_WORKSPACE", reason(t, unary(s.GetSessionTiers, &pb.GetSessionTiersRequest{Workspace: "relative", SessionId: id})))
+	assert.Equal(t, "INVALID_WORKSPACE", reason(t, unary(s.SetSessionTiers, &pb.SetSessionTiersRequest{Workspace: "relative", SessionId: id})))
 	exported, err := s.ExportSession(ctx, connect.NewRequest(&pb.ExportSessionRequest{Workspace: dir, SessionId: id}))
 	require.NoError(t, err)
 	assert.Contains(t, exported.Msg.Markdown, "first answer")

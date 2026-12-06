@@ -2,6 +2,7 @@
 name: coder
 display_name: "Coder"
 description: "Coding specialist: reads, changes, runs and verifies code, with the skills (Go, Python, React, Playwright and others) loaded for the workspace's stack"
+tier: "mid"
 agency_level: "high"
 tools:
   - web_fetch

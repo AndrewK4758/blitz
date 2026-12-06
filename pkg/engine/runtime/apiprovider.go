@@ -94,6 +94,12 @@ var apiNames = func() map[apiFormat]string {
 // google reports whether f is one of Google's generateContent APIs.
 func (f apiFormat) google() bool { return f == formatGemini || f == formatVertex }
 
+// stripsBody reports whether f carries JSON request fields that can be
+// stripped on refusal (Responses, Chat Completions, Messages).
+func (f apiFormat) stripsBody() bool {
+	return f == formatResponses || f == formatChat || f == formatMessages
+}
+
 // googleCallRE is a gemini adapter's model call's path: its API version,
 // Vertex AI's publisher, the model and the method.
 var googleCallRE = regexp.MustCompile(`/[^/]+/(?:publishers/google/)?models/([^/:]+):(generateContent|streamGenerateContent)$`)
@@ -195,7 +201,7 @@ func gatewayTokens(c config.APIConfig, fetch func(context.Context) (string, erro
 func buildAPIModel(ctx context.Context, p *apiProvider, name string, pol retryPolicy) (model.LLM, error) {
 	name = cmp.Or(name, p.cfg.Model)
 	p.model = name
-	if p.format == formatResponses && rejectsSampling(name) {
+	if p.format.stripsBody() && rejectsSampling(name) {
 		p.drop = slices.Clone(samplingParams)
 	}
 	baseURL, err := p.baseURL()
@@ -421,12 +427,13 @@ func (p *apiProvider) middleware(req *http.Request, next option.MiddlewareNext) 
 		}
 	}
 	// Each pass drops a new field, so this ends.
-	responses := p.format == formatResponses && p.isModelCall(req)
+	call := p.isModelCall(req)
+	responses := p.format == formatResponses && call
 	if err == nil && res.StatusCode == http.StatusBadRequest && responses && p.refusedStream(res) {
 		discardResponse(res)
 		res, err = send("without stream, which the gateway refused", p.sign(req, body, token))
 	}
-	for err == nil && res.StatusCode == http.StatusBadRequest && responses && p.refused(res, body) {
+	for err == nil && res.StatusCode == http.StatusBadRequest && p.format.stripsBody() && call && p.refused(res, body) {
 		discardResponse(res)
 		res, err = send("without "+strings.Join(p.dropped(), ", ")+", which the model refused", p.sign(req, body, token))
 	}
@@ -598,8 +605,11 @@ func (p *apiProvider) sign(req *http.Request, body []byte, token string) *http.R
 		r.URL = p.requestURL(r.URL, token)
 	}
 	if body != nil {
-		if p.format == formatResponses && call {
+		switch {
+		case p.format == formatResponses && call:
 			body = requestBodyFor(body, p.dropped(), p.streams())
+		case (p.format == formatChat || p.format == formatMessages) && call:
+			body = stripBodyFields(body, p.dropped())
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }

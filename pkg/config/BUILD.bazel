@@ -41,6 +41,7 @@ go_library(
         "reference.go",
         "secretfields.go",
         "settingsstamp.go",
+        "tiers.go",
         "trust.go",
     ],
     embedsrcs = [
@@ -48,6 +49,7 @@ go_library(
         "features.go",
         "modelsettings.go",
         "apiprovider.go",
+        "tiers.go",
     ],
     importpath = "github.com/retail-cortex/blitz/pkg/config",
     visibility = ["//visibility:public"],
@@ -125,6 +127,7 @@ go_test(
         "reference_test.go",
         "secretfields_test.go",
         "settingsstamp_test.go",
+        "tiers_test.go",
     ],
     embed = [":config"],
     deps = [

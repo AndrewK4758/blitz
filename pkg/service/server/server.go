@@ -13,7 +13,8 @@
 // limitations under the License.
 
 // Package server serves Blitz's API (proto/blitz/v1) over Connect:
-// one process holding every workspace a user opens, each an engine.Workspace.
+// one process holding every workspace a user opens, each an engine.Workspace
+// (.agents/specs/005 SRV-01, SRV-02).
 // Handlers translate between the protos and the engine; they hold no
 // logic of their own.
 package server

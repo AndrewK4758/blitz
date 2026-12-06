@@ -769,3 +769,42 @@ func TestClientPromptNotifications(t *testing.T) {
 	assert.Contains(t, types, EventThoughtDelta)
 	assert.Contains(t, types, EventToolCall)
 }
+
+func TestClientSessionBothMethodsNotFoundNoRecursion(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	clientTransport, serverTransport := NewPipePair()
+	defer func() { _ = serverTransport.Close() }()
+
+	client := NewClient(clientTransport)
+	assert.False(t, client.Closed())
+
+	go func() {
+		for {
+			msg, err := serverTransport.Receive(ctx)
+			if err != nil {
+				return
+			}
+			var req Request
+			_ = json.Unmarshal(msg, &req)
+			b, _ := json.Marshal(Response{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &RPCError{Code: CodeMethodNotFound, Message: "Method not found"},
+			})
+			_ = serverTransport.Send(ctx, b)
+		}
+	}()
+
+	_, err := client.NewSession(ctx, SessionNewParams{SessionID: "s1", Cwd: "/tmp", DisableBuiltInTools: true})
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "Method not found")
+
+	_, err = client.CreateSession(ctx, SessionCreateParams{SessionID: "s2", Cwd: "/tmp", DisableBuiltInTools: true})
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "Method not found")
+
+	require.NoError(t, client.Close())
+	assert.True(t, client.Closed())
+}

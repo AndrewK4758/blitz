@@ -118,7 +118,8 @@ func TestLoadReadsModelSettings(t *testing.T) {
 
 func TestReasoningSettings(t *testing.T) {
 	var s ModelSettings
-	for _, c := range [][2]string{{"HIGH", "high"}, {`"low"`, "low"}, {"xhigh", "max"}, {" minimal ", "minimal"}} {
+	// xhigh is preserved distinctly alongside minimal|low|medium|high|max (Implements: TIER-12).
+	for _, c := range [][2]string{{"HIGH", "high"}, {`"low"`, "low"}, {"xhigh", "xhigh"}, {"XHIGH", "xhigh"}, {"max", "max"}, {" minimal ", "minimal"}} {
 		in, want := c[0], c[1]
 		err := s.Set("reasoning_effort", in)
 		assert.NoError(t, err, "reasoning_effort=%s: %v %v", in, err, s.ReasoningEffort)

@@ -47,7 +47,7 @@ const maxFallbackReason = 300
 // while.
 const modelFailThreshold = 1
 
-// fallbackModel tries models in order (llm.fallback_models). A model that
+// fallbackModel tries models in order (llm.fallback_models; .agents/specs/004 ENG-03). A model that
 // fails is skipped for a cooldown (its circuit breaker), so a provider
 // outage doesn't cost a failed call on every step; the primary is tried
 // again when its cooldown ends.

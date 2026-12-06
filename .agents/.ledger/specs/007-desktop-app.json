@@ -1,0 +1,95 @@
+{
+  "spec": "007-desktop-app.md",
+  "items": {
+    "DESK-01": {
+      "text": "The application must package and run across macOS (`dmg`), Linux (`deb`, `pkg.tar.zst`), and Windows (`zip`).",
+      "fingerprint": "f4164b677ffe",
+      "verified_at": "2026-12-05T13:49:08.468616093-06:00",
+      "verified_fingerprint": "f4164b677ffe",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "apps/electron/packaging/BUILD.bazel",
+          "line": 15,
+          "kind": "code",
+          "text": "# The desktop app's packages (spec_038_electron EL-80; .agents/specs/007 DESK-01): Electron's runtime"
+        }
+      ]
+    },
+    "DESK-02": {
+      "text": "The workspace view must display the file explorer tree, open file editor tabs, and syntax highlighting.",
+      "fingerprint": "08612f49c241",
+      "verified_at": "2026-12-05T13:49:08.468616093-06:00",
+      "verified_fingerprint": "08612f49c241",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "apps/desktop/web/src/Workspace.tsx",
+          "line": 26,
+          "kind": "code",
+          "text": "import { EditorPane } from \"./files/EditorPane\"; // .agents/specs/007 DESK-02"
+        }
+      ]
+    },
+    "DESK-03": {
+      "text": "Proposed file modifications must be presented in a dedicated side-by-side or unified visual diff view with granular review controls.",
+      "fingerprint": "287bea2d07df",
+      "verified_at": "2026-12-05T13:49:08.468616093-06:00",
+      "verified_fingerprint": "287bea2d07df",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "apps/desktop/web/src/Changes.tsx",
+          "line": 40,
+          "kind": "code",
+          "text": "/** Coloured, highlighted diff of one or more files (.agents/specs/007 DESK-03). */"
+        }
+      ]
+    },
+    "DESK-04": {
+      "text": "Approval gates for file edits and shell commands must display contextual command details and risk assessments before confirmation.",
+      "fingerprint": "675d1576ce64",
+      "verified_at": "2026-12-05T13:49:08.468616093-06:00",
+      "verified_fingerprint": "675d1576ce64",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "apps/desktop/web/src/conversation/ApprovalCards.tsx",
+          "line": 28,
+          "kind": "code",
+          "text": "/** An approval request, with its decisions (the canvas shows one too; .agents/specs/007 DESK-04). */"
+        }
+      ]
+    },
+    "DESK-05": {
+      "text": "The chat interface must support task progress tracking, tool execution inspection, and reasoning trace inspection.",
+      "fingerprint": "0a025f784f73",
+      "verified_at": "2026-12-05T13:49:08.468616093-06:00",
+      "verified_fingerprint": "0a025f784f73",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "apps/desktop/web/src/Conversation.tsx",
+          "line": 31,
+          "kind": "code",
+          "text": "import { TaskList } from \"./conversation/StatusCards\"; // .agents/specs/007 DESK-05"
+        }
+      ]
+    },
+    "DESK-06": {
+      "text": "The application must gracefully detect if `blitzd` is absent and start or manage the local service instance transparently.",
+      "fingerprint": "c21a47690358",
+      "verified_at": "2026-12-05T13:49:08.468616093-06:00",
+      "verified_fingerprint": "c21a47690358",
+      "state": "traced",
+      "evidence": [
+        {
+          "path": "apps/electron/src/logic.ts",
+          "line": 20,
+          "kind": "code",
+          "text": "// (.agents/specs/007 DESK-06)."
+        }
+      ]
+    }
+  }
+}

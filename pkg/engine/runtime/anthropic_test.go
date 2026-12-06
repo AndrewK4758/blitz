@@ -862,6 +862,13 @@ func TestAnthropicReasoning(t *testing.T) {
 		{"claude-fable-5", "", genai.Ptr[int32](2048), "low", `{"type":"adaptive"}`, 4096, false},
 		{"claude-sonnet-5", "", genai.Ptr[int32](100000), "max", `{"type":"adaptive"}`, 4096, false},
 		{"claude-opus-4-7", "", genai.Ptr[int32](30000), "high", `{"type":"adaptive"}`, 4096, false},
+		{"claude-sonnet-4-7", "", genai.Ptr[int32](30000), "high", `{"type":"adaptive"}`, 4096, false},
+		{"claude-sonnet-4-8", "xhigh", nil, "xhigh", "", 4096, false},
+		{"claude-sonnet-4-8", "max", nil, "max", "", 4096, false},
+		{"claude-opus-4.7", "high", nil, "high", "", 4096, false},
+		{"anthropic/claude-opus-4-7", "medium", nil, "medium", "", 4096, false},
+		{"claude-opus-4-6", "high", nil, "high", "", 4096, false},
+		{"claude-sonnet-4-6", "", nil, nil, "", 4096, true},
 		{"claude-haiku-4-5", "high", genai.Ptr[int32](100), nil, `{"budget_tokens":1024,"type":"enabled"}`, 4096, false},
 		{"claude-haiku-4-5", "", genai.Ptr[int32](8000), nil, `{"budget_tokens":8000,"type":"enabled"}`, 8000 + anthropicDefaultMaxTokens, false},
 		{"claude-haiku-4-5", "", nil, nil, "", 4096, true},
@@ -995,7 +1002,19 @@ func TestAnthropicConversions(t *testing.T) {
 	t.Run("errors and effort", func(t *testing.T) {
 		assert.EqualError(t, anthropicError(errors.New("boom"), ""), "anthropic: boom")
 		assert.True(t, supportsEffort("claude-opus-4-6-20260101"))
+		assert.True(t, supportsEffort("claude-sonnet-4-7"))
+		assert.True(t, supportsEffort("claude-sonnet-4-8"))
+		assert.True(t, supportsEffort("anthropic/claude-opus-4.7"))
 		assert.False(t, supportsEffort("claude-haiku-4-5"))
+		assert.False(t, supportsSampling("claude-sonnet-4-7"))
+		assert.False(t, supportsSampling("claude-sonnet-4-8"))
+		assert.False(t, supportsSampling("anthropic/claude-opus-4.7"))
+		assert.True(t, supportsSampling("claude-sonnet-4-6"))
+		assert.True(t, supportsSampling("claude-sonnet-4-20250514"))
+		assert.True(t, supportsSampling("claude-opus-4-20250514"))
+		assert.True(t, supportsFallbacks("anthropic/claude-opus-5"))
+		assert.True(t, supportsFallbacks("us.anthropic.claude-fable-5-v1:0"))
+		assert.False(t, supportsFallbacks("claude-sonnet-4-7"))
 	})
 	t.Run("defaults and key command", func(t *testing.T) {
 		m, err := newAnthropicModel(context.Background(), config.AnthropicConfig{APIKey: "k"}, "")
@@ -1083,4 +1102,216 @@ func TestAnthropicCutOffToolCall(t *testing.T) {
 			assert.Equal(t, genai.FinishReasonMaxTokens, final.FinishReason)
 		})
 	}
+}
+
+func TestSplitSystemPrompt(t *testing.T) {
+	t.Run("no mutable heading", func(t *testing.T) {
+		static, dynamic := splitSystemPrompt("Base prompt\n\n## Project Instructions\nDo stuff.")
+		assert.Equal(t, "Base prompt\n\n## Project Instructions\nDo stuff.", static)
+		assert.Empty(t, dynamic)
+	})
+
+	t.Run("splits at earliest mutable heading", func(t *testing.T) {
+		sys := "Base prompt\n\n## Available Agent Skills:\n- go" +
+			"\n\n## Notes you saved in earlier sessions of this workspace\n\n- (fact) one" +
+			"\n\n## Your personality\nCheerful." +
+			"\n\nReply in French."
+		static, dynamic := splitSystemPrompt(sys)
+		assert.Equal(t, "Base prompt\n\n## Available Agent Skills:\n- go", static)
+		assert.True(t, strings.HasPrefix(dynamic, "## Notes you saved in earlier sessions of this workspace"))
+		assert.Contains(t, dynamic, "## Your personality")
+		assert.Contains(t, dynamic, "Reply in French.")
+	})
+
+	t.Run("each mutable heading", func(t *testing.T) {
+		for _, h := range []string{
+			"## Notes you saved in earlier sessions of this workspace\n\n- (fact) x",
+			"## Your personality\nCalm",
+			"## Communication style\nBrief",
+			"Reply in Spanish.",
+		} {
+			static, dynamic := splitSystemPrompt("Base\n\n" + h)
+			assert.Equal(t, "Base", static)
+			assert.Equal(t, h, dynamic)
+		}
+	})
+
+	t.Run("mutable heading at start stays single block", func(t *testing.T) {
+		sys := "\n\nReply in Japanese."
+		static, dynamic := splitSystemPrompt(sys)
+		assert.Equal(t, sys, static)
+		assert.Empty(t, dynamic)
+	})
+}
+
+func TestAnthropicStructuredSystemAndCacheTTL(t *testing.T) {
+	sysWithTail := "Static instructions.\n\n## Notes you saved in earlier sessions of this workspace\n\n- (fact) hello"
+	mkReq := func(sys string) *model.LLMRequest {
+		return &model.LLMRequest{
+			Model: "claude-opus-5",
+			Contents: []*genai.Content{
+				userText("q1"),
+				{Role: genai.RoleModel, Parts: []*genai.Part{{Text: "a1"}}},
+				userText("q2"),
+			},
+			Config: &genai.GenerateContentConfig{
+				SystemInstruction: genai.NewContentFromText(sys, genai.RoleUser),
+				Tools:             []*genai.Tool{{FunctionDeclarations: []*genai.FunctionDeclaration{{Name: "read_file"}}}},
+			},
+		}
+	}
+
+	t.Run("split system caches static block only", func(t *testing.T) {
+		f, opts := newFake(t, jsonReply(message("end_turn", `{"type":"text","text":"ok"}`)))
+		m := mustAnthropicModel(t, config.AnthropicConfig{APIKey: "sk-ant-test"}, "claude-opus-5", opts...)
+		_, err := collectResponses(t, m, mkReq(sysWithTail), false)
+		require.NoError(t, err)
+		sysBlocks, ok := f.requests[0]["system"].([]any)
+		require.True(t, ok)
+		require.Len(t, sysBlocks, 2)
+		b0, _ := json.Marshal(sysBlocks[0])
+		b1, _ := json.Marshal(sysBlocks[1])
+		assert.Contains(t, string(b0), `"cache_control":{"type":"ephemeral"}`)
+		assert.Contains(t, string(b0), "Static instructions.")
+		assert.NotContains(t, string(b1), `"cache_control"`)
+		assert.Contains(t, string(b1), "## Notes you saved")
+		assert.NotContains(t, f.headers[0].Get("Anthropic-Beta"), "extended-cache-ttl-2025-04-11")
+	})
+
+	t.Run("5m explicit matches default", func(t *testing.T) {
+		f, opts := newFake(t, jsonReply(message("end_turn", `{"type":"text","text":"ok"}`)))
+		m := mustAnthropicModel(t, config.AnthropicConfig{APIKey: "sk-ant-test", CacheTTL: "5m"}, "claude-opus-5", opts...)
+		_, err := collectResponses(t, m, mkReq("Static only."), false)
+		require.NoError(t, err)
+		sys, _ := json.Marshal(f.requests[0]["system"])
+		assert.Contains(t, string(sys), `"cache_control":{"type":"ephemeral"}`)
+		assert.NotContains(t, string(sys), `"ttl"`)
+		assert.NotContains(t, f.headers[0].Get("Anthropic-Beta"), "extended-cache-ttl-2025-04-11")
+	})
+
+	t.Run("1h sets monotonic TTL and extended-cache-ttl beta", func(t *testing.T) {
+		f, opts := newFake(t, jsonReply(message("end_turn", `{"type":"text","text":"ok"}`)))
+		m := mustAnthropicModel(t, config.AnthropicConfig{APIKey: "sk-ant-test", CacheTTL: "1h"}, "claude-opus-5", opts...)
+		_, err := collectResponses(t, m, mkReq(sysWithTail), false)
+		require.NoError(t, err)
+
+		toolsRaw, _ := json.Marshal(f.requests[0]["tools"])
+		assert.Contains(t, string(toolsRaw), `"cache_control":{"ttl":"1h","type":"ephemeral"}`)
+
+		sysBlocks, ok := f.requests[0]["system"].([]any)
+		require.True(t, ok)
+		require.Len(t, sysBlocks, 2)
+		b0, _ := json.Marshal(sysBlocks[0])
+		b1, _ := json.Marshal(sysBlocks[1])
+		assert.Contains(t, string(b0), `"cache_control":{"ttl":"1h","type":"ephemeral"}`)
+		assert.NotContains(t, string(b1), `"cache_control"`)
+
+		// Conversation history uses 5m ephemeral (no "1h" ttl) for monotonic TTL ordering.
+		msgs, ok := f.requests[0]["messages"].([]any)
+		require.True(t, ok)
+		m1, _ := json.Marshal(msgs[1])
+		assert.Contains(t, string(m1), `"cache_control":{"type":"ephemeral"}`)
+		assert.NotContains(t, string(m1), `"1h"`)
+
+		betaHeader := f.headers[0].Get("Anthropic-Beta")
+		assert.Contains(t, betaHeader, "extended-cache-ttl-2025-04-11")
+		assert.Equal(t, 1, strings.Count(betaHeader, "extended-cache-ttl-2025-04-11"))
+	})
+
+	t.Run("off omits all cache_control breakpoints", func(t *testing.T) {
+		f, opts := newFake(t, jsonReply(message("end_turn", `{"type":"text","text":"ok"}`)))
+		m := mustAnthropicModel(t, config.AnthropicConfig{APIKey: "sk-ant-test", CacheTTL: "off"}, "claude-opus-5", opts...)
+		_, err := collectResponses(t, m, mkReq(sysWithTail), false)
+		require.NoError(t, err)
+		raw, _ := json.Marshal(f.requests[0])
+		assert.NotContains(t, string(raw), `"cache_control"`)
+		assert.NotContains(t, f.headers[0].Get("Anthropic-Beta"), "extended-cache-ttl-2025-04-11")
+	})
+
+	t.Run("invalid cache_ttl fails", func(t *testing.T) {
+		_, err := newAnthropicModel(context.Background(), config.AnthropicConfig{CacheTTL: "2h"}, "claude-opus-5")
+		assert.ErrorContains(t, err, "unknown [llm.anthropic] cache_ttl")
+	})
+}
+
+func TestAnthropicCacheLastStableTurnSkipsVolatileToolResults(t *testing.T) {
+	toolUseBlock := func(id, name string) anthropic.BetaContentBlockParamUnion {
+		return anthropic.BetaContentBlockParamUnion{
+			OfToolUse: &anthropic.BetaToolUseBlockParam{ID: id, Name: name, Input: map[string]any{}},
+		}
+	}
+
+	for _, volatileTool := range []string{"run_shell_command", "manage_background_process", "web_fetch"} {
+		t.Run("skips "+volatileTool, func(t *testing.T) {
+			msgs := []anthropic.BetaMessageParam{
+				{Role: anthropic.BetaMessageParamRoleUser, Content: []anthropic.BetaContentBlockParamUnion{anthropic.NewBetaTextBlock("run cmd")}},
+				{Role: anthropic.BetaMessageParamRoleAssistant, Content: []anthropic.BetaContentBlockParamUnion{toolUseBlock("tu_1", volatileTool)}},
+				{Role: anthropic.BetaMessageParamRoleUser, Content: []anthropic.BetaContentBlockParamUnion{anthropic.NewBetaToolResultBlock("tu_1", "big volatile output", false)}},
+				{Role: anthropic.BetaMessageParamRoleAssistant, Content: []anthropic.BetaContentBlockParamUnion{anthropic.NewBetaTextBlock("done")}},
+			}
+			cacheLastStableTurn(msgs)
+			m1, _ := json.Marshal(msgs[1])
+			m2, _ := json.Marshal(msgs[2])
+			assert.Contains(t, string(m1), `"cache_control":{"type":"ephemeral"}`, "breakpoint should step back to msgs[len-3]")
+			assert.NotContains(t, string(m2), `"cache_control"`, "volatile tool_result should not carry cache_control")
+		})
+	}
+
+	t.Run("does not skip non-volatile tool", func(t *testing.T) {
+		msgs := []anthropic.BetaMessageParam{
+			{Role: anthropic.BetaMessageParamRoleUser, Content: []anthropic.BetaContentBlockParamUnion{anthropic.NewBetaTextBlock("read file")}},
+			{Role: anthropic.BetaMessageParamRoleAssistant, Content: []anthropic.BetaContentBlockParamUnion{toolUseBlock("tu_1", "read_file")}},
+			{Role: anthropic.BetaMessageParamRoleUser, Content: []anthropic.BetaContentBlockParamUnion{anthropic.NewBetaToolResultBlock("tu_1", "file contents", false)}},
+			{Role: anthropic.BetaMessageParamRoleAssistant, Content: []anthropic.BetaContentBlockParamUnion{anthropic.NewBetaTextBlock("done")}},
+		}
+		cacheLastStableTurn(msgs)
+		m1, _ := json.Marshal(msgs[1])
+		m2, _ := json.Marshal(msgs[2])
+		assert.NotContains(t, string(m1), `"cache_control"`)
+		assert.Contains(t, string(m2), `"cache_control":{"type":"ephemeral"}`)
+	})
+
+	t.Run("does not skip mixed volatile and non-volatile", func(t *testing.T) {
+		msgs := []anthropic.BetaMessageParam{
+			{Role: anthropic.BetaMessageParamRoleUser, Content: []anthropic.BetaContentBlockParamUnion{anthropic.NewBetaTextBlock("both")}},
+			{Role: anthropic.BetaMessageParamRoleAssistant, Content: []anthropic.BetaContentBlockParamUnion{
+				toolUseBlock("tu_1", "run_shell_command"),
+				toolUseBlock("tu_2", "read_file"),
+			}},
+			{Role: anthropic.BetaMessageParamRoleUser, Content: []anthropic.BetaContentBlockParamUnion{
+				anthropic.NewBetaToolResultBlock("tu_1", "out", false),
+				anthropic.NewBetaToolResultBlock("tu_2", "file", false),
+			}},
+			{Role: anthropic.BetaMessageParamRoleAssistant, Content: []anthropic.BetaContentBlockParamUnion{anthropic.NewBetaTextBlock("done")}},
+		}
+		cacheLastStableTurn(msgs)
+		m2, _ := json.Marshal(msgs[2])
+		assert.Contains(t, string(m2), `"cache_control":{"type":"ephemeral"}`)
+	})
+
+	t.Run("does not skip when user message has text block too", func(t *testing.T) {
+		msgs := []anthropic.BetaMessageParam{
+			{Role: anthropic.BetaMessageParamRoleUser, Content: []anthropic.BetaContentBlockParamUnion{anthropic.NewBetaTextBlock("run")}},
+			{Role: anthropic.BetaMessageParamRoleAssistant, Content: []anthropic.BetaContentBlockParamUnion{toolUseBlock("tu_1", "run_shell_command")}},
+			{Role: anthropic.BetaMessageParamRoleUser, Content: []anthropic.BetaContentBlockParamUnion{
+				anthropic.NewBetaToolResultBlock("tu_1", "out", false),
+				anthropic.NewBetaTextBlock("follow up"),
+			}},
+			{Role: anthropic.BetaMessageParamRoleAssistant, Content: []anthropic.BetaContentBlockParamUnion{anthropic.NewBetaTextBlock("done")}},
+		}
+		cacheLastStableTurn(msgs)
+		m2, _ := json.Marshal(msgs[2])
+		assert.Contains(t, string(m2), `"cache_control":{"type":"ephemeral"}`)
+	})
+
+	t.Run("isVolatileToolResultMsg edge cases", func(t *testing.T) {
+		assert.False(t, isVolatileToolResultMsg(
+			anthropic.BetaMessageParam{Role: anthropic.BetaMessageParamRoleAssistant},
+			anthropic.BetaMessageParam{Role: anthropic.BetaMessageParamRoleAssistant, Content: []anthropic.BetaContentBlockParamUnion{anthropic.NewBetaToolResultBlock("tu_1", "x", false)}},
+		))
+		assert.False(t, isVolatileToolResultMsg(
+			anthropic.BetaMessageParam{Role: anthropic.BetaMessageParamRoleAssistant, Content: []anthropic.BetaContentBlockParamUnion{anthropic.NewBetaTextBlock("no tools")}},
+			anthropic.BetaMessageParam{Role: anthropic.BetaMessageParamRoleUser, Content: []anthropic.BetaContentBlockParamUnion{anthropic.NewBetaToolResultBlock("tu_1", "x", false)}},
+		))
+	})
 }

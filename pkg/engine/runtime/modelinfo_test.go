@@ -59,10 +59,23 @@ func TestCanonicalModel(t *testing.T) {
 		{"claude-opus-4-1@20250805", "claude-opus-4-1"},
 		{"projects/p/locations/l/publishers/anthropic/models/claude-opus-5@20260101", "claude-opus-5"},
 		{"  GPT-5  ", "gpt-5"},
+		{"anthropic/claude-opus-4.7", "claude-opus-4-7"},
+		{"anthropic/claude-sonnet-4.6", "claude-sonnet-4-6"},
+		{"claude-haiku-4.5", "claude-haiku-4-5"},
+		{"claude-3.7-sonnet", "claude-3-7-sonnet"},
+		{"claude-3.5-sonnet-20241022", "claude-3-5-sonnet-20241022"},
+		{"openai/gpt-5.4-pro", "gpt-5.4-pro"},
+		{"google/gemini-2.5-pro", "gemini-2.5-pro"},
+		{"google/models/gemini-2.5-pro", "gemini-2.5-pro"},
+		{"vertex/gemini-4-argon", "gemini-4-argon"},
+		{"vertex_ai/claude-opus-4.7@20260101", "claude-opus-4-7"},
+		{"bedrock/us.anthropic.claude-sonnet-4-7-v1:0", "claude-sonnet-4-7"},
+		{"azure/gpt-5.2", "gpt-5.2"},
 	} {
 		assert.Equal(t, tc.want, canonicalModel(tc.in), tc.in)
 	}
 	assert.True(t, bedrockID("us.anthropic.claude-sonnet-5-v1:0"))
+	assert.True(t, bedrockID("bedrock/us.anthropic.claude-sonnet-4-7-v1:0"))
 	assert.True(t, bedrockID("anthropic.claude-3-haiku"))
 	assert.False(t, bedrockID("claude-sonnet-5"))
 }
@@ -78,14 +91,51 @@ func TestInfoFromTheTable(t *testing.T) {
 		window, output       int
 		guess                bool
 	}{
+		// Anthropic top minus 4 + legacy + gateway/cloud prefixes
 		{"anthropic", "anthropic", "claude-opus-5-5", ThinkingAlways, false, true, 200_000, 64_000, false},
+		{"anthropic", "anthropic", "claude-fable-5", ThinkingAlways, false, true, 200_000, 64_000, false},
+		{"anthropic", "anthropic", "claude-opus-5", ThinkingAdaptive, false, true, 200_000, 64_000, false},
+		{"anthropic", "anthropic", "claude-sonnet-5", ThinkingAdaptive, false, true, 200_000, 64_000, false},
+		{"anthropic", "anthropic", "claude-opus-4-8", ThinkingAdaptive, false, true, 200_000, 64_000, false},
+		{"anthropic", "anthropic", "claude-opus-4-7", ThinkingAdaptive, false, true, 200_000, 64_000, false},
+		{"anthropic", "anthropic", "claude-sonnet-4-8", ThinkingAdaptive, false, true, 200_000, 64_000, false},
+		{"anthropic", "anthropic", "claude-sonnet-4-7", ThinkingAdaptive, false, true, 200_000, 64_000, false},
+		{"anthropic", "anthropic", "claude-opus-4-6", ThinkingBudget, true, true, 200_000, 64_000, false},
+		{"anthropic", "anthropic", "claude-sonnet-4-6", ThinkingBudget, true, true, 200_000, 64_000, false},
+		{"anthropic", "anthropic", "claude-opus-4-5", ThinkingBudget, true, true, 200_000, 64_000, false},
+		{"anthropic", "anthropic", "claude-sonnet-4-5", ThinkingBudget, true, false, 200_000, 64_000, false},
+		{"anthropic", "anthropic", "claude-haiku-4-5", ThinkingBudget, true, false, 200_000, 64_000, false},
+		{"anthropic", "anthropic", "claude-opus-4-1", ThinkingBudget, true, false, 200_000, 64_000, false},
+		{"anthropic", "anthropic", "claude-opus-4-0", ThinkingBudget, true, false, 200_000, 64_000, false},
+		{"anthropic", "anthropic", "claude-sonnet-4-0", ThinkingBudget, true, false, 200_000, 64_000, false},
+		{"anthropic", "anthropic", "claude-3-7-sonnet", ThinkingBudget, true, false, 200_000, 8_192, false},
+		{"anthropic", "anthropic", "claude-3-5-haiku", ThinkingNone, true, false, 200_000, 8_192, false},
 		{"anthropic", "bedrock", "us.anthropic.claude-opus-5-5-v1:0", ThinkingAlways, false, true, 200_000, 64_000, false},
 		{"anthropic", "vertex-anthropic", "claude-sonnet-4-5@20250929", ThinkingBudget, true, false, 200_000, 64_000, false},
-		{"anthropic", "anthropic", "claude-3-5-haiku", ThinkingNone, true, false, 200_000, 8_192, false},
+		{"", "api", "anthropic/claude-opus-4.7", ThinkingAdaptive, false, true, 200_000, 64_000, false},
+		// Gemini top minus 4
+		{"gemini", "gemini", "gemini-4-argon", ThinkingBudget, true, true, 1_048_576, 65_536, false},
+		{"gemini", "gemini", "gemini-3.8-flash", ThinkingBudget, true, true, 1_048_576, 65_536, false},
+		{"gemini", "gemini", "gemini-3.1-pro", ThinkingBudget, true, true, 1_048_576, 65_536, false},
 		{"gemini", "gemini", "gemini-3-pro", ThinkingBudget, true, true, 1_048_576, 65_536, false},
+		{"gemini", "gemini", "gemini-2.5-pro", ThinkingAlways, true, false, 1_048_576, 65_536, false},
+		{"gemini", "gemini", "gemini-2.5-flash", ThinkingBudget, true, false, 1_048_576, 65_536, false},
 		{"gemini", "gemini", "gemini-2.0-flash", ThinkingNone, true, false, 1_048_576, 8_192, false},
+		{"gemini", "gemini", "gemini-1.5-pro", ThinkingNone, true, false, 1_048_576, 8_192, false},
+		{"", "api", "google/gemini-2.5-pro", ThinkingAlways, true, false, 1_048_576, 65_536, false},
+		// OpenAI top minus 4
+		{"openai", "openai", "gpt-5.4-pro", ThinkingAdaptive, false, true, 1_050_000, 128_000, false},
+		{"openai", "openai", "gpt-5.3-codex", ThinkingAdaptive, false, true, 400_000, 128_000, false},
+		{"openai", "openai", "gpt-5.2", ThinkingAdaptive, false, true, 400_000, 128_000, false},
+		{"openai", "openai", "gpt-5.1", ThinkingAdaptive, false, true, 400_000, 128_000, false},
 		{"openai", "openai", "gpt-5", ThinkingAdaptive, false, true, 400_000, 128_000, false},
+		{"", "api", "openai/gpt-5.2", ThinkingAdaptive, false, true, 400_000, 128_000, false},
+		{"openai", "openai", "codex-mini-latest", ThinkingAdaptive, false, true, 200_000, 100_000, false},
+		{"openai", "openai", "o4-mini", ThinkingAdaptive, false, true, 200_000, 100_000, false},
 		{"openai", "openai", "o3-mini", ThinkingAdaptive, false, true, 200_000, 100_000, false},
+		{"openai", "openai", "o1-mini", ThinkingAdaptive, false, true, 128_000, 65_536, false},
+		{"openai", "openai", "o1", ThinkingAdaptive, false, true, 200_000, 100_000, false},
+		{"openai", "openai", "gpt-4.1", ThinkingNone, true, false, 1_047_576, 32_768, false},
 		{"openai", "openai", "gpt-4o", ThinkingNone, true, false, 128_000, 16_384, false},
 		{"openai", "ollama", "llama3.2", ThinkingNone, true, false, unknownWindow, 8_192, true},
 	}
@@ -104,6 +154,12 @@ func TestInfoFromTheTable(t *testing.T) {
 	}
 	assert.Equal(t, "gemini", Info("", "vertex", "gemini-3-pro").API, "the provider's usual API")
 	assert.Equal(t, "anthropic", Info("", "bedrock", "x").API)
+	assert.Equal(t, "anthropic", Info("", "azure", "claude-opus-4-7").API)
+	assert.Equal(t, "openai", Info("", "azure", "gpt-5").API)
+	assert.Equal(t, "anthropic", Info("", "api", "anthropic/claude-opus-4.7").API)
+	assert.Equal(t, "gemini", Info("", "api", "google/gemini-2.5-pro").API)
+	assert.Equal(t, "openai", Info("", "api", "openai/gpt-5").API)
+	assert.Equal(t, "antigravity", Info("", "antigravity", "gemini-4-argon").API)
 	assert.Equal(t, "openai", Info("", "", "x").API)
 }
 

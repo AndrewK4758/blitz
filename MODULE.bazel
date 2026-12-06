@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# Bazel 9.2 module configuration (.agents/specs/002 TOOL-01).
 module(name = "blitz")
 
 bazel_dep(name = "apple_support", version = "2.9.1")

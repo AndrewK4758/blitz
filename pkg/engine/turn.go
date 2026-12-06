@@ -33,6 +33,7 @@ import (
 	"github.com/retail-cortex/blitz/pkg/engine/flows"
 	"github.com/retail-cortex/blitz/pkg/engine/runtime"
 	"github.com/retail-cortex/blitz/pkg/engine/session"
+	"github.com/retail-cortex/blitz/pkg/engine/tiers"
 	"github.com/retail-cortex/blitz/pkg/engine/tools"
 	"github.com/retail-cortex/blitz/pkg/i18n"
 	"github.com/retail-cortex/blitz/pkg/images"
@@ -419,14 +420,18 @@ func (w *Workspace) run(ctx context.Context, sessionID string, t turn, on func(a
 			return res, err
 		}
 		base = append(base, sessionOptimizer(st, sessionID)...)
+		base = append(base, sessionTiers(w.settings(), st, sessionID)...)
 		base = append(base, extra...)
 		base = append(base, runtime.WithBudget(budget))
 		if t.ReadOnly != "" {
 			base = append(base, runtime.WithReadOnly(t.ReadOnly))
 		}
 		carryOut := slices.Clone(base) // for a plan once approved
+		// Route approved plan execution to Mid-Tier and /plan to Frontier
+		// when tiering is enabled and unpinned (Implements: TIER-11).
+		carryOut = append(carryOut, runtime.WithTierOverride(tiers.Mid))
 		if t.Plan || t.planMode {
-			base = append(base, runtime.WithPlanOnly())
+			base = append(base, runtime.WithPlanOnly(), runtime.WithTierOverride(tiers.Frontier))
 		}
 		opts := slices.Clone(base)
 		for _, img := range t.Images {

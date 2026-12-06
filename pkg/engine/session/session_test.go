@@ -26,6 +26,7 @@ import (
 
 	"github.com/retail-cortex/blitz/pkg/api"
 	"github.com/retail-cortex/blitz/pkg/engine/optimizer"
+	"github.com/retail-cortex/blitz/pkg/engine/tiers"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -391,6 +392,49 @@ func TestOptimizerPersists(t *testing.T) {
 	assert.ErrorIs(t, err, os.ErrNotExist)
 	assert.Error(t, s2.SetOptimizer("../bad", optimizer.Settings{}))
 	assert.ErrorIs(t, s2.SetOptimizer("session-20200101-000000-00000000", optimizer.Settings{}), os.ErrNotExist)
+}
+
+// TestTiersPersists checks per-session tiering settings persist across
+// active/inactive states, process restarts, and snapshots (Implements: TIER-01).
+func TestTiersPersists(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewStorage(dir)
+	require.NoError(t, err)
+	get := func(st *Storage, id string) tiers.Settings {
+		t.Helper()
+		ts, err := st.Tiers(id)
+		require.NoError(t, err)
+		return ts
+	}
+	on, off := true, false
+	a, _ := s.CreateSession("a", "A", "blitz")
+	require.NoError(t, s.AddMessage("user", "hi"))
+	assert.Equal(t, tiers.Settings{}, get(s, a.ID), "unset until configured")
+	require.NoError(t, s.SetTiers(a.ID, tiers.Settings{Enabled: &on, Lightweight: "gpt-5-mini"})) // while active
+
+	b, _ := s.CreateSession("b", "B", "blitz")
+	require.NoError(t, s.AddMessage("user", "hi"))
+	assert.Equal(t, "gpt-5-mini", get(s, a.ID).Lightweight, "read from metadata")
+	require.NoError(t, s.SetTiers(a.ID, tiers.Settings{Enabled: &on, Frontier: "gpt-5.4-pro", VerifyDiff: &off})) // inactive
+	assert.Equal(t, tiers.Settings{}, get(s, b.ID))
+
+	s2, _ := NewStorage(dir) // a later process
+	got := get(s2, a.ID)
+	assert.True(t, got.IsEnabled())
+	assert.Equal(t, "gpt-5.4-pro", got.Frontier)
+	assert.False(t, got.VerifyDiffEnabled())
+
+	snap, err := s2.Snapshot(a.ID, "saved-tiers", false)
+	require.NoError(t, err)
+	assert.True(t, get(s2, snap.ID).IsEnabled(), "snapshot preserves tier settings")
+	assert.Equal(t, "gpt-5.4-pro", get(s2, snap.ID).Frontier)
+
+	_, err = s2.Tiers("../bad")
+	assert.Error(t, err)
+	_, err = s2.Tiers("session-20200101-000000-00000000")
+	assert.ErrorIs(t, err, os.ErrNotExist)
+	assert.Error(t, s2.SetTiers("../bad", tiers.Settings{}))
+	assert.ErrorIs(t, s2.SetTiers("session-20200101-000000-00000000", tiers.Settings{}), os.ErrNotExist)
 }
 
 func TestUsagePersists(t *testing.T) {

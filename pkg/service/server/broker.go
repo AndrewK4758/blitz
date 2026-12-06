@@ -30,7 +30,7 @@ import (
 
 // The broker turns the agent's approval requests and questions, which the
 // engine asks through callbacks, into events on the running turn's stream,
-// and waits for the client's Approve or Answer.
+// and waits for the client's Approve or Answer (.agents/specs/003 SEC-04; .agents/specs/005 SRV-03).
 
 // sinkKey carries a running turn's event sender in its context.
 type sinkKey struct{}

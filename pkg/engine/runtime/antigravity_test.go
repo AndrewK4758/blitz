@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -1205,4 +1206,155 @@ func TestAntigravityGenerateContentWithoutMCPServer(t *testing.T) {
 	require.NotNil(t, fc)
 	assert.Equal(t, "read_file", fc.Name)
 	assert.Equal(t, "main.go", fc.Args["filepath"])
+}
+
+func TestAntigravityStreamingEarlyBreakAndClaudeProvider(t *testing.T) {
+	c, s := acp.NewPipePair()
+	defer func() { _ = s.Close() }()
+	cl := acp.NewClient(c)
+	defer func() { _ = cl.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	go func() {
+		// session/new
+		msg, _ := s.Receive(ctx)
+		var req acp.Request
+		_ = json.Unmarshal(msg, &req)
+		b, _ := json.Marshal(acp.Response{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result:  json.RawMessage(`{"sessionId":"claude-sess"}`),
+		})
+		_ = s.Send(ctx, b)
+
+		// session/set_model
+		msg, _ = s.Receive(ctx)
+		_ = json.Unmarshal(msg, &req)
+		assert.Equal(t, "session/set_model", req.Method)
+		b, _ = json.Marshal(acp.Response{JSONRPC: "2.0", ID: req.ID, Result: json.RawMessage(`{}`)})
+		_ = s.Send(ctx, b)
+
+		// session/prompt
+		msg, _ = s.Receive(ctx)
+		_ = json.Unmarshal(msg, &req)
+
+		// Two streamed chunks
+		_ = s.Send(ctx, []byte(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"claude-sess","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"chunk-1"}}}}`+"\n"))
+		_ = s.Send(ctx, []byte(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"claude-sess","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"chunk-2"}}}}`+"\n"))
+
+		b, _ = json.Marshal(acp.Response{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result:  json.RawMessage(`{"stopReason":"end_turn"}`),
+		})
+		_ = s.Send(ctx, b)
+	}()
+
+	m := &antigravityModel{
+		name:          "claude-acp/claude-sonnet-4-6",
+		provider:      "claude-acp",
+		skipIDEMCP:    true,
+		client:        cl,
+		sessions:      make(map[string]string),
+		systemPrompts: make(map[string]string),
+	}
+
+	req := &model.LLMRequest{
+		Contents: []*genai.Content{
+			genai.NewContentFromText("hi", genai.RoleUser),
+		},
+	}
+
+	count := 0
+	for resp, err := range m.GenerateContent(ctx, req, true) {
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		count++
+		break // early termination after first partial
+	}
+	assert.Equal(t, 1, count)
+}
+
+func TestAntigravityGetClientSocketHandshakeAndFailure(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "agysock")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// 1. Successful handshake over unix socket
+	sockOK := dir + "/ok.sock"
+	lOK, err := net.Listen("unix", sockOK)
+	require.NoError(t, err)
+	defer func() { _ = lOK.Close() }()
+
+	go func() {
+		conn, aErr := lOK.Accept()
+		if aErr != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		rd := bufio.NewReader(conn)
+		for {
+			line, rErr := rd.ReadBytes('\n')
+			if rErr != nil {
+				return
+			}
+			var req acp.Request
+			_ = json.Unmarshal(line, &req)
+			if req.ID.Num == 0 && !req.ID.IsStr {
+				continue
+			}
+			resp, _ := json.Marshal(acp.Response{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Result:  json.RawMessage(`{"protocolVersion":1,"agentInfo":{"name":"agy","version":"1.0"}}`),
+			})
+			_, _ = conn.Write(append(resp, '\n'))
+		}
+	}()
+
+	mOK := &antigravityModel{
+		name:     "antigravity/default",
+		provider: "antigravity",
+		cfg:      config.AntigravityConfig{Transport: "socket", SocketPath: sockOK},
+		toolHandler: func(ctx context.Context, call acp.ToolCall) (acp.ToolResult, error) {
+			return acp.ToolResult{CallID: call.ID}, nil
+		},
+	}
+	cl, err := mOK.getClient(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, cl)
+	// Cached on second call
+	cl2, err := mOK.getClient(ctx)
+	require.NoError(t, err)
+	assert.Same(t, cl, cl2)
+	require.NoError(t, mOK.Close())
+
+	// 2. Handshake failure over unix socket
+	sockFail := dir + "/fail.sock"
+	lFail, err := net.Listen("unix", sockFail)
+	require.NoError(t, err)
+	defer func() { _ = lFail.Close() }()
+
+	go func() {
+		conn, aErr := lFail.Accept()
+		if aErr != nil {
+			return
+		}
+		_ = conn.Close()
+	}()
+
+	mFail := &antigravityModel{
+		name:       "antigravity/default",
+		provider:   "antigravity",
+		cfg:        config.AntigravityConfig{Transport: "socket", SocketPath: sockFail},
+		procCancel: func() {},
+	}
+	_, err = mFail.getClient(ctx)
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "handshake failed")
 }

@@ -38,6 +38,8 @@ func newClaudeACPModel(_ context.Context, cfg config.ClaudeACPConfig, name strin
 	}
 	return &antigravityModel{
 		name:          name,
+		provider:      "claude-acp",
+		skipIDEMCP:    true,
 		cfg:           agCfg,
 		sessions:      make(map[string]string),
 		systemPrompts: make(map[string]string),

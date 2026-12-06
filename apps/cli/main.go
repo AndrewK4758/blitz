@@ -17,7 +17,8 @@
 // `blitz exec`), and the commands around them: doctor, config, service,
 // workers and license. It attaches to the Blitz service when one is
 // running, so the terminal and the desktop app share workspaces; --local
-// runs the workspace in-process instead (spec_020_cli).
+// runs the workspace in a private service instead (spec_020_cli;
+// .agents/specs/001 OVER-01; .agents/specs/006 CLI-01, CLI-03).
 package main
 
 import (

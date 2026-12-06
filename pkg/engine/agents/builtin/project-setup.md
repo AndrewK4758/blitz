@@ -2,6 +2,7 @@
 name: project-setup
 display_name: "Project Setup"
 description: "Sets up a workspace's agent harness: interviews the user, makes it a git repository with a fitting .gitignore and a hook that stops secrets being committed, writes .agents/AGENTS.md, its experience file and the instruction files that import it, a scratch folder, and proposes skills, support scripts, agents, rules and guardrails"
+tier: "mid"
 agency_level: "medium"
 tools:
   - list_files

@@ -72,31 +72,32 @@ func NewStdioTransport(ctx context.Context, command string, args []string, dir s
 	}, nil
 }
 
-// Send sends msg terminated by a newline.
-func (t *StdioTransport) Send(_ context.Context, msg []byte) error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.closed {
+// sendLine writes msg followed by a trailing newline if absent, guarded by mu and closed.
+func sendLine(mu *sync.Mutex, closed *bool, w io.Writer, msg []byte) error {
+	mu.Lock()
+	defer mu.Unlock()
+	if *closed {
 		return errors.New("acp transport closed")
 	}
-	if _, err := t.stdin.Write(msg); err != nil {
+	if _, err := w.Write(msg); err != nil {
 		return err
 	}
 	if len(msg) == 0 || msg[len(msg)-1] != '\n' {
-		if _, err := t.stdin.Write([]byte{'\n'}); err != nil {
+		if _, err := w.Write([]byte{'\n'}); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+// Send sends msg terminated by a newline.
+func (t *StdioTransport) Send(_ context.Context, msg []byte) error {
+	return sendLine(&t.mu, &t.closed, t.stdin, msg)
+}
+
 // Receive reads the next newline-delimited message.
 func (t *StdioTransport) Receive(_ context.Context) ([]byte, error) {
-	line, err := t.reader.ReadBytes('\n')
-	if err != nil {
-		return nil, err
-	}
-	return line, nil
+	return t.reader.ReadBytes('\n')
 }
 
 // Close terminates the transport and child process.
@@ -139,29 +140,12 @@ func NewSocketTransport(ctx context.Context, network, address string) (*SocketTr
 
 // Send sends msg over the socket connection.
 func (s *SocketTransport) Send(_ context.Context, msg []byte) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return errors.New("acp transport closed")
-	}
-	if _, err := s.conn.Write(msg); err != nil {
-		return err
-	}
-	if len(msg) == 0 || msg[len(msg)-1] != '\n' {
-		if _, err := s.conn.Write([]byte{'\n'}); err != nil {
-			return err
-		}
-	}
-	return nil
+	return sendLine(&s.mu, &s.closed, s.conn, msg)
 }
 
 // Receive reads the next message from the socket.
 func (s *SocketTransport) Receive(_ context.Context) ([]byte, error) {
-	line, err := s.reader.ReadBytes('\n')
-	if err != nil {
-		return nil, err
-	}
-	return line, nil
+	return s.reader.ReadBytes('\n')
 }
 
 // Close closes the underlying socket.
@@ -195,20 +179,7 @@ func NewPipePair() (*PipeTransport, *PipeTransport) {
 
 // Send writes msg to the pipe.
 func (p *PipeTransport) Send(_ context.Context, msg []byte) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed {
-		return errors.New("acp transport closed")
-	}
-	if _, err := p.w.Write(msg); err != nil {
-		return err
-	}
-	if len(msg) == 0 || msg[len(msg)-1] != '\n' {
-		if _, err := p.w.Write([]byte{'\n'}); err != nil {
-			return err
-		}
-	}
-	return nil
+	return sendLine(&p.mu, &p.closed, p.w, msg)
 }
 
 // Receive reads the next message from the pipe.

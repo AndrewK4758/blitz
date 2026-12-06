@@ -77,7 +77,11 @@ func (m *imageModel) Name() string { return m.inner.Name() }
 
 func (m *imageModel) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
 	if req != nil && len(req.Contents) > 0 {
-		pruned := pruneRequestContents(req.Contents)
+		pruned := req.Contents
+		if !isPrunedRequest(ctx) {
+			pruned = pruneRequestContents(req.Contents)
+			ctx = withPrunedRequest(ctx)
+		}
 		if images.HasRefs(pruned) {
 			up := m.media.uploader()
 			expanded, err := images.Expand(ctx, pruned, m.media.storeOf(), mediaPolicy(acceptedFor(m.inner, up != nil)), up)

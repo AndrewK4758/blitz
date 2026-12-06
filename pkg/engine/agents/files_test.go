@@ -71,7 +71,7 @@ func TestModelSettingsChecks(t *testing.T) {
 		{"max_tokens zero", "max_tokens: 0", "max_tokens"},
 		{"negative thinking budget", "thinking_budget: -1", "thinking_budget"},
 		{"unknown effort", "effort: huge", "effort"},
-		{"xhigh is max", "effort: xhigh", ""},
+		{"xhigh preserved", "effort: xhigh", ""},
 		{"in range", "temperature: 0\ntop_p: 1\nmax_tokens: 1\nthinking_budget: 0", ""},
 	}
 	for _, c := range cases {
@@ -82,8 +82,8 @@ func TestModelSettingsChecks(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			if c.name == "xhigh is max" {
-				assert.Equal(t, "max", spec.Effort)
+			if c.name == "xhigh preserved" {
+				assert.Equal(t, "xhigh", spec.Effort)
 			}
 		})
 	}

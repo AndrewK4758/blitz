@@ -15,7 +15,8 @@
 
 # Writes THIRD_PARTY_NOTICES from what the programs actually link: the Go
 # modules in blitz, blitzd and the desktop app (build tools left out), and
-# the npm packages bundled into the desktop app's page. --check (CI) fails
+# the npm packages bundled into the desktop app's page (.agents/specs/002
+# TOOL-06). --check (CI) fails
 # if the committed file is out of date or a license isn't accepted.
 #   tools/third_party_notices.sh [--check]
 set -euo pipefail

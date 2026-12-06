@@ -15,16 +15,19 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"strings"
 	"sync/atomic"
 
 	"github.com/retail-cortex/blitz/pkg/api"
 	"github.com/retail-cortex/blitz/pkg/engine/audit"
+	"github.com/retail-cortex/blitz/pkg/engine/tiers"
 	"github.com/retail-cortex/blitz/pkg/engine/tools"
 	"github.com/retail-cortex/blitz/pkg/i18n"
 	"github.com/retail-cortex/blitz/pkg/observability"
@@ -104,15 +107,20 @@ func repeatedRefusal(ctx context.Context, tool string, args map[string]any) map[
 // values into the request's messages.
 func (e *Engine) beforeModel(ctx agent.Context, req *model.LLMRequest) (*model.LLMResponse, error) {
 	for st := stateFrom(ctx); st != nil; st = st.parent {
-		if st.maxTurns > 0 {
-			if n := st.turns.Add(1); n > int64(st.maxTurns) {
-				return nil, fmt.Errorf("%w (%d model calls)", api.ErrMaxTurns, st.maxTurns)
-			}
+		n := st.turns.Add(1)
+		if st.maxTurns > 0 && n > int64(st.maxTurns) {
+			return nil, fmt.Errorf("%w (%d model calls)", api.ErrMaxTurns, st.maxTurns)
 		}
 	}
 	if req != nil {
-		filterRequestTools(stateFrom(ctx), req)
-		req.Contents = pruneRequestContents(req.Contents)
+		sessionID := cmp.Or(ctx.SessionID(), e.sessionOf(ctx))
+		cut := e.pruneCutFor(sessionID, len(req.Contents))
+		req.Contents = pruneRequestContentsBefore(req.Contents, cut)
+		if st := stateFrom(ctx); st != nil {
+			st.pruned.Store(true)
+		}
+		req.Contents = e.maybeEscalateBudget(ctx, req.Contents)
+		req.Contents = e.edgeCompress(ctx, req.Contents)
 		req.Contents = e.optimize(ctx, req.Contents)
 		if e.toolReg != nil {
 			e.toolReg.Workspace().Reads().Shown(ctx, req.Contents)
@@ -229,6 +237,13 @@ func (e *Engine) afterModel(ctx agent.Context, resp *model.LLMResponse, respErr 
 	o, _ := originOf(resp)
 	c := Charge{Session: id, Purpose: api.PurposeTurn, Model: served, Origin: o, Usage: resp.UsageMetadata, CacheWrites: writes}
 	st := stateFrom(ctx)
+	tier := activeTierFrom(ctx)
+	if st != nil && st.promotedToFrontier.Load() {
+		tier = tiers.Frontier
+	}
+	if tier != "" {
+		observability.RecordTierCall(ctx, tier, ctx.AgentName(), served)
+	}
 	if st != nil && st.taskID != "" {
 		c.Task, c.Purpose = st.taskID, api.PurposeTask // its cost cap counts its own
 	}
@@ -237,7 +252,16 @@ func (e *Engine) afterModel(ctx agent.Context, resp *model.LLMResponse, respErr 
 		e.usage.Charge(ctx, c) // no session to keep it in
 		return nil, nil
 	}
-	e.charge(ctx, c)
+	call := e.charge(ctx, c)
+	// Accumulate task-level model calls and USD cost up the parent chain
+	// without double-counting session billing (Implements: TIER-13).
+	microUSD := int64(math.Round(call.Usage.CostUSD * 1e6))
+	for cur := st; cur != nil; cur = cur.parent {
+		cur.modelCalls.Add(1)
+		if microUSD > 0 {
+			cur.costMicroUSD.Add(microUSD)
+		}
+	}
 	return nil, nil
 }
 
@@ -412,8 +436,16 @@ func (e *Engine) afterTool(ctx agent.Context, t tool.Tool, args, result map[stri
 	}
 	if entry.Decision != "ok" {
 		entry.Args = args
-	} else if !PlanAllows(t.Name()) {
-		clearFailures(ctx) // a successful state-changing call resets the churn breaker (HE-07a)
+	} else {
+		if st := stateFrom(ctx); st != nil && isFileWriteTool(t.Name()) {
+			st.wroteFiles.Store(true)
+		}
+		if !PlanAllows(t.Name()) {
+			clearFailures(ctx) // a successful state-changing call resets the churn breaker (HE-07a)
+			if st := stateFrom(ctx); st != nil {
+				st.tierFailures.Store(0) // reset deterministic failure streak (TIER-05)
+			}
+		}
 	}
 	e.toolReg.Hooks().Audit().LogContext(ctx, entry)
 	out := result
@@ -449,6 +481,21 @@ func (e *Engine) afterTool(ctx agent.Context, t tool.Tool, args, result map[stri
 			}
 			out["repeated_failure"] = fmt.Sprintf("This exact call has now failed %d times in this turn with the same error. Don't make it again: read the error, then change the call, try another way, or ask the user.", n)
 			changed = true
+		}
+		// Confidence-based waterfall escalation on deterministic tool/command
+		// failures (.agents/specs/009 TIER-05, TIER-13).
+		if st := stateFrom(ctx); st != nil {
+			st.taskToolFailures.Add(1)
+			fails := st.tierFailures.Add(1)
+			st.recordFailure(formatFailureSummary(t.Name(), args, entry.Error, entry.Detail))
+			if diag := e.maybeEscalateFailures(ctx, st, fails); diag != "" {
+				out = maps.Clone(out)
+				if out == nil {
+					out = map[string]any{}
+				}
+				out["frontier_escalation"] = diag
+				changed = true
+			}
 		}
 	}
 	if text, ok := e.hookContext.LoadAndDelete(id); ok && id != "" {

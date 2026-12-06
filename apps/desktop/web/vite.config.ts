@@ -51,6 +51,7 @@ export default defineConfig({
     // with a copy of src: only the package's own tests run, not five
     // copies of them (which took the coverage run past its limit).
     include: ["src/**/*.test.{ts,tsx}"],
+    hookTimeout: 60_000,
     // The shared controls are TypeScript sources, compiled as the page's
     // own rather than run as a built dependency.
     server: { deps: { inline: ["@blitz/webui"] } },

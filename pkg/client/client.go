@@ -552,6 +552,55 @@ func optimizerSettings(m *pb.OptimizerSettings) api.OptimizerSettings {
 	return api.OptimizerSettings{Enabled: m.GetEnabled(), Mode: m.GetMode(), MaxToolTokens: int(m.GetMaxToolTokens()), StripFiller: m.GetStripFiller()}
 }
 
+// SessionTiers is conversation id's resolved model tiering settings
+// (SessionService.GetSessionTiers; Implements: TIER-10).
+func (r *Remote) SessionTiers(ctx context.Context, id string) (api.TierSettings, error) {
+	res, err := r.sessions.GetSessionTiers(ctx, connect.NewRequest(&pb.GetSessionTiersRequest{Workspace: r.dir, SessionId: id}))
+	if err != nil {
+		return api.TierSettings{}, fromAPI(err)
+	}
+	return tierSettings(res.Msg.Settings), nil
+}
+
+// SetSessionTiers replaces conversation id's model tiering settings
+// (SessionService.SetSessionTiers; Implements: TIER-10).
+func (r *Remote) SetSessionTiers(ctx context.Context, id string, t api.TierSettings) (api.TierSettings, error) {
+	msg := &pb.TierSettings{
+		Enabled:               t.Enabled,
+		Lightweight:           t.Lightweight,
+		Mid:                   t.Mid,
+		Frontier:              t.Frontier,
+		Escalate:              t.Escalate,
+		EscalateAfterFailures: int32(t.EscalateAfterFailures),
+		EscalateBudgetPct:     int32(t.EscalateBudgetPct),
+		EdgeCompress:          t.EdgeCompress,
+		EdgeCompressBytes:     int32(t.EdgeCompressBytes),
+		VerifyDiff:            t.VerifyDiff,
+		DynamicEffort:         t.DynamicEffort,
+	}
+	res, err := r.sessions.SetSessionTiers(ctx, connect.NewRequest(&pb.SetSessionTiersRequest{Workspace: r.dir, SessionId: id, Settings: msg}))
+	if err != nil {
+		return api.TierSettings{}, fromAPI(err)
+	}
+	return tierSettings(res.Msg.Settings), nil
+}
+
+func tierSettings(m *pb.TierSettings) api.TierSettings {
+	return api.TierSettings{
+		Enabled:               m.GetEnabled(),
+		Lightweight:           m.GetLightweight(),
+		Mid:                   m.GetMid(),
+		Frontier:              m.GetFrontier(),
+		Escalate:              m.GetEscalate(),
+		EscalateAfterFailures: int(m.GetEscalateAfterFailures()),
+		EscalateBudgetPct:     int(m.GetEscalateBudgetPct()),
+		EdgeCompress:          m.GetEdgeCompress(),
+		EdgeCompressBytes:     int(m.GetEdgeCompressBytes()),
+		VerifyDiff:            m.GetVerifyDiff(),
+		DynamicEffort:         m.GetDynamicEffort(),
+	}
+}
+
 // PreviewSessionModel says what moving conversation id to ref would mean
 // (SessionService.PreviewSessionModel).
 func (r *Remote) PreviewSessionModel(ctx context.Context, id, ref string) (api.ModelPreview, error) {

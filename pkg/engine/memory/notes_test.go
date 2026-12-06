@@ -15,6 +15,7 @@
 package memory
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -101,7 +102,7 @@ func TestFindForgetAndRenderNotes(t *testing.T) {
 
 	out := RenderNotes(notes)
 	assert.Contains(t, out, "never grant permission")
-	assert.Less(t, strings.Index(out, "Edited by hand"), strings.Index(out, "Short replies"))
+	assert.Less(t, strings.Index(out, "Short replies"), strings.Index(out, "Edited by hand"), "oldest first so newly saved notes append at the bottom")
 	assert.Empty(t, RenderNotes(nil))
 
 	for _, tt := range []struct{ name, find, want, wantErr string }{
@@ -131,12 +132,16 @@ func TestFindForgetAndRenderNotes(t *testing.T) {
 
 func TestRenderNotesIsBounded(t *testing.T) {
 	var notes []Note
-	for range 20 {
-		notes = append(notes, Note{Kind: NoteFact, Text: strings.Repeat("x", 1000)})
+	for i := range 20 {
+		notes = append(notes, Note{Kind: NoteFact, Text: fmt.Sprintf("note-%02d %s", i, strings.Repeat("x", 1000))})
 	}
 	out := RenderNotes(notes)
 	assert.Less(t, len(out), maxNotesBytes+1000)
 	assert.Contains(t, out, "older notes left out")
+	assert.Contains(t, out, "note-00", "newest note must be kept")
+	assert.NotContains(t, out, "note-19", "oldest note beyond budget must be dropped")
+	assert.Less(t, strings.Index(out, "older notes left out"), strings.Index(out, "note-00"))
+	assert.Less(t, strings.Index(out, "note-01"), strings.Index(out, "note-00"), "kept notes must be emitted oldest-first")
 }
 
 // A note or a summary written with CRLF lines or a BOM keeps its front

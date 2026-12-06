@@ -17,7 +17,7 @@ load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
 load("@rules_pkg//pkg:zip.bzl", "pkg_zip")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
-# The release archives: blitz and blitzd (which `blitz service install`
+# The release archives (.agents/specs/001 OVER-05): blitz and blitzd (which `blitz service install`
 # expects beside it) for each platform, with blz (a link to blitz) where
 # links exist, and the README, the license, the notice and the
 # third-party notices. Built on any machine

@@ -34,7 +34,10 @@ type AgentMetadata struct {
 	Description  string   `yaml:"description"`
 	Tools        []string `yaml:"tools"`
 	DefaultModel string   `yaml:"default_model,omitempty"`
-	AgencyLevel  string   `yaml:"agency_level,omitempty"`
+	// Tier is the agent's model complexity tier when model tiering is enabled:
+	// lightweight, mid, or frontier; inert when tiering is off (Implements: TIER-02).
+	Tier        string `yaml:"tier,omitempty"`
+	AgencyLevel string `yaml:"agency_level,omitempty"`
 	// PermissionMode is the mode it runs in through invoke_agent: default,
 	// plan, accept-edits, dont-ask or bypass ("": the workspace's). A
 	// project's agent may only tighten until the project is trusted, and
@@ -92,6 +95,9 @@ func (m AgentMetadata) Check() error {
 	if m.AgencyLevel != "" && !slices.Contains(AgencyLevels, m.AgencyLevel) {
 		return fmt.Errorf("agency_level: %q (one of %s)", m.AgencyLevel, strings.Join(AgencyLevels, ", "))
 	}
+	if m.Tier != "" && !ValidTier(m.Tier) {
+		return fmt.Errorf("tier: %q (one of %s)", m.Tier, strings.Join(Tiers, ", "))
+	}
 	if m.PermissionMode != "" {
 		if _, err := api.ParsePermissionMode(m.PermissionMode); err != nil {
 			return fmt.Errorf("permission_mode: %w", err)
@@ -138,6 +144,19 @@ func (m AgentMetadata) Check() error {
 
 // AgencyLevels are the agency levels an agent may declare.
 var AgencyLevels = []string{"low", "medium", "high", "extreme"}
+
+// Model complexity tiers an agent spec may declare (Implements: TIER-02).
+const (
+	TierLightweight = "lightweight"
+	TierMid         = "mid"
+	TierFrontier    = "frontier"
+)
+
+// Tiers are the model complexity tiers an agent may declare (Implements: TIER-02).
+var Tiers = []string{TierLightweight, TierMid, TierFrontier}
+
+// ValidTier reports whether t names a valid model complexity tier (Implements: TIER-02).
+func ValidTier(t string) bool { return slices.Contains(Tiers, t) }
 
 // AgentSpec represents a parsed agent specification with frontmatter and markdown body.
 type AgentSpec struct {

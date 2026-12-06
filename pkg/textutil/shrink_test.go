@@ -62,4 +62,7 @@ func TestEstimateTokens(t *testing.T) {
 	assert.Equal(t, 0, EstimateTokens(""))
 	assert.Equal(t, 1, EstimateTokens("abc"))
 	assert.Equal(t, 2, EstimateTokens("abcdefgh"))
+	assert.Equal(t, 0, EstimateTokensN(-4))
+	assert.Equal(t, 0, EstimateTokensN(0))
+	assert.Equal(t, 3, EstimateTokensN(10))
 }

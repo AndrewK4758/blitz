@@ -101,3 +101,15 @@ func TestSkillIndex(t *testing.T) {
 	cfg.Skills.Enabled = false
 	assert.Empty(t, eng.skillIndex("blitz"))
 }
+
+func TestRunStateChildInheritsConversationModel(t *testing.T) {
+	convLLM := NewMockLLM("conversation-model")
+	parent := &runState{
+		sessionID:         "sess-1",
+		conversationModel: convLLM,
+	}
+	child := parent.child(10)
+	assert.Equal(t, "sess-1", child.sessionID)
+	assert.Same(t, convLLM, child.conversationModel)
+	assert.Equal(t, 10, child.maxTurns)
+}

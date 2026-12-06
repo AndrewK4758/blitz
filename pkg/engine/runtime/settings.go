@@ -21,10 +21,14 @@ import (
 	"iter"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/retail-cortex/blitz/pkg/config"
 	"github.com/retail-cortex/blitz/pkg/engine/agents"
 	"github.com/retail-cortex/blitz/pkg/modelfacts"
+	"github.com/retail-cortex/blitz/pkg/observability"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/adk/v2/model"
 	"google.golang.org/genai"
 )
@@ -78,7 +82,7 @@ func (m *settingsModel) Name() string { return m.inner.Name() }
 func (m *settingsModel) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
 	o := m.origin()
 	back := namesBack(req)
-	req = adaptRequest(o, req)
+	req = adaptRequestWithPrune(o, req, !isPrunedRequest(ctx))
 	if m.info().Tools != ToolsNone { // a model that can't call tools gets none of its provider's either (CA-80, CA-103)
 		req = withProviderTools(req, providerToolsToUse(ctx, o, req))
 	}
@@ -111,15 +115,30 @@ func (m *settingsModel) GenerateContent(ctx context.Context, req *model.LLMReque
 	if own, has := ctx.Value(agentSettingsKey{}).(config.ModelSettings); has { // the agent's own win
 		s, ok = overlay(s, own), true
 	}
+	info := m.info()
+	if req != nil && s.ReasoningEffort == nil && s.ThinkingBudget == nil {
+		// Dynamic effort dialing when tiering is enabled and no explicit effort
+		// or thinking_budget was configured (Implements: TIER-12).
+		if dyn := dynamicEffortFor(ctx, info, req); dyn != "" {
+			s.ReasoningEffort = &dyn
+			ok = true
+			if span := trace.SpanFromContext(ctx); span.IsRecording() {
+				span.AddEvent("effort.dynamic", trace.WithAttributes(
+					attribute.String("effort", dyn),
+					attribute.String("tier", activeTierFrom(ctx)),
+					attribute.String("model", info.Name),
+				))
+			}
+		}
+	}
 	if ok && req != nil {
 		req = m.apply(ctx, req, s)
 		if s.ReasoningEffort != nil && SettingSupported(m.provider, m.inner.Name(), "reasoning_effort") {
 			// The exact level, for adapters with more levels than genai's
-			// (Anthropic's max).
+			// (Anthropic's xhigh/max).
 			ctx = context.WithValue(ctx, effortKey{}, *s.ReasoningEffort)
 		}
 	}
-	info := m.info()
 	req = withThoughts(m.provider, info, req)
 	req, stream = applyFacts(info, req, stream)
 	return func(yield func(*model.LLMResponse, error) bool) {
@@ -132,6 +151,8 @@ func (m *settingsModel) GenerateContent(ctx context.Context, req *model.LLMReque
 		for attempt := 0; ; attempt++ {
 			var learned *modelfacts.Fact
 			answered := false
+			callStart := time.Now()
+			ttftRecorded := false
 			gen := func(req *model.LLMRequest) iter.Seq2[*model.LLMResponse, error] {
 				return m.inner.GenerateContent(ctx, req, stream)
 			}
@@ -148,6 +169,10 @@ func (m *settingsModel) GenerateContent(ctx context.Context, req *model.LLMReque
 					}
 				}
 				answered = true
+				if resp != nil && !ttftRecorded {
+					ttftRecorded = true
+					observability.RecordTTFT(ctx, info.Name, time.Since(callStart))
+				}
 				switch m.provider {
 				case "gemini":
 					geminiProviderTools(o, resp)
@@ -341,10 +366,11 @@ func effortFrom(ctx context.Context) string {
 	return e
 }
 
-// thinkingLevels maps Blitz's efforts to genai's levels, which stop at high.
+// thinkingLevels maps Blitz's efforts to genai's levels, which stop at high
+// (Implements: TIER-12).
 var thinkingLevels = map[string]genai.ThinkingLevel{
 	"minimal": genai.ThinkingLevelMinimal, "low": genai.ThinkingLevelLow, "medium": genai.ThinkingLevelMedium,
-	"high": genai.ThinkingLevelHigh, "max": genai.ThinkingLevelHigh,
+	"high": genai.ThinkingLevelHigh, "xhigh": genai.ThinkingLevelHigh, "max": genai.ThinkingLevelHigh,
 }
 
 // SettingApplies reports whether a model accepts a setting with the value
@@ -354,8 +380,9 @@ func SettingApplies(provider, modelName, key string, s config.ModelSettings) boo
 	if !SettingSupported(provider, modelName, key) {
 		return false
 	}
-	if key == "thinking_budget" && provider == "anthropic" && s.ThinkingBudget != nil && *s.ThinkingBudget == 0 {
-		return !alwaysThinks(modelName)
+	if key == "thinking_budget" && s.ThinkingBudget != nil && *s.ThinkingBudget == 0 {
+		api, _ := wireAPIFor(provider, modelName)
+		return builtinInfo(api, canonicalModel(modelName)).Thinking != ThinkingAlways
 	}
 	return true
 }
@@ -363,26 +390,30 @@ func SettingApplies(provider, modelName, key string, s config.ModelSettings) boo
 // SettingSupported reports whether a model of provider accepts a
 // [model_settings] key. Unsupported settings are left out of requests.
 func SettingSupported(provider, modelName, key string) bool {
-	switch provider {
-	case "openai", "ollama", "api":
-		// The Responses API has no seed; a thinking budget only chooses
-		// between no reasoning (0) and medium.
-		return key != "seed"
-	case "anthropic":
-		switch key {
-		case "max_tokens":
-			return true
-		case "temperature":
-			return supportsSampling(modelName)
-		case "reasoning_effort":
-			return supportsEffort(modelName)
-		case "thinking_budget":
-			return supportsThinking(modelName)
-		}
-		return false // no seed; top_p isn't mapped (some models reject it with temperature)
-	case "gemini":
-		// Thinking levels came with Gemini 3; earlier models take a budget.
-		return key != "reasoning_effort" || !strings.HasPrefix(strings.TrimPrefix(modelName, "models/"), "gemini-2")
+	api, known := wireAPIFor(provider, modelName)
+	if !known {
+		return true
 	}
-	return true
+	info := builtinInfo(api, canonicalModel(modelName))
+	switch key {
+	case "max_tokens":
+		return true
+	case "seed":
+		return api == "gemini"
+	case "temperature":
+		return info.Sampling
+	case "top_p":
+		return api != "anthropic" && info.Sampling
+	case "reasoning_effort":
+		if info.Guess(factContext) && api == "openai" {
+			return true
+		}
+		return info.Effort
+	case "thinking_budget":
+		if info.Guess(factContext) && api == "openai" {
+			return true
+		}
+		return info.Thinking != ThinkingNone
+	}
+	return false
 }
