@@ -45,6 +45,7 @@ export interface ShelfKeyContext {
   readOnly?: string;
   externalRoots?: readonly ExternalRootInfo[];
   isPathReadOnly?: (path: string) => boolean;
+  isPathLocked?: (path: string) => boolean;
 }
 
 /**
@@ -52,7 +53,7 @@ export interface ShelfKeyContext {
  * renaming, and type-to-find in the Files shelf tree.
  */
 export function handleShelfKeyDown(ev: React.KeyboardEvent, ctx: ShelfKeyContext): void {
-  const { naming, shown, selected, picked, clip, tree, anchor, list, typed, selection, setSelected, setLead, setPicked, setNaming, setClip, toggle, onOpen, remove, paste, duplicate, readOnly = "", externalRoots = [], isPathReadOnly = () => false } = ctx;
+  const { naming, shown, selected, picked, clip, tree, anchor, list, typed, selection, setSelected, setLead, setPicked, setNaming, setClip, toggle, onOpen, remove, paste, duplicate, readOnly = "", externalRoots = [], isPathReadOnly = () => false, isPathLocked = isPathReadOnly } = ctx;
   if (naming || (ev.target as HTMLElement).tagName === "INPUT") return;
   const i = shown.findIndex((r) => r.entry.path === selected || r.chain?.some((c) => c.path === selected));
   const cur = shown[i];
@@ -97,13 +98,13 @@ export function handleShelfKeyDown(ev: React.KeyboardEvent, ctx: ShelfKeyContext
       if (row) (isFolder(row) ? void toggle(row) : onOpen(row.path));
       break;
     case ev.key === "F2":
-      if (!readOnly && row && !isExternalRootHeader(row.path, externalRoots) && !isPathReadOnly(row.path)) {
+      if (!readOnly && row && !isExternalRootHeader(row.path, externalRoots) && !isPathLocked(row.path)) {
         setNaming({ kind: "rename", path: row.path });
       }
       break;
     case ev.key === "Delete" || (ev.key === "Backspace" && ev.metaKey): {
       const sel = selection();
-      if (!readOnly && sel.length > 0 && sel.every((p) => !isExternalRootHeader(p, externalRoots) && !isPathReadOnly(p))) {
+      if (!readOnly && sel.length > 0 && sel.every((p) => !isExternalRootHeader(p, externalRoots) && !isPathLocked(p))) {
         void remove(sel);
       }
       break;
@@ -121,7 +122,7 @@ export function handleShelfKeyDown(ev: React.KeyboardEvent, ctx: ShelfKeyContext
     }
     case mod && ev.key.toLowerCase() === "x": {
       const sel = selection();
-      if (readOnly || sel.length === 0 || sel.some((p) => isExternalRootHeader(p, externalRoots) || isPathReadOnly(p))) return;
+      if (readOnly || sel.length === 0 || sel.some((p) => isExternalRootHeader(p, externalRoots) || isPathLocked(p))) return;
       setClip({ paths: sel, cut: true });
       break;
     }

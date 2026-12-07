@@ -255,4 +255,52 @@ func TestFileServiceExternalRootsMetadataAndTools(t *testing.T) {
 		Path:      extROSlash + "/docs/notes.md",
 	}))
 	assert.Error(t, err)
+
+	// 8. TerminalService preserves external folder dirs across OpenTerminal and ListTerminals,
+	// while keeping out-of-workspace dirs empty.
+	terms := pb.NewTerminalServiceClient(http.DefaultClient, srv.URL)
+	openTerm, err := terms.OpenTerminal(ctx, connect.NewRequest(&pb.OpenTerminalRequest{
+		Workspace: wsDir,
+		Dir:       extROSlash + "/docs",
+		Cols:      80,
+		Rows:      24,
+	}))
+	if err == nil {
+		assert.Equal(t, extROSlash+"/docs", openTerm.Msg.Terminal.Dir)
+		listedTerms, lerr := terms.ListTerminals(ctx, connect.NewRequest(&pb.ListTerminalsRequest{Workspace: wsDir}))
+		require.NoError(t, lerr)
+		require.NotEmpty(t, listedTerms.Msg.Terminals)
+		assert.Equal(t, extROSlash+"/docs", listedTerms.Msg.Terminals[0].Dir)
+		_, _ = terms.CloseTerminal(ctx, connect.NewRequest(&pb.CloseTerminalRequest{Workspace: wsDir, Id: openTerm.Msg.Terminal.Id}))
+	}
+
+	// DeleteFile(undoable=true) on external RO in workspace-trash mode returns READ_ONLY (not FAILED_PRECONDITION).
+	wsDir2 := t.TempDir()
+	sw := New(func(openCtx context.Context, dir string) (*engine.Workspace, error) {
+		cfg := config.DefaultConfig()
+		cfg.Tools.WorkspaceDir = dir
+		cfg.Tools.Trash = config.TrashWorkspace
+		cfg.Session.StorageDir = t.TempDir()
+		cfg.Tools.ApprovalsFile = filepath.Join(t.TempDir(), "approvals.json")
+		cfg.Images.Dir = t.TempDir()
+		cfg.Search.Enabled = false
+		cfg.Sandbox.ReadOnlyPaths = []string{extRO}
+		return engine.Open(openCtx, cfg, engine.Options{
+			Model: runtime.NewMockLLM("gemini-3.8-flash", genai.NewContentFromText("ok", genai.RoleModel)),
+		})
+	})
+	srvW := httptest.NewServer(sw.Handler())
+	t.Cleanup(func() {
+		srvW.Close()
+		sw.Close()
+	})
+	filesW := pb.NewFileServiceClient(http.DefaultClient, srvW.URL)
+	_, err = filesW.DeleteFile(ctx, connect.NewRequest(&pb.DeleteFileRequest{
+		Workspace: wsDir2,
+		Path:      extROSlash + "/docs/notes.md",
+		Undoable:  true,
+	}))
+	code, info = errorReason(t, err)
+	assert.Equal(t, connect.CodeFailedPrecondition, code)
+	assert.Equal(t, "READ_ONLY", info.Reason)
 }

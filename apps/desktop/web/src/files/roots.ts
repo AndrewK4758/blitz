@@ -37,7 +37,7 @@ export function isDriveRoot(p: string): boolean {
 
 /** Whether p is an absolute POSIX, Windows drive, or UNC path. */
 export function isAbsPath(p: string): boolean {
-  return p.startsWith("/") || /^[A-Za-z]:[\\/]/.test(p) || p.startsWith("//");
+  return p.startsWith("/") || /^[A-Za-z]:[\\/]/.test(p) || p.startsWith("//") || p.startsWith("\\\\");
 }
 
 function hasDrive(p: string): boolean {
@@ -118,6 +118,18 @@ export function isReadOnlyRoot(p: string, roots: readonly ExternalRootInfo[]): b
 export function filterNonNestedRoots<T extends { path: string }>(workspaceDir: string, roots: readonly T[]): T[] {
   if (!workspaceDir) return [...roots];
   return roots.filter((r) => !isWithinRoot(r.path, workspaceDir));
+}
+
+/** Filters out external roots already nested beneath another external root so top-level shelf sections never duplicate. */
+export function topLevelExternalRoots<T extends { path: string }>(roots: readonly T[]): T[] {
+  return roots.filter((r) => {
+    const nr = normalizeSlash(r.path);
+    return !roots.some((o) => {
+      const no = normalizeSlash(o.path);
+      const same = hasDrive(nr) || hasDrive(no) ? nr.toLowerCase() === no.toLowerCase() : nr === no;
+      return !same && isWithinRoot(nr, no);
+    });
+  });
 }
 
 /** Resolves a primary-relative or canonical external path to an absolute OS path for desktop host IPC. */

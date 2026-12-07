@@ -494,7 +494,7 @@ func (s fileSource) Read(_ context.Context, ref string) (search.Doc, error) {
 	if table.IsTable(ref) {
 		return s.w.readTableHead(s.root, ref)
 	}
-	data, err := s.w.readFileCapped(s.root, ref, s.w.settings().Tools.MaxFileSizeBytes)
+	data, err := s.w.readFileCapped(s.root, ref, s.w.maxFileSizeBytes())
 	if err != nil {
 		return search.Doc{}, err
 	}
@@ -609,7 +609,7 @@ func (s documentSource) List(ctx context.Context) ([]search.Item, error) {
 }
 
 func (s documentSource) Read(ctx context.Context, ref string) (search.Doc, error) {
-	data, err := s.w.readFileCapped(s.root, ref, s.w.settings().Tools.MaxFileSizeBytes)
+	data, err := s.w.readFileCapped(s.root, ref, s.w.maxFileSizeBytes())
 	if err != nil {
 		return search.Doc{}, err
 	}

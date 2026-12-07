@@ -21,7 +21,7 @@ import (
 )
 
 func isAbsExternalRef(p string) bool {
-	if strings.HasPrefix(p, "/") {
+	if strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\\`) {
 		return true
 	}
 	return len(p) >= 3 &&

@@ -68,8 +68,14 @@ func (x *Index) Stats() Stats {
 			}
 		}
 	}
+	allowedDocs := 0
+	for _, d := range g.docs {
+		if x.isAllowed(d.source, d.ref) {
+			allowedDocs++
+		}
+	}
 	return Stats{
-		Docs:           g.docCount,
+		Docs:           allowedDocs,
 		Nodes:          nodes,
 		Edges:          edges,
 		Communities:    allowedComms,

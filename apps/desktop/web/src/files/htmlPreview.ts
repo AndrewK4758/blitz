@@ -49,12 +49,22 @@ export function resolveRef(page: string, ref: string, externalRoots: readonly (s
   }
   const docRel = extRoot ? relInRoot(page, extRoot) : page;
   const parts = docRel.split("/").slice(0, -1);
-  for (const p of ref.split(/[?#]/)[0].split("/")) {
-    if (p === "" || p === ".") continue;
-    if (p === "..") {
+  for (const rawSeg of ref.split(/[?#]/)[0].split("/")) {
+    let seg: string;
+    try {
+      seg = decodeURIComponent(rawSeg);
+    } catch {
+      return "";
+    }
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") {
       if (!parts.length) return "";
       parts.pop();
-    } else parts.push(decodeURIComponent(p));
+    } else if (seg.includes("/") || seg.includes("\\")) {
+      return "";
+    } else {
+      parts.push(seg);
+    }
   }
   if (!parts.length) return "";
   return extRoot ? joinPath(extRoot, parts.join("/")) : parts.join("/");

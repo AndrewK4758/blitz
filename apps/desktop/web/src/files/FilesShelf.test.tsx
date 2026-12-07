@@ -471,4 +471,43 @@ describe("FilesShelf external directories", () => {
     expect(row("/ext/ro")).toBeNull();
     expect(row("/ext/rw")).not.toBeNull();
   });
+
+  it("renders nested external roots without duplicate rows and locks ancestor folders with RO descendants", async () => {
+    await mountExternal();
+    fs.externalRoots.push({ path: "/ext/ro/sub-rw", readOnly: false });
+    fs.tree.set("/ext/ro", [{ name: "sub-rw", kind: fs.FOLDER, readOnly: false }]);
+    fs.tree.set("/ext/ro/sub-rw", [{ name: "inside.ts", kind: fs.FILE, readOnly: false }]);
+    fs.tree.set("parent", [
+      { name: "vendor-ro", kind: fs.FOLDER, readOnly: true },
+      { name: "note.txt", kind: fs.FILE, readOnly: false },
+    ]);
+    fs.tree.set("", [
+      { name: "parent", kind: fs.FOLDER },
+      { name: "x.md", kind: fs.FILE },
+    ]);
+    act(() => configChanged({ dir: "/w" }));
+    await settle();
+
+    // Expanding /ext/ro renders /ext/ro/sub-rw exactly once (no duplicate depth-0 section).
+    act(() => row("/ext/ro")!.click());
+    await settle();
+    expect(host!.querySelectorAll('[data-path="/ext/ro/sub-rw"]')).toHaveLength(1);
+
+    // Expanding parent loads vendor-ro (readOnly=true); deleting/renaming/cutting parent is blocked, while New file works.
+    act(() => row("parent")!.click());
+    await settle();
+    const treeEl = host!.querySelector<HTMLElement>('[role="tree"]')!;
+    act(() => void treeEl.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true })));
+    act(() => void treeEl.dispatchEvent(new KeyboardEvent("keydown", { key: "F2", bubbles: true })));
+    await settle();
+    expect(fs.deletes).toEqual([]);
+    expect(host!.querySelector(".tree-input")).toBeNull();
+
+    act(() => row("parent")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 10, clientY: 10 })));
+    await settle();
+    const labels = menuLabels();
+    expect(labels.some((s) => s.includes(t("desktop.files.new_file")))).toBe(true);
+    expect(labels.some((s) => s.includes(t("desktop.files.delete")))).toBe(false);
+    expect(labels.some((s) => s.includes(t("desktop.files.rename")))).toBe(false);
+  });
 });

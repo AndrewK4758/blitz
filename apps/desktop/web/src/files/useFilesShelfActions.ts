@@ -62,6 +62,7 @@ export function useFilesShelfActions({
   readOnly = "",
   externalRoots = [],
   isPathReadOnly = () => false,
+  isPathLocked = isPathReadOnly,
 }: {
   dir: string;
   tree: Tree;
@@ -84,6 +85,7 @@ export function useFilesShelfActions({
   readOnly?: string;
   externalRoots?: readonly ExternalRootInfo[];
   isPathReadOnly?: (path: string) => boolean;
+  isPathLocked?: (path: string) => boolean;
 }) {
   const targetFolder = () => {
     if (!selected) return "";
@@ -111,7 +113,7 @@ export function useFilesShelfActions({
     if (!n || readOnly || !(n.kind === "rename" ? validName(name) : validNewName(name))) return;
     try {
       if (n.kind === "rename") {
-        if (isExternalRootHeader(n.path, externalRoots) || isPathReadOnly(n.path)) return;
+        if (isExternalRootHeader(n.path, externalRoots) || isPathLocked(n.path)) return;
         const parent = parentOf(n.path, externalRoots);
         const to = joinPath(parent, name.trim());
         if (to === n.path) return;
@@ -141,7 +143,7 @@ export function useFilesShelfActions({
 
   const remove = async (paths: string[]) => {
     if (readOnly) return;
-    const writable = topmost(paths).filter((p) => !isExternalRootHeader(p, externalRoots) && !isPathReadOnly(p));
+    const writable = topmost(paths).filter((p) => !isExternalRootHeader(p, externalRoots) && !isPathLocked(p));
     if (writable.length === 0) return;
     const gone: { path: string; id: string }[] = [];
     try {
@@ -186,7 +188,7 @@ export function useFilesShelfActions({
       const done: string[] = [];
       for (const from of sources) {
         if (clip.cut) {
-          if (isPathReadOnly(from) || moveTarget(from, into, externalRoots) === null) continue;
+          if (isPathLocked(from) || moveTarget(from, into, externalRoots) === null) continue;
           const name = copyName(nameOf(from), taken);
           const to = joinPath(into, name);
           await files.renameFile({ workspace: dir, from, to });

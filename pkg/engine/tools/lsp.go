@@ -152,6 +152,9 @@ func runLSP(ctx context.Context, ws *Workspace, m *lsp.Manager, in LSPInput) (ou
 		return fail(err)
 	}
 	f.Close()
+	if filepath.IsAbs(rel) || IsAbsExternalPath(rel) {
+		return fail(errors.New("lsp is only available for files inside the primary workspace"))
+	}
 	path := filepath.Join(ws.Dir(), rel)
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
@@ -193,7 +196,7 @@ func runLSP(ctx context.Context, ws *Workspace, m *lsp.Manager, in LSPInput) (ou
 // editDiagnostics are the problems in an edited file, when its language
 // server already runs (nil otherwise, or when there are none).
 func editDiagnostics(ctx context.Context, m *lsp.Manager, ws *Workspace, rel string) []lsp.Diagnostic {
-	if m == nil || rel == "" {
+	if m == nil || rel == "" || filepath.IsAbs(rel) || IsAbsExternalPath(rel) {
 		return nil
 	}
 	path := filepath.Join(ws.Dir(), rel)

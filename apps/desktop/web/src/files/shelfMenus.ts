@@ -87,6 +87,7 @@ export interface ShelfMenuContext {
   readOnly?: string;
   externalRoots?: readonly ExternalRootInfo[];
   isPathReadOnly?: (path: string) => boolean;
+  isPathLocked?: (path: string) => boolean;
 }
 
 /** Builds the right-click context menu entries for a file row or the shelf background. */
@@ -124,6 +125,7 @@ export function buildShelfMenuItems(e: FileEntry | null, ctx: ShelfMenuContext):
     readOnly = "",
     externalRoots = [],
     isPathReadOnly = () => false,
+    isPathLocked = isPathReadOnly,
   } = ctx;
 
   const revealItem = (p: string): MenuEntry => ({
@@ -135,7 +137,7 @@ export function buildShelfMenuItems(e: FileEntry | null, ctx: ShelfMenuContext):
   // Copy, cut and paste (FIL-38).
   const clipItems = (paths: string[], into: string | null): MenuEntry[] => {
     const copyable = paths.filter((p) => !isExternalRootHeader(p, externalRoots));
-    const cuttable = readOnly ? [] : copyable.filter((p) => !isPathReadOnly(p));
+    const cuttable = readOnly ? [] : copyable.filter((p) => !isPathLocked(p));
     const duplicatable = readOnly ? [] : copyable.filter((p) => !isPathReadOnly(parentOf(p, externalRoots)));
     const items: MenuEntry[] = [];
     if (cuttable.length > 0 && cuttable.length === paths.length) {
@@ -178,7 +180,7 @@ export function buildShelfMenuItems(e: FileEntry | null, ctx: ShelfMenuContext):
       if (items.length > 0) items.push("divider");
       items.push(...clipEntries);
     }
-    const canDelete = !readOnly && paths.every((p) => !isExternalRootHeader(p, externalRoots) && !isPathReadOnly(p));
+    const canDelete = !readOnly && paths.every((p) => !isExternalRootHeader(p, externalRoots) && !isPathLocked(p));
     if (canDelete) {
       if (items.length > 0) items.push("divider");
       items.push({ label: tn("desktop.files.delete_n", paths.length), icon: mdiDeleteOutline, danger: true, detail: "⌫", onSelect: () => void remove(paths) });
@@ -194,6 +196,7 @@ export function buildShelfMenuItems(e: FileEntry | null, ctx: ShelfMenuContext):
   const isExternal = Boolean(e && isAbsPath(e.path));
   const isHeader = Boolean(e && isExternalRootHeader(e.path, externalRoots));
   const entryRO = Boolean(readOnly) || Boolean(e?.readOnly) || Boolean(e && isPathReadOnly(e.path));
+  const entryLocked = entryRO || Boolean(e && isPathLocked(e.path));
   const folderRO = Boolean(readOnly) || isPathReadOnly(folder);
   const items: MenuEntry[] = [];
   if (e && !isFolder(e)) items.push({ label: t("desktop.files.open"), icon: fileIcon(e.name), onSelect: () => onOpen(e.path) });
@@ -242,7 +245,7 @@ export function buildShelfMenuItems(e: FileEntry | null, ctx: ShelfMenuContext):
     items.push({ label: t("desktop.files.collapse_inside"), icon: mdiArrowCollapseUp, onSelect: () => setTree((tr) => ({ ...tr, expanded: new Set([...tr.expanded].filter((p) => !p.startsWith(e.path + "/"))) })) });
   }
   if (e) {
-    if (!isHeader && !entryRO) {
+    if (!isHeader && !entryLocked) {
       items.push(
         "divider",
         { label: t("desktop.files.rename"), icon: mdiRenameOutline, detail: "F2", onSelect: () => setNaming({ kind: "rename", path: e.path }) },

@@ -30,6 +30,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/retail-cortex/blitz/pkg/engine/tools"
 	"github.com/retail-cortex/blitz/pkg/ostrash"
 )
 
@@ -103,12 +104,15 @@ func (w *Workspace) restageRestored(ctx context.Context, id, slash string) {
 // returns the ID that restores it (RestoreFile). Items older than a day
 // are emptied first.
 func (w *Workspace) TrashFile(ctx context.Context, p string) (string, error) {
-	rel, slash, external, _, err := w.resolveUserPath(p)
+	rel, slash, external, readOnly, err := w.resolveUserPath(p)
 	if err != nil {
 		return "", err
 	}
 	if rel == "." || w.files().UserIsRoot(rel) {
 		return "", errors.New("can't delete the workspace")
+	}
+	if readOnly || w.files().UserContainsReadOnly(rel) {
+		return "", fmt.Errorf("%w: %s", tools.ErrReadOnlyPath, slash)
 	}
 	if !external && (slash == trashDir || strings.HasPrefix(slash, trashDir+"/")) {
 		return "", w.DeleteFile(ctx, p) // the trash itself goes for good

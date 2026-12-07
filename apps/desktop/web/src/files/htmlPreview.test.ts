@@ -72,4 +72,18 @@ describe("an HTML file's preview", () => {
     expect(out).toContain('src="https://example.com/a.png"');
     expect(text).not.toHaveBeenCalledWith(expect.stringContaining("cdn.example"));
   });
+
+  it("blocks encoded .. traversal and malformed percent sequences safely", async () => {
+    const text = vi.fn(async () => "");
+    const dataURL = vi.fn(async () => "");
+    const out = await inlineHtml(
+      '<img src="%2e%2e/%2e%2e/etc/passwd"><script src="%ZZ"></script>',
+      "/ext/ro/sub/page.html",
+      { text, dataURL },
+      [{ path: "/ext/ro", readOnly: true }],
+    );
+    expect(out).toContain('%2e%2e/%2e%2e/etc/passwd');
+    expect(text).not.toHaveBeenCalled();
+    expect(dataURL).not.toHaveBeenCalled();
+  });
 });

@@ -79,6 +79,17 @@ func (w *Workspace) UserRootDir(p string) string {
 	return rootDir
 }
 
+// UserContainsReadOnly reports whether p resolves to a directory containing a
+// nested read-only root beneath it, so deleting/trashing/renaming p would
+// delete or detach read-only content.
+func (w *Workspace) UserContainsReadOnly(p string) bool {
+	loc, err := w.userLocation(p, false)
+	if err != nil {
+		return false
+	}
+	return w.containsReadOnlyRoot(loc)
+}
+
 // UserIsRoot reports whether p resolves directly to the top directory of its
 // owning root (primary or external) rather than a subdirectory.
 func (w *Workspace) UserIsRoot(p string) bool {
@@ -148,6 +159,13 @@ func (w *Workspace) userLocation(p string, write bool) (location, error) {
 	if err := w.checkGitComponent(loc); err != nil {
 		return location{}, err
 	}
+	if real, err := resolveExistingPrefix(loc.abs()); err == nil && real != loc.abs() {
+		if target, ok := w.locate(real); ok {
+			if err := w.checkGitComponent(target); err != nil {
+				return location{}, err
+			}
+		}
+	}
 	if write {
 		if err := w.userWritableLoc(loc); err != nil {
 			return location{}, err
@@ -187,6 +205,24 @@ func (w *Workspace) userWritableLoc(loc location) error {
 		}
 	}
 	return nil
+}
+
+func (w *Workspace) containsReadOnlyRoot(loc location) bool {
+	abs := loc.abs()
+	info, err := os.Lstat(abs)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	resolved, err := resolveExistingPrefix(abs)
+	if err != nil {
+		resolved = abs
+	}
+	for _, r := range w.roots {
+		if !r.writable && r != loc.root && (within(abs, r.dir) || within(resolved, r.dir)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *Workspace) userAbsLoc(loc location) (string, error) {

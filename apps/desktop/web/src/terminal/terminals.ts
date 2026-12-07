@@ -18,6 +18,8 @@
 // worked out here, apart from xterm.js, so it can be tested; drawer.ts
 // keeps which terminals there are.
 
+import { isAbsPath, isWithinRoot, normalizeSlash } from "../files/roots";
+
 /** The bundled font, with the system's monospace after it. */
 export const bundledFont = "MesloLGS Nerd Font Mono";
 
@@ -133,4 +135,19 @@ export function termKey(e: { key: string; metaKey: boolean; ctrlKey: boolean; sh
   if (k === "v") return "paste";
   if (k === "f") return "find";
   return null;
+}
+
+/** Candidate workspace/external paths tested when Ctrl/Cmd-clicking a printed shell path. */
+export function resolvePrintedTries(dir: string, path: string): string[] {
+  const normDir = dir ? normalizeSlash(dir) : "";
+  const normPath = path.replace(/\\/g, "/");
+  if (!normPath || normPath.split("/").includes("..")) return [];
+  if (isAbsPath(normPath)) {
+    const cleanAbs = normalizeSlash(normPath);
+    if (normDir && isAbsPath(normDir) && isWithinRoot(cleanAbs, normDir)) return [cleanAbs];
+    return [];
+  }
+  const joined = normDir ? `${normDir === "/" || /^[A-Za-z]:\/$/.test(normDir) ? normDir : `${normDir}/`}${normPath}` : normPath;
+  if (isAbsPath(normDir)) return [joined];
+  return [...new Set([joined, normPath])].filter((p) => !isAbsPath(p) && !p.split("/").includes(".."));
 }

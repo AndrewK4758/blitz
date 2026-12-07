@@ -794,8 +794,9 @@ func (w *Workspace) externalRootSlashes() []string {
 }
 
 func (w *Workspace) isNestedInPrimary(dir string) bool {
-	rel, err := filepath.Rel(w.Dir(), dir)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	root := strings.TrimRight(filepath.ToSlash(w.Dir()), "/")
+	sub := strings.TrimRight(filepath.ToSlash(dir), "/")
+	return withinSlashRoot(root, sub)
 }
 
 func matchingSlashRoot(p string, roots []string) string {
@@ -883,14 +884,33 @@ func (w *Workspace) listFilesCapped(ctx context.Context, dots bool) ([]string, b
 	// Enumerate non-nested external roots within the remaining budget so
 	// primary files always retain priority and nested roots do not duplicate.
 	if !truncated && len(paths) < maxWalked {
+		seen := make(map[string]bool, len(paths))
+		for _, p := range paths {
+			seen[p] = true
+		}
+		var topExts []tools.ExternalRoot
 		for _, ext := range fsys.ExternalRoots() {
+			if !w.isNestedInPrimary(ext.Dir) {
+				topExts = append(topExts, ext)
+			}
+		}
+		for _, ext := range topExts {
 			if ctx.Err() != nil || len(paths) >= maxWalked {
 				if len(paths) >= maxWalked {
 					truncated = true
 				}
 				break
 			}
-			if w.isNestedInPrimary(ext.Dir) {
+			extSlash := strings.TrimRight(filepath.ToSlash(ext.Dir), "/")
+			nestedInExt := false
+			for _, other := range topExts {
+				otherSlash := strings.TrimRight(filepath.ToSlash(other.Dir), "/")
+				if otherSlash != extSlash && !withinSlashRoot(extSlash, otherSlash) && withinSlashRoot(otherSlash, extSlash) {
+					nestedInExt = true
+					break
+				}
+			}
+			if nestedInExt {
 				continue
 			}
 			rem := maxWalked - len(paths)
@@ -906,13 +926,16 @@ func (w *Workspace) listFilesCapped(ctx context.Context, dots bool) ([]string, b
 				}
 				return fsys.AgentRule(full) != "blocked"
 			})
-			prefix := strings.TrimRight(filepath.ToSlash(ext.Dir), "/")
 			for _, rel := range extRels {
 				if len(paths) >= maxWalked {
 					truncated = true
 					break
 				}
-				paths = append(paths, prefix+"/"+rel)
+				full := extSlash + "/" + rel
+				if !seen[full] {
+					seen[full] = true
+					paths = append(paths, full)
+				}
 			}
 			if len(extRels) >= rem {
 				truncated = true

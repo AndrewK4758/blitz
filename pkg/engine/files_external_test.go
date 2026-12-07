@@ -256,3 +256,44 @@ func TestExternalRootsListFilesCappedAndUnreadable(t *testing.T) {
 	assert.False(t, truncMissing)
 	assert.Contains(t, listed, "local.txt")
 }
+
+func TestExternalRootsWorkspaceTrashROAndNestedExtFindPathsDedup(t *testing.T) {
+	ctx := context.Background()
+	outer := t.TempDir()
+	nestedRW := filepath.Join(outer, "sub-rw")
+	require.NoError(t, os.MkdirAll(nestedRW, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(outer, "outer.md"), []byte("outer\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(nestedRW, "inner.md"), []byte("inner\n"), 0o644))
+
+	w, _ := openTestWith(t, func(c *config.Config) {
+		c.Search.Enabled = false
+		c.Tools.Trash = config.TrashWorkspace
+		c.Sandbox.AllowedPaths = []string{nestedRW}
+		c.Sandbox.ReadOnlyPaths = []string{outer, "parent/vendor-ro"}
+		write(t, c.Tools.WorkspaceDir, "parent/vendor-ro/dep.txt", "locked\n")
+	})
+
+	outerReal, _ := filepath.EvalSymlinks(outer)
+	outerSlash := filepath.ToSlash(outerReal)
+
+	// Workspace-trash mode must refuse RO targets with ErrReadOnlyPath without .blitz/trash side effects.
+	_, err := w.TrashFile(ctx, outerSlash+"/outer.md")
+	assert.ErrorIs(t, err, tools.ErrReadOnlyPath)
+	_, err = w.TrashFile(ctx, "parent/vendor-ro/dep.txt")
+	assert.ErrorIs(t, err, tools.ErrReadOnlyPath)
+	_, err = w.TrashFile(ctx, "parent")
+	assert.ErrorIs(t, err, tools.ErrReadOnlyPath)
+	assert.NoDirExists(t, filepath.Join(w.Dir(), ".blitz", "trash"))
+
+	// Nested external roots must not duplicate entries in FindPaths.
+	paths, err := w.FindPaths(ctx, "inner.md", 100, false)
+	require.NoError(t, err)
+	innerPath := outerSlash + "/sub-rw/inner.md"
+	count := 0
+	for _, p := range paths {
+		if p == innerPath {
+			count++
+		}
+	}
+	assert.Equal(t, 1, count, "FindPaths returned duplicate nested external path: %v", paths)
+}

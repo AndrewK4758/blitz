@@ -86,6 +86,21 @@ func (w *Workspace) OpenTerminal(dir string, cols, rows uint16, version string) 
 	return t, nil
 }
 
+// TerminalDir formats a terminal working directory abs for RPC responses:
+// "" for the primary workspace root, workspace-relative slash path inside the
+// primary root, canonical slash-form path inside a configured external root,
+// or "" if abs is outside configured workspace roots.
+func (w *Workspace) TerminalDir(abs string) string {
+	_, slash, _, external, _, err := w.files().ResolveUserPath(abs)
+	if err != nil {
+		return ""
+	}
+	if !external && slash == "." {
+		return ""
+	}
+	return slash
+}
+
 // closeTerminals ends the workspace's terminals as it closes.
 func (w *Workspace) closeTerminals() {
 	w.termsMu.Lock()

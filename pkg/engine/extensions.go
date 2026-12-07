@@ -255,6 +255,12 @@ func (w *Workspace) settings() *config.Config {
 	return &c
 }
 
+func (w *Workspace) maxFileSizeBytes() int64 {
+	w.cfgMu.RLock()
+	defer w.cfgMu.RUnlock()
+	return w.cfg.Tools.MaxFileSizeBytes
+}
+
 // suggestionsModel is the small model the drafts and judges use: the
 // suggestions model, else the reviewer's (the main one when neither is set).
 func (w *Workspace) suggestionsModel(ctx context.Context) (model.LLM, error) {

@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/retail-cortex/blitz/pkg/engine/lsp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -379,5 +380,48 @@ func TestUserFS_ExternalRootsAndNestedRO(t *testing.T) {
 		require.NoError(t, ws.UserAppend(confTmp, []byte("dup")))
 		assert.ErrorIs(t, ws.UserFinishUpload(ctx, confTmp, privFile, false), fs.ErrExist)
 		ws.UserDiscardUpload(confTmp)
+
+		// Read-mode symlink pointing to .git/config is refused on UserOpen.
+		_, err = ws.UserOpen(symToGit)
+		assert.ErrorIs(t, err, ErrGitDir)
+
+		// runLSP and editDiagnostics refuse external paths rather than joining ws.Dir().
+		lspOut := runLSP(ctx, ws, nil, LSPInput{Path: filepath.Join(extROReal, "ro.txt"), Operation: "diagnostics"})
+		assert.Contains(t, lspOut.Error, "primary workspace")
+		assert.Nil(t, editDiagnostics(ctx, new(lsp.Manager), ws, filepath.Join(extROReal, "ro.txt")))
+	})
+
+	t.Run("ancestor delete/trash/rename refuses nested read-only roots while writes to parent stay allowed", func(t *testing.T) {
+		wsSubDir := t.TempDir()
+		extOuter := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(wsSubDir, "parent", "vendor-ro"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(wsSubDir, "parent", "vendor-ro", "locked.txt"), []byte("keep"), 0o644))
+		require.NoError(t, os.MkdirAll(filepath.Join(extOuter, "locked-parent", "inner-ro"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(extOuter, "locked-parent", "inner-ro", "locked.txt"), []byte("keep"), 0o644))
+
+		wsSub, err := OpenWorkspace(WorkspaceOptions{
+			Dir:           wsSubDir,
+			AllowedPaths:  []string{extOuter},
+			ReadOnlyPaths: []string{"parent/vendor-ro", filepath.Join(extOuter, "locked-parent", "inner-ro")},
+		})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = wsSub.Close() })
+		extOuterReal := mustEvalSymlinks(t, extOuter)
+
+		// Creating a writable file in parent is allowed, while deleting/trashing/renaming parent is refused.
+		require.NoError(t, wsSub.UserWriteFile(ctx, "parent/ok.txt", []byte("ok"), nil))
+		assert.ErrorIs(t, wsSub.UserRemove(ctx, "parent"), ErrReadOnlyPath)
+		assert.ErrorIs(t, wsSub.UserRename(ctx, "parent", "parent2"), ErrReadOnlyPath)
+		_, err = wsSub.UserTrash(ctx, "parent")
+		assert.ErrorIs(t, err, ErrReadOnlyPath)
+		assert.FileExists(t, filepath.Join(wsSubDir, "parent", "vendor-ro", "locked.txt"))
+
+		extParent := filepath.Join(extOuterReal, "locked-parent")
+		assert.True(t, wsSub.UserContainsReadOnly(extParent))
+		assert.ErrorIs(t, wsSub.UserRemove(ctx, extParent), ErrReadOnlyPath)
+		assert.ErrorIs(t, wsSub.UserRename(ctx, extParent, filepath.Join(extOuterReal, "moved-parent")), ErrReadOnlyPath)
+		_, err = wsSub.UserTrash(ctx, extParent)
+		assert.ErrorIs(t, err, ErrReadOnlyPath)
+		assert.FileExists(t, filepath.Join(extOuterReal, "locked-parent", "inner-ro", "locked.txt"))
 	})
 }

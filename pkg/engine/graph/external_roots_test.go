@@ -257,6 +257,7 @@ func TestExternalGraphCommunityFiltering(t *testing.T) {
 	}
 	assert.Equal(t, keptCIDs, gotCIDs)
 	assert.Equal(t, len(keptCIDs), idx2.Stats().Communities)
+	assert.Equal(t, 2, idx2.Stats().Docs)
 }
 
 func TestExternalGraphHelperAndLifecycleEdgeCases(t *testing.T) {

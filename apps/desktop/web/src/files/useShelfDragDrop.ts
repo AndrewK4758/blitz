@@ -49,6 +49,7 @@ export function useShelfDragDrop({
   readOnly = "",
   externalRoots = [],
   isPathReadOnly = () => false,
+  isPathLocked = isPathReadOnly,
 }: {
   dir: string;
   tree: Tree;
@@ -69,6 +70,7 @@ export function useShelfDragDrop({
   readOnly?: string;
   externalRoots?: readonly ExternalRootInfo[];
   isPathReadOnly?: (path: string) => boolean;
+  isPathLocked?: (path: string) => boolean;
 }) {
   // Dragging an entry onto a folder (or a file in it) moves it there; onto
   // the tree's background, to the workspace. A closed folder opens when
@@ -80,7 +82,7 @@ export function useShelfDragDrop({
     from.length > 0 &&
     !readOnly &&
     !isPathReadOnly(into) &&
-    from.every((p) => !isExternalRootHeader(p, externalRoots) && !isPathReadOnly(p) && moveTarget(p, into, externalRoots) !== null);
+    from.every((p) => !isExternalRootHeader(p, externalRoots) && !isPathLocked(p) && moveTarget(p, into, externalRoots) !== null);
   const [dropInto, setDropInto] = useState<string | null>(null);
   const openTimer = useRef<{ path: string; id: number } | null>(null);
   const stopOpenTimer = () => {
@@ -115,7 +117,7 @@ export function useShelfDragDrop({
     const moved: string[] = [];
     try {
       for (const from of topmost(paths)) {
-        if (isExternalRootHeader(from, externalRoots) || isPathReadOnly(from)) continue;
+        if (isExternalRootHeader(from, externalRoots) || isPathLocked(from)) continue;
         const to = moveTarget(from, into, externalRoots);
         if (to === null) continue;
         await files.renameFile({ workspace: dir, from, to });
@@ -242,7 +244,7 @@ export function useShelfDragDrop({
   };
 
   const startRowDrag = (ev: React.DragEvent, path: string) => {
-    if (isExternalRootHeader(path, externalRoots) || isPathReadOnly(path)) {
+    if (isExternalRootHeader(path, externalRoots) || isPathLocked(path)) {
       ev.preventDefault();
       return;
     }

@@ -56,7 +56,7 @@ func (w *Workspace) syncGraph(ctx context.Context, st *searchState) {
 		return
 	}
 
-	maxFileSize := w.settings().Tools.MaxFileSizeBytes
+	maxFileSize := w.maxFileSizeBytes()
 	graphCap := maxGraphFileBytes
 	if maxFileSize > 0 && maxFileSize < graphCap {
 		graphCap = maxFileSize

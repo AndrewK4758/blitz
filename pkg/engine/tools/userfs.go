@@ -29,10 +29,10 @@ import (
 )
 
 // The user's own file operations (the desktop app's files, spec_029_files):
-// confined to the workspace directory through os.Root, like the agent's,
-// but not bound by the agent's blocked paths or read-only roots (they're
-// the user's files) and not checkpointed as the agent's turns are. Paths
-// are relative to the workspace, with either separator.
+// confined to the owning primary or configured external root through per-root
+// os.Root handles, enforcing per-root read-only modes and top-level .git
+// exclusion without turn checkpoints; paths are workspace-relative or
+// canonical external paths.
 
 // ErrGitDir means the path is in the repository's .git directory, which is
 // never read or written.
@@ -210,6 +210,9 @@ func (w *Workspace) UserRename(ctx context.Context, from, to string) error {
 	}
 	if fromLoc.rel == "." || toLoc.rel == "." {
 		return errors.New("can't rename the workspace")
+	}
+	if w.containsReadOnlyRoot(fromLoc) {
+		return fmt.Errorf("%w: %s", ErrReadOnlyPath, w.display(fromLoc.abs()))
 	}
 	if fromLoc.root != toLoc.root {
 		return fmt.Errorf("%w: %s -> %s", ErrCrossRootMove, from, to)
@@ -444,6 +447,9 @@ func (w *Workspace) UserTrash(ctx context.Context, p string) (string, error) {
 	if loc.rel == "." {
 		return "", errors.New("can't delete the workspace")
 	}
+	if w.containsReadOnlyRoot(loc) {
+		return "", fmt.Errorf("%w: %s", ErrReadOnlyPath, w.display(loc.abs()))
+	}
 	unlock, err := w.lockPaths(ctx, w.display(loc.abs()))
 	if err != nil {
 		return "", err
@@ -493,6 +499,9 @@ func (w *Workspace) UserRemove(ctx context.Context, p string) error {
 	}
 	if loc.rel == "." {
 		return errors.New("can't delete the workspace")
+	}
+	if w.containsReadOnlyRoot(loc) {
+		return fmt.Errorf("%w: %s", ErrReadOnlyPath, w.display(loc.abs()))
 	}
 	unlock, err := w.lockPaths(ctx, w.display(loc.abs()))
 	if err != nil {

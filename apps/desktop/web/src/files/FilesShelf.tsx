@@ -45,7 +45,10 @@ import {
   filterNonNestedRoots,
   isAbsPath,
   isReadOnlyRoot,
+  isWithinRoot,
+  normalizeSlash,
   rootOf,
+  topLevelExternalRoots,
   type ExternalRootInfo,
 } from "./roots";
 import { NameInput, ShelfDialogs } from "./ShelfDialogs";
@@ -174,6 +177,35 @@ export function FilesShelf({
       return ancestors(p, externalRootsRef.current).some((a) => Boolean(findEntry(treeRef.current, a, externalRootsRef.current)?.readOnly));
     },
     [readOnly],
+  );
+  const isPathLocked = useCallback(
+    (p: string): boolean => {
+      if (isPathReadOnly(p)) return true;
+      const np = normalizeSlash(p);
+      if (
+        externalRootsRef.current.some(
+          (r) => r.readOnly && normalizeSlash(r.path) !== np && (np === "" ? !isAbsPath(r.path) : isWithinRoot(r.path, np)),
+        )
+      ) {
+        return true;
+      }
+      const prefix = np ? np + "/" : "";
+      const stack = [...(treeRef.current.children.get(p) ?? [])];
+      const seen = new Set<string>();
+      while (stack.length > 0) {
+        const entry = stack.pop()!;
+        if (seen.has(entry.path)) continue;
+        seen.add(entry.path);
+        if (prefix && !entry.path.startsWith(prefix)) continue;
+        if (entry.readOnly) return true;
+        if (isFolder(entry)) {
+          const sub = treeRef.current.children.get(entry.path);
+          if (sub) stack.push(...sub);
+        }
+      }
+      return false;
+    },
+    [isPathReadOnly],
   );
   // The language servers' problems, each file's and folder's worst (FIL-46).
   const [problems, setProblems] = useState<ReadonlyMap<string, "error" | "warning">>(new Map());
@@ -362,6 +394,7 @@ export function FilesShelf({
     readOnly,
     externalRoots,
     isPathReadOnly,
+    isPathLocked,
   });
 
   // Show in Finder / Dolphin / …, in the app only.
@@ -400,10 +433,11 @@ export function FilesShelf({
     readOnly,
     externalRoots,
     isPathReadOnly,
+    isPathLocked,
   });
 
   const primaryRows = rows(tree, "", 0, view);
-  const externalRows: Row[] = externalRoots.flatMap((r) => {
+  const externalRows: Row[] = topLevelExternalRoots(externalRoots).flatMap((r) => {
     const out: Row[] = [{ entry: externalRootEntry(r), depth: 0 }];
     if (tree.expanded.has(r.path)) out.push(...rows(tree, r.path, 1, view));
     return out;
@@ -537,7 +571,7 @@ export function FilesShelf({
         role="tree"
         ref={list}
         onKeyDown={(ev) =>
-          handleShelfKeyDown(ev, { naming, shown, selected, picked, clip, tree, anchor, list, typed, selection, setSelected, setLead, setPicked, setNaming, setClip, toggle, onOpen, remove, paste, duplicate, readOnly, externalRoots, isPathReadOnly })
+          handleShelfKeyDown(ev, { naming, shown, selected, picked, clip, tree, anchor, list, typed, selection, setSelected, setLead, setPicked, setNaming, setClip, toggle, onOpen, remove, paste, duplicate, readOnly, externalRoots, isPathReadOnly, isPathLocked })
         }
         // A click on the background clears the selection.
         onClick={(e) => {
@@ -641,6 +675,7 @@ export function FilesShelf({
             readOnly,
             externalRoots,
             isPathReadOnly,
+            isPathLocked,
           })}
           onClose={() => setMenu(null)}
         />

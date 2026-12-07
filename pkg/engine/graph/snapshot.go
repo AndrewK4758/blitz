@@ -28,6 +28,7 @@ type memGraph struct {
 	edges       []Edge
 	communities map[int]Community
 	commNodes   map[int][]string
+	docs        []docKey
 	docCount    int
 
 	cacheMu   sync.Mutex
@@ -134,9 +135,24 @@ func (x *Index) rebuildSnapshot(recluster bool, keepInMemory bool) error {
 func (x *Index) loadSnapshot(recluster bool) (*memGraph, error) {
 	g := newMemGraph()
 
-	if err := x.db.QueryRow(`SELECT count(*) FROM graph_docs`).Scan(&g.docCount); err != nil {
+	dRows, err := x.db.Query(`SELECT source, ref FROM graph_docs`)
+	if err != nil {
 		return nil, err
 	}
+	for dRows.Next() {
+		var dk docKey
+		if err := dRows.Scan(&dk.source, &dk.ref); err != nil {
+			dRows.Close()
+			return nil, err
+		}
+		g.docs = append(g.docs, dk)
+	}
+	if err := dRows.Err(); err != nil {
+		dRows.Close()
+		return nil, err
+	}
+	dRows.Close()
+	g.docCount = len(g.docs)
 
 	nRows, err := x.db.Query(`SELECT id, label, kind, source, ref, line, end_line, community, degree FROM nodes`)
 	if err != nil {

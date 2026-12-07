@@ -31,6 +31,7 @@ import {
   rootOf,
   sameRoot,
   tabBreadcrumbs,
+  topLevelExternalRoots,
   type ExternalRootInfo,
 } from "./roots";
 import { ancestors, emptyTree, moveTarget, parentOf, problemsUp, pruneRemovedRoots, setExpanded, shownFolders, withChildren } from "./tree";
@@ -161,5 +162,16 @@ describe("multi-root tree and parseFileRef", () => {
     ]);
     expect(tabBreadcrumbs("/ext/ro", roots)).toEqual([{ label: "ro", path: "/ext/ro", title: "/ext/ro" }]);
     expect(tabBreadcrumbs("C:/unlisted/file.txt", roots)).toEqual([{ label: "C:/unlisted/file.txt", path: "C:/unlisted/file.txt", title: "C:/unlisted/file.txt" }]);
+    expect(isAbsPath("\\\\server\\share\\doc.md")).toBe(true);
+    expect(
+      topLevelExternalRoots([
+        { path: "/ext/ro", readOnly: true },
+        { path: "/ext/ro/sub-rw", readOnly: false },
+        { path: "C:/ext/win", readOnly: false },
+      ]),
+    ).toEqual([
+      { path: "/ext/ro", readOnly: true },
+      { path: "C:/ext/win", readOnly: false },
+    ]);
   });
 });
