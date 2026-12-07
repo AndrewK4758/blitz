@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import { create } from "@bufbuild/protobuf";
 import {
   mdiEyeOffOutline,
   mdiEyeOutline,
@@ -22,7 +23,8 @@ import {
   mdiSourceBranch,
   mdiUndoVariant,
 } from "@mdi/js";
-import { GitAction, type FileEntry } from "../gen/blitz/v1/file_pb";
+import { FileEntrySchema, FileKind, GitAction, type FileEntry } from "../gen/blitz/v1/file_pb";
+import { displayRootName, isExternalRootHeader, type ExternalRootInfo } from "./roots";
 import { parentOf, type Tree } from "./tree";
 import type { DropItem } from "./upload";
 
@@ -74,7 +76,19 @@ export type Incoming = {
 /** Something being named in the tree: a new file or folder, or a rename. */
 export type Naming = { kind: "file" | "folder"; dir: string } | { kind: "rename"; path: string };
 
-/** Looks up a file entry in the loaded tree by its workspace-relative path. */
-export function findEntry(tree: Tree, path: string): FileEntry | undefined {
-  return tree.children.get(parentOf(path))?.find((e) => e.path === path);
+/** Builds a synthetic folder FileEntry representing a mounted external root header row. */
+export function externalRootEntry(r: ExternalRootInfo): FileEntry {
+  return create(FileEntrySchema, {
+    name: displayRootName(r.path),
+    path: r.path,
+    kind: FileKind.FOLDER,
+    readOnly: r.readOnly,
+  });
+}
+
+/** Looks up a file entry in the loaded tree by its workspace-relative or external path. */
+export function findEntry(tree: Tree, path: string, externalRoots: readonly ExternalRootInfo[] = []): FileEntry | undefined {
+  const rootMatch = externalRoots.find((r) => isExternalRootHeader(path, [r]));
+  if (rootMatch) return externalRootEntry(rootMatch);
+  return tree.children.get(parentOf(path, externalRoots))?.find((e) => e.path === path);
 }
