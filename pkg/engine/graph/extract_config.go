@@ -15,7 +15,6 @@
 package graph
 
 import (
-	"path"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -39,7 +38,7 @@ func extractTOML(d DocInput) ([]Node, []Edge) {
 	seenEdges := make(map[string]bool)
 	seenTargetNodes := make(map[string]bool)
 	seenSections := make(map[string]bool)
-	dir := path.Dir(d.Ref)
+	dir := docRelDir(d)
 
 	for k, v := range rawMap {
 		slug := slugify(k)
@@ -76,7 +75,7 @@ func walkConfigValue(d DocInput, fileID, dir string, v any, seenSpecs, seenEdges
 	case string:
 		extractSpecIDsFromLine(d, fileID, val, seenSpecs, nodes, edges)
 		if quotedPathRe.MatchString(`"` + val + `"`) {
-			if resolved, ok := resolveWorkspaceRef(dir, val); ok {
+			if resolved, ok := resolveWorkspaceRef(d.RootDir, dir, val); ok {
 				addFileTargetEdge(d, fileID, resolved, RelReferences, ConfExtracted, 1.0, seenEdges, seenTargetNodes, nodes, edges)
 			}
 		}
@@ -109,7 +108,7 @@ func extractYAML(d DocInput) ([]Node, []Edge) {
 	seenEdges := make(map[string]bool)
 	seenTargetNodes := make(map[string]bool)
 	seenSections := make(map[string]bool)
-	dir := path.Dir(d.Ref)
+	dir := docRelDir(d)
 
 	if root.Kind == yaml.DocumentNode && len(root.Content) > 0 {
 		top := root.Content[0]
@@ -165,7 +164,7 @@ func walkYAMLNode(d DocInput, fileID, dir string, n *yaml.Node, seenSpecs, seenE
 		val := n.Value
 		extractSpecIDsFromLine(d, fileID, val, seenSpecs, nodes, edges)
 		if quotedPathRe.MatchString(`"` + val + `"`) {
-			if resolved, ok := resolveWorkspaceRef(dir, val); ok {
+			if resolved, ok := resolveWorkspaceRef(d.RootDir, dir, val); ok {
 				addFileTargetEdge(d, fileID, resolved, RelReferences, ConfExtracted, 1.0, seenEdges, seenTargetNodes, nodes, edges)
 			}
 		}

@@ -15,6 +15,7 @@
 package graph
 
 import (
+	"cmp"
 	"strings"
 	"sync"
 	"time"
@@ -170,12 +171,17 @@ func (x *Index) loadSnapshot(recluster bool) (*memGraph, error) {
 		case KindFile:
 			fileByRef[n.Ref] = id
 		case KindFunc, KindMethod, KindType, KindInterface, KindService, KindRPC, KindMessage, KindTable:
+			scope := cmp.Or(rootScopeOf(n.Ref, x.extRoots), extRootFromID(id))
 			if len(n.Label) >= 4 {
-				symCount[n.Label]++
-				if symCount[n.Label] == 1 {
-					symByLabel[n.Label] = id
+				key := n.Label
+				if scope != "" {
+					key = scope + "\x00" + n.Label
+				}
+				symCount[key]++
+				if symCount[key] == 1 {
+					symByLabel[key] = id
 				} else {
-					delete(symByLabel, n.Label)
+					delete(symByLabel, key)
 				}
 			}
 			if dir := pathDir(n.Ref); dir != "" {
@@ -271,8 +277,7 @@ func resolveTargetID(tgt, docRef string, nodes map[string]Node, symByLabel, file
 	if _, ok := nodes[tgt]; ok {
 		return tgt
 	}
-	if strings.HasPrefix(tgt, "sym:") {
-		name := strings.TrimPrefix(tgt, "sym:")
+	if rootScope, name, isSym := splitScopedSymTarget(tgt); isSym {
 		if dir := pathDir(docRef); dir != "" {
 			if id, ok := symByLabel[dir+"."+name]; ok {
 				return id
@@ -288,7 +293,11 @@ func resolveTargetID(tgt, docRef string, nodes map[string]Node, symByLabel, file
 			}
 			return tgt
 		}
-		if id, ok := symByLabel[name]; ok {
+		key := name
+		if rootScope != "" {
+			key = rootScope + "\x00" + name
+		}
+		if id, ok := symByLabel[key]; ok {
 			return id
 		}
 	}

@@ -157,9 +157,11 @@ func extractNotebook(d DocInput) ([]Node, []Edge) {
 			continue
 		}
 		subDoc := DocInput{
-			Source: d.Source,
-			Ref:    d.Ref,
-			Text:   body,
+			Source:  d.Source,
+			Ref:     d.Ref,
+			RootDir: d.RootDir,
+			RelPath: d.RelPath,
+			Text:    body,
 		}
 		var subNodes []Node
 		var subEdges []Edge

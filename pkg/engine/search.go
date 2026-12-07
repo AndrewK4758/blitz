@@ -160,6 +160,7 @@ func (w *Workspace) openSearch(ctx context.Context) {
 			filepath.Join(dir, "search"),
 			w.searchAllowed,
 			graph.WithWorkspaceDir(w.Dir()),
+			graph.WithExternalRoots(w.externalRootSlashes()),
 			graph.WithMaxNodes(sc.GraphMaxNodes),
 			graph.WithPaused(w.Busy),
 		)

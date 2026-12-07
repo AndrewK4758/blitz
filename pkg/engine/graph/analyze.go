@@ -59,11 +59,20 @@ func (x *Index) Stats() Stats {
 			}
 		}
 	}
+	allowedComms := 0
+	for cid := range g.communities {
+		for _, id := range g.commNodes[cid] {
+			if n, ok := g.nodes[id]; ok && x.nodeAllowed(n) {
+				allowedComms++
+				break
+			}
+		}
+	}
 	return Stats{
 		Docs:           g.docCount,
 		Nodes:          nodes,
 		Edges:          edges,
-		Communities:    len(g.communities),
+		Communities:    allowedComms,
 		ExtractedEdges: extracted,
 		InferredEdges:  inferred,
 		AmbiguousEdges: ambiguous,
@@ -702,7 +711,41 @@ func (x *Index) Community(cid int) (Community, []Node, bool) {
 			nodes = append(nodes, n)
 		}
 	}
+	if len(nodes) == 0 {
+		return Community{}, nil, false
+	}
+	c.Size = len(nodes)
 	return c, nodes, true
+}
+
+// Communities returns allowed communities sorted by size descending then ID
+// ascending, truncated to limit when limit > 0.
+func (x *Index) Communities(limit int) []Community {
+	g := x.getSnap()
+	out := make([]Community, 0, len(g.communities))
+	for cid, c := range g.communities {
+		allowedCount := 0
+		for _, id := range g.commNodes[cid] {
+			if n, ok := g.nodes[id]; ok && x.nodeAllowed(n) {
+				allowedCount++
+			}
+		}
+		if allowedCount == 0 {
+			continue
+		}
+		c.Size = allowedCount
+		out = append(out, c)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Size != out[j].Size {
+			return out[i].Size > out[j].Size
+		}
+		return out[i].ID < out[j].ID
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out
 }
 
 // ResolveSeeds fuses SearchNodes matches for query with nodes belonging to

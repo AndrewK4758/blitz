@@ -135,6 +135,24 @@ func WithWorkspaceDir(dir string) Option {
 	}
 }
 
+// WithExternalRoots configures the normalized slash paths of mounted external
+// roots. When set, Open purges any persisted external docs, nodes, edges, and
+// orphan file stubs whose root is no longer mounted.
+func WithExternalRoots(roots []string) Option {
+	return func(x *Index) {
+		seen := make(map[string]bool, len(roots))
+		cleaned := make([]string, 0, len(roots))
+		for _, r := range roots {
+			if cr := cleanExtRoot(r); cr != "" && !seen[cr] {
+				seen[cr] = true
+				cleaned = append(cleaned, cr)
+			}
+		}
+		x.extRoots = cleaned
+		x.extRootsSet = true
+	}
+}
+
 func canonicalWorkspaceDir(dir string) string {
 	if dir == "" {
 		return ""
@@ -154,6 +172,8 @@ type Index struct {
 	db           *sql.DB
 	allowed      AllowedFunc
 	workspaceDir string
+	extRoots     []string
+	extRootsSet  bool
 	maxNodes     int
 	maxEdges     int
 	idleTTL      time.Duration
@@ -193,6 +213,12 @@ func Open(dir string, allowed AllowedFunc, opts ...Option) (*Index, error) {
 	if err := x.migrate(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate graph db: %w", err)
+	}
+	if x.extRootsSet {
+		if err := x.purgeRemovedExternalRoots(); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("purge removed external graph roots: %w", err)
+		}
 	}
 	return x, nil
 }
@@ -286,7 +312,7 @@ func (x *Index) Sync(ctx context.Context, docs []DocInput) error {
 		if len(head) > 512 {
 			head = head[:512]
 		}
-		if ignore.SkipForGraph(d.Ref, head) || (x.allowed != nil && !x.allowed(d.Source, d.Ref)) {
+		if ignore.SkipForGraph(docRelPath(d, x.extRoots), head) || (x.allowed != nil && !x.allowed(d.Source, d.Ref)) {
 			if _, ok := existing[k]; ok {
 				toDrop = append(toDrop, k)
 			}
@@ -403,7 +429,7 @@ func (x *Index) Sync(ctx context.Context, docs []DocInput) error {
 					if len(head) > 512 {
 						head = head[:512]
 					}
-					if ignore.SkipForGraph(d.Ref, head) {
+					if ignore.SkipForGraph(docRelPath(d, x.extRoots), head) {
 						continue
 					}
 				}
@@ -446,7 +472,7 @@ func (x *Index) PutDoc(ctx context.Context, d DocInput) error {
 	x.syncMu.Lock()
 	defer x.syncMu.Unlock()
 
-	if ignore.SkipForGraph(d.Ref, "") || (x.allowed != nil && !x.allowed(d.Source, d.Ref)) {
+	if ignore.SkipForGraph(docRelPath(d, x.extRoots), "") || (x.allowed != nil && !x.allowed(d.Source, d.Ref)) {
 		return x.dropDocLocked(ctx, d.Source, d.Ref)
 	}
 	if d.Read != nil && d.Text == "" {
@@ -460,7 +486,7 @@ func (x *Index) PutDoc(ctx context.Context, d DocInput) error {
 	if len(head) > 512 {
 		head = head[:512]
 	}
-	if ignore.SkipForGraph(d.Ref, head) {
+	if ignore.SkipForGraph(docRelPath(d, x.extRoots), head) {
 		return x.dropDocLocked(ctx, d.Source, d.Ref)
 	}
 
@@ -532,7 +558,113 @@ func deleteDocTx(ctx context.Context, tx *sql.Tx, source, ref string) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM graph_docs WHERE source = ? AND ref = ?`, source, ref); err != nil {
 		return err
 	}
-	return nil
+	return deleteOrphanFileStubsTx(ctx, tx)
+}
+
+func deleteOrphanFileStubsTx(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM nodes_fts WHERE id IN (
+		SELECT id FROM nodes
+		WHERE kind = 'file'
+		  AND NOT EXISTS (SELECT 1 FROM graph_docs gd WHERE gd.source = nodes.source AND gd.ref = nodes.ref)
+		  AND id NOT IN (SELECT src_id FROM edges)
+		  AND id NOT IN (SELECT tgt_id FROM edges)
+	)`); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `DELETE FROM nodes
+		WHERE kind = 'file'
+		  AND NOT EXISTS (SELECT 1 FROM graph_docs gd WHERE gd.source = nodes.source AND gd.ref = nodes.ref)
+		  AND id NOT IN (SELECT src_id FROM edges)
+		  AND id NOT IN (SELECT tgt_id FROM edges)`)
+	return err
+}
+
+func (x *Index) purgeRemovedExternalRoots() error {
+	ctx := context.Background()
+	rows, err := x.db.QueryContext(ctx, `SELECT DISTINCT ref FROM graph_docs UNION SELECT DISTINCT ref FROM nodes WHERE ref != '' UNION SELECT DISTINCT doc_ref FROM edges WHERE doc_ref != ''`)
+	if err != nil {
+		return err
+	}
+	var removedRefs []string
+	for rows.Next() {
+		var ref string
+		if err := rows.Scan(&ref); err != nil {
+			rows.Close()
+			return err
+		}
+		if isAbsExternalRef(ref) && !inAnyExtRoot(ref, x.extRoots) {
+			removedRefs = append(removedRefs, ref)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	idRows, err := x.db.QueryContext(ctx, `SELECT DISTINCT id FROM nodes WHERE id LIKE '%:ext:%'`)
+	if err != nil {
+		return err
+	}
+	var removedIDs []string
+	for idRows.Next() {
+		var id string
+		if err := idRows.Scan(&id); err != nil {
+			idRows.Close()
+			return err
+		}
+		if r := extRootFromID(id); r != "" && !inAnyExtRoot(r, x.extRoots) {
+			removedIDs = append(removedIDs, id)
+		}
+	}
+	if err := idRows.Err(); err != nil {
+		idRows.Close()
+		return err
+	}
+	idRows.Close()
+
+	if len(removedRefs) == 0 && len(removedIDs) == 0 {
+		return nil
+	}
+
+	tx, err := x.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	for _, ref := range removedRefs {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM edges WHERE doc_ref = ?`, ref); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM nodes_fts WHERE id IN (SELECT id FROM nodes WHERE ref = ?)`, ref); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM nodes WHERE ref = ?`, ref); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM graph_docs WHERE ref = ?`, ref); err != nil {
+			return err
+		}
+	}
+	for _, id := range removedIDs {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM edges WHERE src_id = ? OR tgt_id = ?`, id, id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM nodes_fts WHERE id = ?`, id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM nodes WHERE id = ?`, id); err != nil {
+			return err
+		}
+	}
+	if err := deleteOrphanFileStubsTx(ctx, tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return x.rebuildSnapshot(true, false)
 }
 
 func insertDocTx(ctx context.Context, tx *sql.Tx, d DocInput, nodes []Node, edges []Edge, now int64) error {

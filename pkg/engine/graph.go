@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -38,6 +39,10 @@ import (
 // reading from disk.
 // maxGraphFileBytes caps how much of any single file the knowledge graph reads.
 const maxGraphFileBytes int64 = 256 << 10
+
+func (w *Workspace) externalRootFor(ref string) string {
+	return matchingSlashRoot(filepath.ToSlash(ref), w.externalRootSlashes())
+}
 
 func (w *Workspace) syncGraph(ctx context.Context, st *searchState) {
 	if st == nil || st.graph == nil || ctx.Err() != nil {
@@ -66,10 +71,19 @@ func (w *Workspace) syncGraph(ctx context.Context, st *searchState) {
 		if isDocument(p) {
 			source = api.SearchDocuments
 		}
-		if pkgignore.SkipForGraph(p, "") || !w.searchAllowed(source, p) {
+		relPath := w.searchRelPath(p)
+		if pkgignore.SkipForGraph(relPath, "") || !w.searchAllowed(source, p) {
 			continue
 		}
-		info, err := st.root.Stat(filepath.FromSlash(p))
+		var (
+			info fs.FileInfo
+			err  error
+		)
+		if w.tools != nil {
+			info, err = w.files().UserStat(filepath.FromSlash(p))
+		} else {
+			info, err = st.root.Stat(filepath.FromSlash(p))
+		}
 		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
@@ -101,12 +115,14 @@ func (w *Workspace) syncGraph(ctx context.Context, st *searchState) {
 }
 
 func (w *Workspace) buildGraphDoc(ctx context.Context, st *searchState, source, ref string, size, mtime int64, maxFileSize int64) graph.DocInput {
+	rootDir := w.externalRootFor(ref)
+	relPath := w.searchRelPath(ref)
 	var entities []search.EntityNote
 	var relations []search.RelationNote
 	if st.settings.Enrich && st.index != nil {
 		entities, relations, _ = st.index.Concepts(ctx, source, ref)
 	}
-	cEntities, cRelations, conceptDigest := convertConcepts(source, ref, entities, relations)
+	cEntities, cRelations, conceptDigest := convertConceptsScoped(rootDir, source, ref, entities, relations)
 	hash := fmt.Sprintf("%d:%d:%s", size, mtime, conceptDigest)
 
 	src, docRef := source, ref
@@ -125,7 +141,7 @@ func (w *Workspace) buildGraphDoc(ctx context.Context, st *searchState, source, 
 			doc, err := (noteSource{w: w, root: st.root}).Read(ctx, docRef)
 			return doc.Text, err
 		default:
-			data, err := readCapped(st.root, docRef, maxFileSize)
+			data, err := w.readFileCapped(st.root, docRef, maxFileSize)
 			if err != nil {
 				return "", err
 			}
@@ -139,6 +155,8 @@ func (w *Workspace) buildGraphDoc(ctx context.Context, st *searchState, source, 
 	return graph.DocInput{
 		Source:    src,
 		Ref:       docRef,
+		RootDir:   rootDir,
+		RelPath:   relPath,
 		Title:     docRef,
 		Hash:      hash,
 		Read:      readFn,
@@ -148,6 +166,10 @@ func (w *Workspace) buildGraphDoc(ctx context.Context, st *searchState, source, 
 }
 
 func convertConcepts(source, ref string, entities []search.EntityNote, relations []search.RelationNote) ([]graph.ConceptEntity, []graph.ConceptRelation, string) {
+	return convertConceptsScoped("", source, ref, entities, relations)
+}
+
+func convertConceptsScoped(rootDir, source, ref string, entities []search.EntityNote, relations []search.RelationNote) ([]graph.ConceptEntity, []graph.ConceptRelation, string) {
 	if len(entities) == 0 && len(relations) == 0 {
 		return nil, nil, ""
 	}
@@ -163,12 +185,17 @@ func convertConcepts(source, ref string, entities []search.EntityNote, relations
 	outEnts := make([]graph.ConceptEntity, 0, len(entities))
 	outRels := make([]graph.ConceptRelation, 0, len(entities)+len(relations))
 
+	conceptPrefix := "concept:"
+	if rootDir != "" {
+		conceptPrefix = "concept:ext:" + rootDir + "::"
+	}
+
 	for _, e := range entities {
 		slug := conceptSlug(e.Name)
 		if slug == "" {
 			continue
 		}
-		id := "concept:" + slug
+		id := conceptPrefix + slug
 		idByName[strings.ToLower(e.Name)] = id
 		kind := graph.Kind(e.Kind)
 		if kind == "" {
@@ -198,7 +225,7 @@ func convertConcepts(source, ref string, entities []search.EntityNote, relations
 			return name
 		}
 		if slug := conceptSlug(name); slug != "" {
-			return "concept:" + slug
+			return conceptPrefix + slug
 		}
 		return ""
 	}
@@ -405,12 +432,7 @@ func (w *Workspace) queryGraphOverview(ctx context.Context, st *searchState) api
 	bridges := st.graph.BridgesCtx(ctx, 5)
 	surprises := st.graph.Surprises(8)
 
-	var comms []graph.Community
-	for cid := 0; cid < gs.Communities && len(comms) < 12; cid++ {
-		if c, _, ok := st.graph.Community(cid); ok {
-			comms = append(comms, c)
-		}
-	}
+	comms := st.graph.Communities(12)
 
 	apiStats := &api.GraphStats{
 		Nodes:          gs.Nodes,

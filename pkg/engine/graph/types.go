@@ -129,6 +129,8 @@ type ConceptRelation struct {
 type DocInput struct {
 	Source    string                 `json:"source"`
 	Ref       string                 `json:"ref"`
+	RootDir   string                 `json:"root_dir,omitempty"`
+	RelPath   string                 `json:"rel_path,omitempty"`
 	Title     string                 `json:"title"`
 	Text      string                 `json:"text"`
 	Read      func() (string, error) `json:"-"`

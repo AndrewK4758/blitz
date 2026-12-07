@@ -296,6 +296,7 @@ go_test(
         "gitrevisions_test.go",
         "globalconnectors_test.go",
         "goals_test.go",
+        "graph_external_test.go",
         "graph_isolation_test.go",
         "graph_test.go",
         "guardcases_test.go",
