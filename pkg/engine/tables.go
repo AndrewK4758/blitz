@@ -20,7 +20,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 
 	"github.com/retail-cortex/blitz/pkg/engine/table"
 )
@@ -75,19 +74,14 @@ const tableHead = 256 << 10
 // viewer, spec_029_files): streamed, so a file of any size can be paged,
 // searched, filtered and sorted.
 func (w *Workspace) ReadTable(ctx context.Context, q TableQuery) (TablePage, error) {
-	rel, slash, err := userPath(q.Path)
+	rel, slash, _, _, err := w.resolveUserPath(q.Path)
 	if err != nil {
 		return TablePage{}, err
 	}
 	if !table.IsTable(slash) {
 		return TablePage{}, fmt.Errorf("%w: %s", ErrNotTable, slash)
 	}
-	root, err := os.OpenRoot(w.Dir())
-	if err != nil {
-		return TablePage{}, err
-	}
-	defer root.Close()
-	f, err := root.Open(rel)
+	f, err := w.files().UserOpen(rel)
 	if err != nil {
 		return TablePage{}, err
 	}

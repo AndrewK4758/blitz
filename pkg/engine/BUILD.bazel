@@ -278,6 +278,7 @@ go_test(
         "event_test.go",
         "export_test.go",
         "extensions_test.go",
+        "files_external_test.go",
         "files_test.go",
         "filewatch_test.go",
         "flowanswer_test.go",

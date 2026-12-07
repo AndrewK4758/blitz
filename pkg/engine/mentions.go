@@ -19,7 +19,7 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -88,7 +88,11 @@ func (w *Workspace) withMentions(ctx context.Context, prompt, text string) strin
 		if images.IsAttachablePath(p) { // attached by the front ends
 			continue
 		}
-		rel, err := ws.Rel(strings.TrimSuffix(p, "/"))
+		trimmed := strings.TrimSuffix(p, "/")
+		if trimmed == "" || trimmed == "." {
+			continue // bare @/ never expands primary roots[0]
+		}
+		rel, err := ws.Rel(trimmed)
 		if err != nil {
 			continue
 		}
@@ -148,25 +152,31 @@ func (w *Workspace) mentionFile(rel string, size int64, limit int) string {
 // mentionFolder is a folder's block: its entries, folders marked with a
 // slash, hidden and blocked ones left out.
 func (w *Workspace) mentionFolder(rel string) string {
-	abs, err := w.tools.Workspace().Abs(rel)
-	if err != nil {
-		return ""
-	}
-	entries, err := os.ReadDir(abs)
-	if err != nil {
-		return ""
-	}
 	ws := w.tools.Workspace()
+	entries, err := ws.UserReadDir(rel)
+	if err != nil {
+		return ""
+	}
+	relSlash := filepath.ToSlash(rel)
 	var names []string
 	for _, e := range entries {
 		if strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
-		if _, err := ws.Rel(filepath.Join(rel, e.Name())); err != nil {
-			continue // blocked
+		child := path.Join(relSlash, e.Name())
+		if relSlash == "." {
+			child = e.Name()
+		}
+		resolved, err := ws.Rel(child)
+		if err != nil {
+			continue // blocked, hidden, or escaping
+		}
+		info, err := ws.Stat(resolved)
+		if err != nil {
+			continue // escaping symlink or unreadable target
 		}
 		name := e.Name()
-		if e.IsDir() {
+		if info.IsDir() {
 			name += "/"
 		}
 		names = append(names, name)

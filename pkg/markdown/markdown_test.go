@@ -86,6 +86,27 @@ func TestLocalPath(t *testing.T) {
 	}
 }
 
+func TestLocalPathInRoot(t *testing.T) {
+	for _, tt := range []struct {
+		dest, doc, root, want string
+		ok                    bool
+	}{
+		{"figs/a.png", "/ext/repo/docs/guide.md", "/ext/repo", "/ext/repo/docs/figs/a.png", true},
+		{"/images/logo.png", "/ext/repo/docs/guide.md", "/ext/repo", "/ext/repo/images/logo.png", true},
+		{"/ext/repo/images/logo.png", "/ext/repo/docs/guide.md", "/ext/repo", "/ext/repo/images/logo.png", true},
+		{"../../other-ext/secret.png", "/ext/repo/docs/guide.md", "/ext/repo", "", false},
+		{"figs/a.png", "C:/ext/repo/docs/guide.md", "C:/ext/repo", "C:/ext/repo/docs/figs/a.png", true},
+		{"C:/ext/repo/img/a.png", "C:/ext/repo/docs/guide.md", "C:/ext/repo", "C:/ext/repo/img/a.png", true},
+		{"D:/other/secret.png", "C:/ext/repo/docs/guide.md", "C:/ext/repo", "", false},
+		{"C:\\ext\\repo\\img\\b.png", "C:/ext/repo/docs/guide.md", "C:/ext/repo", "C:/ext/repo/img/b.png", true},
+		{"figs/a.png", "/other/guide.md", "/ext/repo", "", false},
+	} {
+		got, ok := LocalPathInRoot(tt.dest, tt.doc, tt.root)
+		assert.Equal(t, tt.ok, ok, "%s in %s", tt.dest, tt.root)
+		assert.Equal(t, tt.want, got, "%s in %s", tt.dest, tt.root)
+	}
+}
+
 func TestHTMLPicture(t *testing.T) {
 	p, ok := HTMLPicture(`<img src="figs/plot.png" width="300" alt="A &amp; B">`)
 	assert.True(t, ok)

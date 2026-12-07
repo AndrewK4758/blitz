@@ -79,6 +79,13 @@ func (w *Workspace) UserRootDir(p string) string {
 	return rootDir
 }
 
+// UserIsRoot reports whether p resolves directly to the top directory of its
+// owning root (primary or external) rather than a subdirectory.
+func (w *Workspace) UserIsRoot(p string) bool {
+	loc, err := w.userLocation(p, false)
+	return err == nil && loc.rel == "."
+}
+
 // UserOpen opens the readable file at p through its owning *os.Root.
 func (w *Workspace) UserOpen(p string) (*os.File, error) {
 	loc, err := w.userLocation(p, false)
