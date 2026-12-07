@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/retail-cortex/blitz/pkg/config"
 	"github.com/retail-cortex/blitz/pkg/ostrash"
 )
 
@@ -61,18 +62,37 @@ func UserPath(p string) (string, error) {
 
 func (w *Workspace) userRoot() *os.Root { return w.roots[0].root }
 
-// AgentRule is the agent's rule for the workspace-relative path rel:
-// "blocked" (a hidden file's too: the agent never reads it), "read_only",
-// or "" when the agent may read and write it.
-func (w *Workspace) AgentRule(rel string) string {
-	loc, ok := w.locate(filepath.Join(w.Dir(), rel))
+// AgentRule is the agent's rule for p (workspace-relative or external
+// path): "blocked" (a hidden file's too: the agent never reads it),
+// "read_only", or "" when the agent may read and write it.
+func (w *Workspace) AgentRule(p string) string {
+	p = config.ExpandHome(p)
+	var abs string
+	if filepath.IsAbs(p) {
+		abs = filepath.Clean(p)
+	} else {
+		clean := filepath.Clean(p)
+		if escapesRoot(clean) {
+			return "blocked"
+		}
+		abs = filepath.Join(w.Dir(), clean)
+	}
+	loc, ok := w.locate(abs)
+	if !ok {
+		if resolved, err := resolveExistingPrefix(abs); err == nil {
+			loc, ok = w.locate(resolved)
+		}
+	}
 	if !ok {
 		return "blocked"
 	}
-	err := w.check(loc, true)
-	if err == nil {
-		err = w.check(loc, false)
+	// Check read policy (blocked, hidden, and symlink targets) independently of
+	// write permission so blocked files inside read-only roots never return
+	// "read_only".
+	if err := w.check(loc, false); errors.Is(err, ErrBlockedPath) {
+		return "blocked"
 	}
+	err := w.check(loc, true)
 	switch {
 	case errors.Is(err, ErrBlockedPath):
 		return "blocked"

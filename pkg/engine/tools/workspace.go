@@ -274,6 +274,7 @@ func (w *Workspace) Close() error {
 // it and enforces write access and blocked patterns. Relative paths are
 // relative to the workspace.
 func (w *Workspace) resolve(p string, write bool) (location, error) {
+	p = config.ExpandHome(p)
 	if p == "" {
 		p = "."
 	}
