@@ -18,12 +18,14 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"path/filepath"
 	"strings"
 
 	"connectrpc.com/connect"
 	"github.com/retail-cortex/blitz/pkg/docx"
 	"github.com/retail-cortex/blitz/pkg/engine"
 	"github.com/retail-cortex/blitz/pkg/engine/tools"
+	"github.com/retail-cortex/blitz/pkg/ostrash"
 	pb "github.com/retail-cortex/blitz/proto/blitz/v1"
 )
 
@@ -40,6 +42,8 @@ func fileError(err error) error {
 		return apiError(connect.CodeInvalidArgument, "BAD_PATH", err)
 	case errors.Is(err, tools.ErrReadOnlyPath):
 		return apiError(connect.CodeFailedPrecondition, "READ_ONLY", err)
+	case errors.Is(err, tools.ErrCrossRootMove), errors.Is(err, ostrash.ErrUnavailable):
+		return apiError(connect.CodeFailedPrecondition, "FAILED_PRECONDITION", err)
 	case errors.Is(err, fs.ErrNotExist):
 		return apiError(connect.CodeNotFound, "FILE_NOT_FOUND", err)
 	case errors.Is(err, fs.ErrExist):
@@ -83,11 +87,18 @@ func (h fileService) ListDir(ctx context.Context, r req[pb.ListDirRequest]) (*co
 	if err != nil {
 		return nil, fileError(err)
 	}
-	res := &pb.ListDirResponse{Truncated: l.Truncated, Repo: l.Repo}
+	res := &pb.ListDirResponse{Truncated: l.Truncated, Repo: l.Repo, ReadOnly: l.ReadOnly}
+	for _, ext := range l.ExternalRoots {
+		res.ExternalRoots = append(res.ExternalRoots, &pb.MountedRoot{
+			Path:     filepath.ToSlash(ext.Dir),
+			ReadOnly: !ext.Writable,
+		})
+	}
 	for _, e := range l.Entries {
 		res.Entries = append(res.Entries, &pb.FileEntry{
 			Name: e.Name, Path: e.Path, Kind: fileKinds[e.Kind], Size: e.Size, Modified: timestamp(e.Modified),
 			Git: e.Git, Staged: e.Staged, Hidden: e.Hidden, Ignored: e.Ignored, AgentRule: e.AgentRule,
+			ReadOnly: e.ReadOnly,
 		})
 	}
 	return ok(res)
@@ -102,7 +113,7 @@ func (h fileService) ReadFile(ctx context.Context, r req[pb.ReadFileRequest]) (*
 	if err != nil {
 		return nil, fileError(err)
 	}
-	return ok(&pb.ReadFileResponse{Path: f.Path, Text: f.Text, Version: f.Version, Size: f.Size, Binary: f.Binary, TooLarge: f.TooLarge, AgentRule: f.AgentRule})
+	return ok(&pb.ReadFileResponse{Path: f.Path, Text: f.Text, Version: f.Version, Size: f.Size, Binary: f.Binary, TooLarge: f.TooLarge, AgentRule: f.AgentRule, ReadOnly: f.ReadOnly})
 }
 
 func (h fileService) ReadPreview(ctx context.Context, r req[pb.ReadPreviewRequest]) (*connect.Response[pb.ReadPreviewResponse], error) {

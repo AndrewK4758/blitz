@@ -2502,8 +2502,9 @@ message SearchWorkspaceRequest {
   // asks for them when it shows hidden files).
   bool hidden = 6;
   // Only the files and documents under this folder (relative to the
-  // workspace, "/" separated; "" for the whole workspace): the Files
-  // shelf's Find in folder (SRCH-18). Chats and notes aren't in a folder.
+  // workspace or under a mounted external directory, "/" separated; ""
+  // for the whole workspace): the Files shelf's Find in folder (SRCH-18).
+  // Chats and notes aren't in a folder.
   string folder = 7;
 }
 

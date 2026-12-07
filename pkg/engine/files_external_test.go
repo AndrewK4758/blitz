@@ -71,7 +71,10 @@ func TestExternalRootsFileServiceAndCallers(t *testing.T) {
 	t.Run("ListDir external roots, ReadOnly flags, case-insensitive .git", func(t *testing.T) {
 		rootList, err := w.ListDir(ctx, "", false)
 		require.NoError(t, err)
-		assert.Len(t, rootList.ExternalRoots, 3)
+		assert.Len(t, rootList.ExternalRoots, 2)
+		for _, ext := range rootList.ExternalRoots {
+			assert.NotContains(t, filepath.ToSlash(ext.Dir), "vendor-ro")
+		}
 
 		roList, err := w.ListDir(ctx, extROSlash, true)
 		require.NoError(t, err)

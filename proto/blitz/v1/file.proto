@@ -126,6 +126,16 @@ message FileEntry {
   // Git ignores it, whatever hidden says (a dotfile git ignores is hidden
   // as "dot").
   bool ignored = 10;
+  // True when writes under this entry are disallowed by a read-only rule or root.
+  bool read_only = 11;
+}
+
+// An external sandbox directory mounted for a workspace.
+message MountedRoot {
+  // Canonical path to the mounted directory on disk.
+  string path = 1;
+  // Whether writes into this mounted directory are refused.
+  bool read_only = 2;
 }
 
 // Request message for FileService.ListDir.
@@ -146,6 +156,10 @@ message ListDirResponse {
   bool truncated = 2;
   // The workspace is in a git repository.
   bool repo = 3;
+  // External directories mounted for this workspace (populated on root "" listing).
+  repeated MountedRoot external_roots = 4;
+  // True when the listed folder itself is read-only.
+  bool read_only = 5;
 }
 
 // Request message for FileService.ReadFile.
@@ -165,6 +179,8 @@ message ReadFileResponse {
   bool binary = 5;
   bool too_large = 6;
   string agent_rule = 7;
+  // True when writes to this file are disallowed by a read-only rule or root.
+  bool read_only = 8;
 }
 
 // Request message for FileService.ReadPreview.

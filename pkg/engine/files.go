@@ -210,7 +210,12 @@ func (w *Workspace) ListDirUpTo(ctx context.Context, p string, showHidden bool, 
 	}
 	out := DirListing{Repo: g.repo, ReadOnly: readOnly}
 	if p == "" {
-		out.ExternalRoots = fsys.ExternalRoots()
+		for _, ext := range fsys.ExternalRoots() {
+			if w.isNestedInPrimary(ext.Dir) {
+				continue
+			}
+			out.ExternalRoots = append(out.ExternalRoots, ext)
+		}
 	}
 	isRoot := fsys.UserIsRoot(rel)
 	for _, e := range entries {
