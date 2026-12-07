@@ -30,6 +30,7 @@ import {
   relInRoot,
   rootOf,
   sameRoot,
+  tabBreadcrumbs,
   type ExternalRootInfo,
 } from "./roots";
 import { ancestors, emptyTree, moveTarget, parentOf, problemsUp, pruneRemovedRoots, setExpanded, shownFolders, withChildren } from "./tree";
@@ -141,5 +142,24 @@ describe("multi-root tree and parseFileRef", () => {
       line: 9,
     });
     expect(parseFileRef("/unmounted/secret.txt", "/ws/app", roots)).toBeNull();
+  });
+
+  it("builds multi-root breadcrumbs anchored at the external root header", () => {
+    expect(tabBreadcrumbs("src/app.ts", roots)).toEqual([
+      { label: "src", path: "src" },
+      { label: "app.ts", path: "src/app.ts" },
+    ]);
+    expect(tabBreadcrumbs("/ext/ro/docs/spec.md", roots)).toEqual([
+      { label: "ro", path: "/ext/ro", title: "/ext/ro" },
+      { label: "docs", path: "/ext/ro/docs" },
+      { label: "spec.md", path: "/ext/ro/docs/spec.md" },
+    ]);
+    expect(tabBreadcrumbs("C:\\ext\\win\\src\\app.ts", roots)).toEqual([
+      { label: "win", path: "C:/ext/win", title: "C:/ext/win" },
+      { label: "src", path: "C:/ext/win/src" },
+      { label: "app.ts", path: "C:/ext/win/src/app.ts" },
+    ]);
+    expect(tabBreadcrumbs("/ext/ro", roots)).toEqual([{ label: "ro", path: "/ext/ro", title: "/ext/ro" }]);
+    expect(tabBreadcrumbs("C:/unlisted/file.txt", roots)).toEqual([{ label: "C:/unlisted/file.txt", path: "C:/unlisted/file.txt", title: "C:/unlisted/file.txt" }]);
   });
 });

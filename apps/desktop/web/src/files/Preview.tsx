@@ -25,6 +25,9 @@ import { takeAnchor } from "../events";
 import { Markdown, MarkdownDocProvider, scrollToHeading } from "../Markdown";
 import { playsVideo, type PreviewKind } from "./previewKind";
 import { inlineHtml, previewSandbox, type HtmlLoaders } from "./htmlPreview";
+import { absolutePath, type ExternalRootInfo } from "./roots";
+
+const emptyRoots: readonly ExternalRootInfo[] = [];
 
 import { showFound } from "./find";
 import { TableView } from "./TableView";
@@ -37,12 +40,12 @@ const PdfView = lazy(() => import("./PdfView").then((m) => ({ default: m.PdfView
  * sound from the file's bytes (ReadPreview), PDFs drawn with pdf.js and
  * sound in the system's player.
  */
-export function Preview({ dir, path, kind, text, line, find, onFound }: { dir: string; path: string; kind: PreviewKind; text?: string; line?: number; find?: Found; onFound?: () => void }) {
-  if (kind === "markdown") return <MarkdownPreview dir={dir} path={path} text={text ?? ""} find={find} onFound={onFound} />;
+export function Preview({ dir, path, kind, text, line, find, onFound, externalRoots = emptyRoots }: { dir: string; path: string; kind: PreviewKind; text?: string; line?: number; find?: Found; onFound?: () => void; externalRoots?: readonly ExternalRootInfo[] }) {
+  if (kind === "markdown") return <MarkdownPreview dir={dir} path={path} text={text ?? ""} find={find} onFound={onFound} externalRoots={externalRoots} />;
   if (kind === "table") return <TableView dir={dir} path={path} line={line} />;
   if (kind === "svg") return <SvgPreview text={text ?? ""} name={path} />;
-  if (kind === "html") return <HtmlPreview dir={dir} path={path} text={text ?? ""} />;
-  if (kind === "docx") return <DocxPreview dir={dir} path={path} />;
+  if (kind === "html") return <HtmlPreview dir={dir} path={path} text={text ?? ""} externalRoots={externalRoots} />;
+  if (kind === "docx") return <DocxPreview dir={dir} path={path} externalRoots={externalRoots} />;
   return <FilePreview dir={dir} path={path} kind={kind} />;
 }
 
@@ -56,9 +59,9 @@ export interface Found {
 // at its folder; opened from a link to one of its headings, it scrolls
 // there; opened from a search hit, it shows the hit's line with the words
 // marked, until it closes or its text changes.
-function MarkdownPreview({ dir, path, text, find, onFound }: { dir: string; path: string; text: string; find?: Found; onFound?: () => void }) {
+function MarkdownPreview({ dir, path, text, find, onFound, externalRoots }: { dir: string; path: string; text: string; find?: Found; onFound?: () => void; externalRoots?: readonly ExternalRootInfo[] }) {
   const box = useRef<HTMLDivElement>(null);
-  const doc = useMemo(() => ({ dir, path }), [dir, path]);
+  const doc = useMemo(() => ({ dir, path, externalRoots }), [dir, path, externalRoots]);
   useEffect(() => {
     const anchor = takeAnchor(dir, path);
     if (anchor) requestAnimationFrame(() => scrollToHeading(box.current?.querySelector(".markdown > *") ?? null, anchor));
@@ -110,7 +113,7 @@ function SvgPreview({ text, name }: { text: string; name: string }) {
 // (htmlPreview.ts), in a sandboxed frame where its scripts don't run and
 // that reaches neither the app, its storage nor the service. Redrawn a
 // moment after typing stops.
-function HtmlPreview({ dir, path, text }: { dir: string; path: string; text: string }) {
+function HtmlPreview({ dir, path, text, externalRoots }: { dir: string; path: string; text: string; externalRoots?: readonly ExternalRootInfo[] }) {
   const [doc, setDoc] = useState<string>();
   const first = useRef(true);
   useEffect(() => {
@@ -128,13 +131,13 @@ function HtmlPreview({ dir, path, text }: { dir: string; path: string; text: str
             }),
         ),
     };
-    const timer = setTimeout(() => void inlineHtml(text, path, load).then((d) => live && setDoc(d), () => live && setDoc(text)), first.current ? 0 : 400);
+    const timer = setTimeout(() => void inlineHtml(text, path, load, externalRoots).then((d) => live && setDoc(d), () => live && setDoc(text)), first.current ? 0 : 400);
     first.current = false;
     return () => {
       live = false;
       clearTimeout(timer);
     };
-  }, [dir, path, text]);
+  }, [dir, path, text, externalRoots]);
   if (doc === undefined) return null;
   return (
     <div className="preview preview-html">
@@ -145,7 +148,7 @@ function HtmlPreview({ dir, path, text }: { dir: string; path: string; text: str
 
 // A Word document as its text: the service reads it as Markdown, shown as
 // Markdown files are (read-only; Open in the system's viewer for the rest).
-function DocxPreview({ dir, path }: { dir: string; path: string }) {
+function DocxPreview({ dir, path, externalRoots }: { dir: string; path: string; externalRoots?: readonly ExternalRootInfo[] }) {
   const [text, setText] = useState<string>();
   const [error, setError] = useState("");
   useEffect(() => {
@@ -162,7 +165,7 @@ function DocxPreview({ dir, path }: { dir: string; path: string }) {
   }, [dir, path]);
   if (error) return <p className="preview error-text t-body-sm" style={{ padding: 16 }}>{error}</p>;
   if (text === undefined) return null;
-  return <MarkdownPreview dir={dir} path={path} text={text} />;
+  return <MarkdownPreview dir={dir} path={path} text={text} externalRoots={externalRoots} />;
 }
 
 function FilePreview({ dir, path, kind }: { dir: string; path: string; kind: PreviewKind }) {
@@ -192,7 +195,7 @@ function FilePreview({ dir, path, kind }: { dir: string; path: string; kind: Pre
     };
   }, [dir, path, kind]);
   const external = canCall("OpenDocument") && (
-    <Button small icon={mdiOpenInNew} onClick={() => openDocument(`${dir}/${path}`).catch((e) => snack(message(e), { error: true }))}>
+    <Button small icon={mdiOpenInNew} onClick={() => openDocument(absolutePath(dir, path)).catch((e) => snack(message(e), { error: true }))}>
       {t("desktop.files.open_viewer")}
     </Button>
   );

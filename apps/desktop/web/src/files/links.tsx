@@ -17,15 +17,19 @@
 // Paths in the conversation that open the editor (spec_029_files FIL-35).
 // The workspace provides which files exist (Go to file's list), so only
 // real files become links.
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { files } from "../api";
 import { openFile } from "../events";
 import { parseFileRef, type FileRef } from "./paths";
+import type { ExternalRootInfo } from "./roots";
+
+const emptyRoots: readonly ExternalRootInfo[] = [];
 
 /** A workspace and the files in it, for the paths in its conversation. */
 export interface FileLinks {
   dir: string;
   known: ReadonlySet<string>;
+  externalRoots: readonly ExternalRootInfo[];
 }
 
 const Context = createContext<FileLinks | null>(null);
@@ -34,9 +38,15 @@ const Context = createContext<FileLinks | null>(null);
  * Provides a workspace's files to the paths in its conversation; refresh
  * changes when files may have.
  */
-export function FileLinksProvider({ dir, refresh, children }: { dir: string; refresh: number; children: ReactNode }) {
+export function FileLinksProvider({ dir, refresh, externalRoots = emptyRoots, children }: { dir: string; refresh: number; externalRoots?: readonly ExternalRootInfo[]; children: ReactNode }) {
   const [known, setKnown] = useState<ReadonlySet<string>>(new Set());
   const last = useRef({ dir: "", at: 0 });
+  const rootsKey = externalRoots.map((r) => r.path).join("\0");
+  const prevRoots = useRef(rootsKey);
+  if (prevRoots.current !== rootsKey) {
+    prevRoots.current = rootsKey;
+    last.current = { dir: "", at: 0 };
+  }
   const shown = useRef(dir);
   shown.current = dir;
   useEffect(() => {
@@ -51,8 +61,9 @@ export function FileLinksProvider({ dir, refresh, children }: { dir: string; ref
       );
     }, listingDelay(last.current, dir, Date.now()));
     return () => clearTimeout(timer);
-  }, [dir, refresh]);
-  return <Context.Provider value={{ dir, known }}>{children}</Context.Provider>;
+  }, [dir, refresh, rootsKey]);
+  const value = useMemo(() => ({ dir, known, externalRoots }), [dir, known, externalRoots]);
+  return <Context.Provider value={value}>{children}</Context.Provider>;
 }
 
 /** How often a workspace's files are listed again, at most. */
@@ -72,7 +83,7 @@ export function useFileLinks(): FileLinks | null {
 export function useFileRef(text: string): (FileRef & { open: () => void }) | null {
   const links = useContext(Context);
   if (!links) return null;
-  const ref = parseFileRef(text, links.dir);
+  const ref = parseFileRef(text, links.dir, links.externalRoots);
   if (!ref || !links.known.has(ref.path)) return null;
   return { ...ref, open: () => openFile({ dir: links.dir, ...ref }) };
 }
@@ -82,7 +93,7 @@ export function useOpenPath(): ((path: string) => void) | null {
   const links = useContext(Context);
   if (!links) return null;
   return (path: string) => {
-    const ref = parseFileRef(path, links.dir) ?? { path };
+    const ref = parseFileRef(path, links.dir, links.externalRoots) ?? { path };
     openFile({ dir: links.dir, ...ref });
   };
 }

@@ -36,8 +36,9 @@ import { defaultView, previewKind, previewOnly, type View } from "./previewKind"
 import type { Cursor } from "../status";
 import { ServerState } from "../gen/blitz/v1/language_pb";
 import { languageSession, type LanguageStatus } from "./language";
-import { goToLine, languageOf, setWrap } from "./codemirror";
+import { goToLine, languageOf, setReadOnly, setWrap } from "./codemirror";
 import { insertMarkdown, insertsIn, readDocDrop, spaced } from "./docDrop";
+import { isAbsPath, tabBreadcrumbs, type ExternalRootInfo } from "./roots";
 import { dragType } from "./tree";
 import { fileIcon } from "./icons";
 import type { EditorModel, Tab } from "./useEditor";
@@ -47,6 +48,8 @@ import { useAdvanced, useApp } from "../state";
 import { exportPath, paperFor, printablePage } from "./printPage";
 import { drawAsPicture, drawForPrint, mermaidSources } from "../mermaid";
 
+const emptyRoots: readonly ExternalRootInfo[] = [];
+
 /**
  * The editor beside the conversation (spec_029_files §6): the open files'
  * tabs, the active one's path, notes about it, and CodeMirror. One view
@@ -54,16 +57,21 @@ import { drawAsPicture, drawForPrint, mermaidSources } from "../mermaid";
  */
 export function EditorPane({
   model,
+  externalRoots = emptyRoots,
   onReveal,
   onCursor,
   expand,
 }: {
   model: EditorModel;
+  /** Active mounted external roots for breadcrumbs, links, and drops. */
+  externalRoots?: readonly ExternalRootInfo[];
   onReveal: (path: string) => void;
   onCursor?: (c: Cursor | undefined) => void;
   /** The editor expanded over the chat, or not (the tab bar's button). */
   expand?: { expanded: boolean; toggle: () => void };
 }) {
+  const externalRootsRef = useRef(externalRoots);
+  externalRootsRef.current = externalRoots;
   const advanced = useAdvanced(); // the wrap toggle is advanced
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
@@ -163,6 +171,7 @@ export function EditorPane({
         title: path.slice(path.lastIndexOf("/") + 1),
         userCss: prefs.markdown_css_light,
         read: (p) => files.readPreview({ workspace: model.dir, path: p }),
+        externalRoots: externalRootsRef.current,
         redraw: theme === "dark" ? drawForPrint : undefined,
       });
       const data = await printPDF(html, paperFor(navigator.language));
@@ -175,7 +184,7 @@ export function EditorPane({
     }
   };
   const startExport = async (kind: Export["kind"]) => {
-    if (!tab) return;
+    if (!tab || tab.readOnly) return;
     // A PDF prints the preview.
     if (kind === "pdf" && shownAs !== "preview") setView(tab.path, "preview");
     const out = exportPath(tab.path, kind === "pdf" ? ".pdf" : ".docx");
@@ -281,7 +290,7 @@ export function EditorPane({
     const markdownTab = () => !!shown.current && languageOf(shown.current)?.name === "Markdown";
     const insert = (pos: number, drop: { paths: string[]; files: File[] }) => {
       const doc = shown.current!;
-      void insertsIn(model.dir, doc, drop).then(
+      void insertsIn(model.dir, doc, drop, externalRootsRef.current).then(
         (ins) => {
           if (shown.current !== doc || ins.length === 0) return;
           const at = Math.min(pos, v.state.doc.length);
@@ -294,7 +303,7 @@ export function EditorPane({
     };
     const takes = (dt: DataTransfer | null) => !!dt && (dt.types.includes("Files") || dt.types.includes(dragType));
     const over = (e: DragEvent) => {
-      if (markdownTab() && takes(e.dataTransfer)) e.preventDefault();
+      if (markdownTab() && takes(e.dataTransfer) && !v.state.readOnly) e.preventDefault();
     };
     const drop = (e: DragEvent) => {
       if (!markdownTab() || !e.dataTransfer) return;
@@ -302,6 +311,7 @@ export function EditorPane({
       if (!d) return;
       e.preventDefault();
       e.stopPropagation(); // not CodeMirror's own drop
+      if (v.state.readOnly) return;
       insert(v.posAtCoords({ x: e.clientX, y: e.clientY }) ?? v.state.selection.main.head, d);
     };
     const paste = (e: ClipboardEvent) => {
@@ -310,6 +320,7 @@ export function EditorPane({
       if (pics.length === 0) return;
       e.preventDefault();
       e.stopPropagation();
+      if (v.state.readOnly) return;
       insert(v.state.selection.main.head, { paths: [], files: pics });
     };
     el.addEventListener("dragover", over, true);
@@ -334,8 +345,15 @@ export function EditorPane({
     v.setState(state);
     shown.current = tab.path;
     setWrap(v, model.wrap);
+    if (v.state.readOnly !== tab.readOnly) setReadOnly(v, tab.readOnly);
     if (switched) v.focus();
   }, [state, tab, model.wrap]);
+
+  useEffect(() => {
+    const v = view.current;
+    if (!v || !tab || shown.current !== tab.path) return;
+    if (v.state.readOnly !== tab.readOnly) setReadOnly(v, tab.readOnly);
+  }, [tab?.path, tab?.readOnly]);
 
   useEffect(() => {
     const v = view.current;
@@ -389,13 +407,13 @@ export function EditorPane({
       "divider",
       item("saved", "desktop.files.tab.close_saved"),
       item("all", "desktop.files.tab.close_all"),
-      // A web page has no revisions, and isn't in the tree.
+      // A web page has no revisions, and isn't in the tree. Git revisions are primary-root only.
       ...(isWebPath(path)
         ? []
         : [
             "divider" as const,
             { label: t("desktop.files.reveal_in_files"), icon: mdiFileTreeOutline, onSelect: () => onReveal(path) },
-            { label: t("desktop.files.revisions.open"), icon: mdiHistory, onSelect: () => showHistory({ dir: model.dir, path, folder: false }) },
+            ...(isAbsPath(path) ? [] : [{ label: t("desktop.files.revisions.open"), icon: mdiHistory, onSelect: () => showHistory({ dir: model.dir, path, folder: false }) }]),
           ]),
     ];
   };
@@ -462,16 +480,21 @@ export function EditorPane({
       {tab && !web && (
         <div className="editor-head">
           <nav className="crumbs ellipsis" aria-label={t("desktop.files.path")}>
-            {tab.path.split("/").map((part, i, all) => (
-              <span key={i} className="crumb">
+            {tabBreadcrumbs(tab.path, externalRoots).map((crumb, i) => (
+              <span key={crumb.path} className="crumb">
                 {i > 0 && <Icon path={mdiChevronRight} size="sm" />}
-                <button className="link-button" onClick={() => onReveal(all.slice(0, i + 1).join("/"))}>
-                  {part}
+                <button className="link-button" title={crumb.title} onClick={() => onReveal(crumb.path)}>
+                  {crumb.label}
                 </button>
               </span>
             ))}
           </nav>
-          {tab.agentRule && (
+          {tab.readOnly && (
+            <span className="chip static small" title={t("desktop.files.external_read_only.detail")}>
+              <Icon path={mdiLockOutline} size="sm" /> {t("desktop.files.external_read_only")}
+            </span>
+          )}
+          {tab.agentRule && !(tab.readOnly && tab.agentRule === "read_only") && (
             <span className="chip static small" title={t(`desktop.files.rule.${tab.agentRule}.detail`)}>
               <Icon path={mdiLockOutline} size="sm" /> {t(`desktop.files.rule.${tab.agentRule}`)}
             </span>
@@ -499,7 +522,7 @@ export function EditorPane({
           {(findsPreview || findsSource) && <IconButton icon={mdiMagnify} label={t("desktop.files.find")} small selected={finding > 0} onClick={startFind} />}
           {kind === "markdown" && ready && (
             <Menu
-              trigger={(props) => <IconButton {...props} icon={mdiExport} label={t("desktop.files.export")} small disabled={exporting} />}
+              trigger={(props) => <IconButton {...props} icon={mdiExport} label={t("desktop.files.export")} small disabled={exporting || tab.readOnly} />}
               placement="down end"
               items={[
                 // Printing a PDF needs the app's web engine.
@@ -514,7 +537,7 @@ export function EditorPane({
               <IconButton icon={mdiMessagePlusOutline} label={t("desktop.files.new_chat_about")} small onClick={() => addToContext({ dir: model.dir, path: tab.path, fresh: true })} />
             </>
           )}
-          <Button small variant={tab.dirty ? "tonal" : "text"} icon={mdiContentSave} disabled={!ready || !tab.dirty} onClick={() => model.save(tab.path)}>
+          <Button small variant={tab.dirty ? "tonal" : "text"} icon={mdiContentSave} disabled={!ready || !tab.dirty || tab.readOnly} onClick={() => model.save(tab.path)}>
             {t("desktop.files.save")}
           </Button>
         </div>
@@ -532,6 +555,8 @@ export function EditorPane({
                 key={tab.path}
                 dir={model.dir}
                 path={tab.path}
+                readOnly={tab.readOnly}
+                externalRoots={externalRoots}
                 spot={spots.current.get(tab.path)}
                 onSpot={(at) => spots.current.set(tab.path, at)}
                 text={previewText}
@@ -542,7 +567,7 @@ export function EditorPane({
             </Suspense>
           </div>
         )}
-        {showPreview && !showVisual && tab && <Preview dir={model.dir} path={tab.path} kind={kind} text={previewText} line={atLine ? model.target?.line : undefined} find={found} onFound={model.clearTarget} />}
+        {showPreview && !showVisual && tab && <Preview dir={model.dir} path={tab.path} kind={kind} text={previewText} line={atLine ? model.target?.line : undefined} find={found} onFound={model.clearTarget} externalRoots={externalRoots} />}
         {!showPreview && tab?.binary && <p className="editor-note muted">{t("desktop.files.binary", { size: formatBytes(tab.size) })}</p>}
         {!showPreview && tab?.tooLarge && <p className="editor-note muted">{t("desktop.files.too_large", { size: formatBytes(tab.size) })}</p>}
       </div>
@@ -620,9 +645,11 @@ function Bars({ tab, model }: { tab: Tab; model: EditorModel }) {
       <div className="editor-bar warn" role="alert">
         <Icon path={mdiAlertCircleOutline} size="sm" />
         <span className="spacer">{tab.conflict ? t("desktop.files.conflict") : t("desktop.files.conflict_deleted")}</span>
-        <Button small onClick={() => model.save(tab.path, true)}>
-          {t("desktop.files.overwrite")}
-        </Button>
+        {!tab.readOnly && (
+          <Button small onClick={() => model.save(tab.path, true)}>
+            {t("desktop.files.overwrite")}
+          </Button>
+        )}
         <Button small onClick={() => model.reload(tab.path)}>
           {t("desktop.files.reload")}
         </Button>

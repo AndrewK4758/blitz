@@ -20,6 +20,7 @@
 // stays a link. Preview, Visual and the chat share this.
 import { files } from "../api";
 import { resolveLink } from "./mdlinks";
+import type { ExternalRootInfo } from "./roots";
 
 // The image types a data: URL may carry. An SVG shown by <img> runs no
 // script and loads nothing.
@@ -34,11 +35,11 @@ export function isDataImage(src: string): boolean {
 export type PictureSource = { kind: "data"; url: string } | { kind: "file"; path: string } | { kind: "web"; url: string } | { kind: "none" };
 
 /** Where src (as written in the document at docPath; null for the chat) comes from. */
-export function pictureSource(src: string, docPath: string | null): PictureSource {
+export function pictureSource(src: string, docPath: string | null, externalRoots: readonly (string | ExternalRootInfo)[] = []): PictureSource {
   const s = src.trim();
   if (isDataImage(s)) return { kind: "data", url: s };
   if (!s || docPath === null) return /^https?:/i.test(s) ? { kind: "web", url: s } : { kind: "none" };
-  const to = resolveLink(s, docPath);
+  const to = resolveLink(s, docPath, externalRoots);
   if (to.kind === "url") return /^https?:/i.test(to.href) ? { kind: "web", url: to.href } : { kind: "none" };
   if (to.kind === "path" && !to.folder) return { kind: "file", path: to.path };
   return { kind: "none" };
@@ -111,8 +112,8 @@ export function setReadPicture(read: typeof readPicture) {
  * memory, or "" (a web picture, a file that isn't an image or can't be
  * read).
  */
-export function pictureURL(dir: string, docPath: string | null, src: string): Promise<string> {
-  const from = pictureSource(src, docPath);
+export function pictureURL(dir: string, docPath: string | null, src: string, externalRoots: readonly (string | ExternalRootInfo)[] = []): Promise<string> {
+  const from = pictureSource(src, docPath, externalRoots);
   if (from.kind === "data") return Promise.resolve(from.url);
   if (from.kind !== "file") return Promise.resolve("");
   const key = `${dir}\u0000${from.path}`;

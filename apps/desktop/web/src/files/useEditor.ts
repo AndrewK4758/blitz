@@ -24,7 +24,7 @@ import { onPreviewState, previewClose } from "../desktop";
 import { errorMeta, message, reason } from "../errors";
 import type { PageReach } from "../events";
 import { secretCompletion } from "./secretCompletion";
-import { fileState, languageOf, languageSupport } from "./codemirror";
+import { fileState, languageOf, languageSupport, withReadOnly } from "./codemirror";
 import { endLanguageSession, languageExtension, languageSession, type LanguageHooks } from "./language";
 import { afterClosing } from "./tabMenu";
 import { nameOf } from "./tree";
@@ -42,6 +42,8 @@ export interface Tab {
   binary: boolean;
   tooLarge: boolean;
   agentRule: string;
+  /** Whether the file lives in a read-only root and cannot be modified or saved. */
+  readOnly: boolean;
   dirty: boolean;
   /** Changed or deleted on disk while the tab has unsaved changes. */
   disk?: "changed" | "deleted";
@@ -99,6 +101,8 @@ export interface EditorModel {
   reload: (path: string) => Promise<void>;
   /** Asks the service whether open files changed elsewhere. */
   check: () => Promise<void>;
+  /** Refreshes read-only and agent-rule metadata across open tabs after config changes. */
+  refreshMeta: () => Promise<void>;
   /** A file was renamed or deleted in the shelf. */
   moved: (from: string, to: string | null) => void;
   /** Opens a web page in a tab of its own (spec_038_electron EL-100); returns the tab's path. */
@@ -142,7 +146,7 @@ export function useEditor(dir: string, language?: Omit<LanguageHooks, "open">): 
 
   // A new editor state for text; its changes mark the tab dirty.
   const makeState = useCallback(
-    async (path: string, text: string) => {
+    async (path: string, text: string, readOnly = false) => {
       const lang = await languageSupport(path);
       saved.current.set(path, text);
       const h = hooks.current;
@@ -154,7 +158,7 @@ export function useEditor(dir: string, language?: Omit<LanguageHooks, "open">): 
           const dirty = st.doc.toString() !== saved.current.get(path);
           if (tabsRef.current.find((t) => t.path === path)?.dirty !== dirty) patch(path, { dirty });
         },
-      }, false, [servers, secretCompletion(dir)]);
+      }, false, [servers, secretCompletion(dir)], true, readOnly);
       states.current.set(path, s);
       return s;
     },
@@ -169,13 +173,15 @@ export function useEditor(dir: string, language?: Omit<LanguageHooks, "open">): 
     async (path: string, keepEdits = false) => {
       try {
         const f = await files.readFile({ workspace: dir, path });
-        const info = { version: f.version, size: Number(f.size), binary: f.binary, tooLarge: f.tooLarge, agentRule: f.agentRule };
+        const info = { version: f.version, size: Number(f.size), binary: f.binary, tooLarge: f.tooLarge, agentRule: f.agentRule, readOnly: f.readOnly };
         const now = states.current.get(path)?.doc.toString();
         if (keepEdits && now !== undefined && now !== saved.current.get(path)) {
-          patch(path, { dirty: true, disk: "changed" });
+          const cur = states.current.get(path);
+          if (cur) states.current.set(path, withReadOnly(cur, f.readOnly));
+          patch(path, { dirty: true, disk: "changed", readOnly: f.readOnly, agentRule: f.agentRule });
           return;
         }
-        if (!f.binary && !f.tooLarge) await makeState(path, f.text);
+        if (!f.binary && !f.tooLarge) await makeState(path, f.text, f.readOnly);
         patch(path, { ...info, loading: false, error: undefined, dirty: false, disk: undefined, conflict: undefined });
       } catch (e) {
         patch(path, { loading: false, error: message(e) });
@@ -189,7 +195,7 @@ export function useEditor(dir: string, language?: Omit<LanguageHooks, "open">): 
       setActive(path);
       setTarget(line ? { path, line, column, find } : null);
       if (tabsRef.current.some((t) => t.path === path)) return;
-      setTabs((ts) => [...ts, { path, name: nameOf(path), loading: true, version: "", size: 0, binary: false, tooLarge: false, agentRule: "", dirty: false }]);
+      setTabs((ts) => [...ts, { path, name: nameOf(path), loading: true, version: "", size: 0, binary: false, tooLarge: false, agentRule: "", readOnly: false, dirty: false }]);
       void load(path);
     },
     [load],
@@ -232,7 +238,7 @@ export function useEditor(dir: string, language?: Omit<LanguageHooks, "open">): 
     async (path: string, overwrite = false): Promise<boolean> => {
       const tab = tabsRef.current.find((t) => t.path === path);
       const s = states.current.get(path);
-      if (!tab || !s) return false;
+      if (!tab || !s || tab.readOnly) return false;
       const text = s.doc.toString();
       const version = overwrite && tab.conflict !== undefined ? tab.conflict : tab.version;
       try {
@@ -244,6 +250,12 @@ export function useEditor(dir: string, language?: Omit<LanguageHooks, "open">): 
       } catch (e) {
         if (reason(e) === "FILE_CHANGED") {
           patch(path, { conflict: errorMeta(e, "current_version") });
+          return false;
+        }
+        if (reason(e) === "READ_ONLY") {
+          const cur = states.current.get(path);
+          if (cur) states.current.set(path, withReadOnly(cur, true));
+          patch(path, { readOnly: true });
           return false;
         }
         patch(path, { error: message(e) });
@@ -304,7 +316,7 @@ export function useEditor(dir: string, language?: Omit<LanguageHooks, "open">): 
 
   const openWeb = useCallback((url: string, profile?: string, reach?: PageReach) => {
     const path = webPath(newWebId());
-    setTabs((ts) => [...ts, { path, name: webTabName(url, ""), loading: false, version: "", size: 0, binary: false, tooLarge: false, agentRule: "", dirty: false, web: { url, title: "", loading: true, back: false, forward: false, ...(profile ? { profile } : {}), ...(reach ? { reach } : {}) } }]);
+    setTabs((ts) => [...ts, { path, name: webTabName(url, ""), loading: false, version: "", size: 0, binary: false, tooLarge: false, agentRule: "", readOnly: false, dirty: false, web: { url, title: "", loading: true, back: false, forward: false, ...(profile ? { profile } : {}), ...(reach ? { reach } : {}) } }]);
     setActive(path);
     setTarget(null);
     return path;
@@ -312,7 +324,7 @@ export function useEditor(dir: string, language?: Omit<LanguageHooks, "open">): 
   // The agent's watched view (AB-03), shown as a tab it drives.
   const openAgentWeb = useCallback((id: string) => {
     const path = webPath(id);
-    setTabs((ts) => (ts.some((t) => t.path === path) ? ts : [...ts, { path, name: "Blitz", loading: false, version: "", size: 0, binary: false, tooLarge: false, agentRule: "", dirty: false, web: { url: "about:blank", title: "", loading: true, back: false, forward: false, agent: true } }]));
+    setTabs((ts) => (ts.some((t) => t.path === path) ? ts : [...ts, { path, name: "Blitz", loading: false, version: "", size: 0, binary: false, tooLarge: false, agentRule: "", readOnly: false, dirty: false, web: { url: "about:blank", title: "", loading: true, back: false, forward: false, agent: true } }]));
     setActive(path);
     setTarget(null);
   }, []);
@@ -341,10 +353,28 @@ export function useEditor(dir: string, language?: Omit<LanguageHooks, "open">): 
   // The window says when a web tab's page changes (its address, title, loading).
   useEffect(() => onPreviewState(({ id, ...page }) => setWeb(webPath(id), page)), [setWeb]);
 
+  const refreshMeta = useCallback(async () => {
+    const openTabs = tabsRef.current.filter((t) => !t.loading && !t.error && !t.web);
+    for (const tab of openTabs) {
+      try {
+        const f = await files.readFile({ workspace: dir, path: tab.path });
+        if (f.readOnly !== tab.readOnly || f.agentRule !== tab.agentRule) {
+          const cur = states.current.get(tab.path);
+          if (cur) states.current.set(tab.path, withReadOnly(cur, f.readOnly));
+          patch(tab.path, { readOnly: f.readOnly, agentRule: f.agentRule });
+        }
+      } catch {
+        // Removed/unreadable roots are reported via check() below.
+      }
+    }
+    await check();
+  }, [check, dir, patch]);
+
   // The visual editor's Markdown, as the smallest change to the tab's text,
   // so the source's history and the dirty dot follow it.
   const setText = useCallback(
     (path: string, text: string) => {
+      if (tabsRef.current.find((t) => t.path === path)?.readOnly) return;
       const s = states.current.get(path);
       if (!s) return;
       const cur = s.doc.toString();
@@ -384,6 +414,7 @@ export function useEditor(dir: string, language?: Omit<LanguageHooks, "open">): 
       save,
       reload,
       check,
+      refreshMeta,
       moved,
       openWeb,
       openAgentWeb,
@@ -392,6 +423,6 @@ export function useEditor(dir: string, language?: Omit<LanguageHooks, "open">): 
       language: languageHooks,
       dirtyCount: tabs.filter((t) => t.dirty).length,
     }),
-    [dir, tabs, active, target, wrap, open, close, closeMany, save, reload, check, moved, openWeb, openAgentWeb, setWeb, setText, languageHooks],
+    [dir, tabs, active, target, wrap, open, close, closeMany, save, reload, check, refreshMeta, moved, openWeb, openAgentWeb, setWeb, setText, languageHooks],
   );
 }

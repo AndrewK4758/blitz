@@ -69,6 +69,16 @@ describe("pictureURL", () => {
     ["doc.pdf", ""],
     ["img/", ""],
   ])("%s", async (src, want) => expect(await pictureURL(src, "notes/week1.md", read)).toBe(want));
+
+  it("resolves in-root images and rejects escaping paths inside external roots", async () => {
+    const extRead: ReadPicture = async (path) => {
+      if (path === "/ext/ro/img/chart.png") return { mime: "image/png", data: new Uint8Array([1, 2, 3]) };
+      throw new Error("no such file");
+    };
+    const extRoots = [{ path: "/ext/ro", readOnly: true }];
+    expect(await pictureURL("../img/chart.png", "/ext/ro/notes/week1.md", extRead, extRoots)).toBe("data:image/png;base64,AQID");
+    expect(await pictureURL("../../outside.png", "/ext/ro/notes/week1.md", extRead, extRoots)).toBe("");
+  });
 });
 
 describe("withMathFonts", () => {

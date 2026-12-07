@@ -135,3 +135,41 @@ export function displayRootName(rootPath: string): string {
   const n = normalizeSlash(rootPath).replace(/\/+$/, "");
   return n.split("/").filter(Boolean).pop() || rootPath;
 }
+
+/** One clickable segment in the editor breadcrumb bar. */
+export interface BreadcrumbPart {
+  label: string;
+  path: string;
+  title?: string;
+}
+
+function joinRootAndRel(root: string, rel: string): string {
+  if (!rel) return root;
+  if (root === "/" || isDriveRoot(root)) return `${root}${rel}`;
+  return `${root}/${rel}`;
+}
+
+/**
+ * Builds breadcrumb segments for a tab path, anchoring external paths at their
+ * mounted root header instead of splitting on a leading "/" or drive letter.
+ */
+export function tabBreadcrumbs(path: string, externalRoots: readonly (string | ExternalRootInfo)[] = []): BreadcrumbPart[] {
+  if (!path) return [];
+  const norm = isAbsPath(path) ? normalizeSlash(path) : path;
+  const extRoot = rootOf(norm, externalRoots);
+  if (extRoot) {
+    const out: BreadcrumbPart[] = [{ label: displayRootName(extRoot), path: extRoot, title: extRoot }];
+    const rel = relInRoot(norm, extRoot);
+    if (!rel) return out;
+    const segs = rel.split("/").filter(Boolean);
+    for (let i = 0; i < segs.length; i++) {
+      out.push({ label: segs[i], path: joinRootAndRel(extRoot, segs.slice(0, i + 1).join("/")) });
+    }
+    return out;
+  }
+  if (isAbsPath(norm)) {
+    return [{ label: norm, path: norm, title: norm }];
+  }
+  const parts = norm.split("/");
+  return parts.map((part, i) => ({ label: part, path: parts.slice(0, i + 1).join("/") }));
+}

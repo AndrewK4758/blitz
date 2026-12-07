@@ -109,6 +109,7 @@ export function CommandPalette({ onClose, onOpenWorkspace, onSettings }: { onClo
 
   // The workspace's files for what's typed, once typing pauses.
   const { query: fileQuery, line, column } = splitLine(query);
+  const findQuery = /^[A-Za-z]:\\/.test(fileQuery) ? fileQuery.replace(/\\/g, "/") : fileQuery;
   const wantFiles = !!dir && searchesFiles(query);
   useEffect(() => {
     if (!wantFiles) {
@@ -117,7 +118,7 @@ export function CommandPalette({ onClose, onOpenWorkspace, onSettings }: { onClo
     }
     let live = true;
     const timer = setTimeout(() => {
-      files.findFiles({ workspace: dir, query: fileQuery, limit: 8 }).then(
+      files.findFiles({ workspace: dir, query: findQuery, limit: 8 }).then(
         (r) => {
           if (!live) return;
           setFound(r.paths);
@@ -130,7 +131,7 @@ export function CommandPalette({ onClose, onOpenWorkspace, onSettings }: { onClo
       live = false;
       clearTimeout(timer);
     };
-  }, [dir, fileQuery, wantFiles]);
+  }, [dir, findQuery, wantFiles]);
   // What workspace search finds for what's typed (its file contents,
   // PDFs, chats and notes), once typing pauses; nothing while it's off.
   useEffect(() => {

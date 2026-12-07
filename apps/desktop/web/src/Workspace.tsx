@@ -16,7 +16,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { SandboxNotice } from "./SandboxNotice";
-import { useWorkspaceSettings } from "./workspaceSettings";
+import { useOnConfigChanged, useWorkspaceSettings } from "./workspaceSettings";
 import { mdiCodeBraces, mdiMagnify, mdiFileTreeOutline, mdiMessageTextOutline } from "@mdi/js";
 import { ChangesDrawer, type ChangesSource } from "./Changes";
 import { CommitDialog } from "./CommitDialog";
@@ -26,6 +26,7 @@ import { HistoryDrawer } from "./files/HistoryDrawer";
 import { EditorPane } from "./files/EditorPane"; // .agents/specs/007 DESK-02
 import { FilesShelf } from "./files/FilesShelf";
 import { FileLinksProvider } from "./files/links";
+import { filterNonNestedRoots, normalizeSlash, type ExternalRootInfo } from "./files/roots";
 import { reportUnsaved } from "./files/unsaved";
 import { useEditor } from "./files/useEditor";
 import { renderMarkdown } from "./files/languageUi";
@@ -46,7 +47,7 @@ import { includeAll } from "./includeAll";
 import { relayEnds, runRelay } from "./agentBrowserRelay";
 import { agentBrowser } from "./desktop";
 import { adoptPreview } from "./files/WebPreview";
-import { workspaces } from "./api";
+import { files, workspaces } from "./api";
 import { panelWidth, useWindowWidth } from "@blitz/webui";
 import { ResizeHandle } from "@blitz/webui";
 import { Brand, MenuBar } from "./MenuBar";
@@ -99,6 +100,26 @@ export function Workspace({
   const [modal, setModal] = useState<{ kind: "commit" } | null>(null);
   const dir = ws.dir;
   const { settings, modelProblem, settingsError, settingsReason, project, reviewing, setReviewing, refreshSettings } = useWorkspaceSettings(dir);
+  const [externalRoots, setExternalRoots] = useState<ExternalRootInfo[]>([]);
+  const shownDir = useRef(dir);
+  shownDir.current = dir;
+  const refreshExternalRoots = useCallback(async () => {
+    try {
+      const r = await files.listDir({ workspace: dir, path: "" });
+      if (shownDir.current !== dir) return;
+      setExternalRoots(
+        filterNonNestedRoots(
+          dir,
+          (r.externalRoots ?? []).map((er) => ({ path: normalizeSlash(er.path), readOnly: er.readOnly })),
+        ),
+      );
+    } catch {
+      // Transient list error; FilesShelf and next tick retry.
+    }
+  }, [dir]);
+  useEffect(() => {
+    void refreshExternalRoots();
+  }, [refreshExternalRoots]);
 
   // Showing the workers (Studio › Jobs) sees their failed runs (BL-WK-11).
   const seeWorkers = useCallback(() => update((p) => ({ ...p, workspaces: p.workspaces.map((w) => (w.dir === dir ? { ...w, workers_seen: Date.now() } : w)) })), [dir, update]);
@@ -266,6 +287,11 @@ export function Workspace({
   useEffect(() => {
     if (touched || tick) void editorRef.current.check();
   }, [touched, tick]);
+  useOnConfigChanged(dir, () => {
+    void refreshExternalRoots();
+    void editorRef.current.refreshMeta();
+    setTouched((n) => n + 1);
+  });
 
 
   useEffect(() => reportUnsaved(dir, editor.dirtyCount), [dir, editor.dirtyCount]);
@@ -360,6 +386,7 @@ export function Workspace({
             onMoved={editor.moved}
             onChanged={() => setTouched((n) => n + 1)}
             onDiskChange={() => void editorRef.current.check()}
+            onExternalRoots={setExternalRoots}
             onClose={() => update((p) => ({ ...p, files: false }))}
           />
         ) : (
@@ -371,7 +398,7 @@ export function Workspace({
         {/* With no file open, the chat takes the middle (center stage). */}
         {editor.tabs.length > 0 && (
           <div className="workspace-center" hidden={chatWide}>
-            <EditorPane model={editor} onReveal={revealInTree} onCursor={(cursor) => publishStatus(dir, { cursor })} expand={{ expanded: editorWide, toggle: () => toggleWide("editor") }} />
+            <EditorPane model={editor} externalRoots={externalRoots} onReveal={revealInTree} onCursor={(cursor) => publishStatus(dir, { cursor })} expand={{ expanded: editorWide, toggle: () => toggleWide("editor") }} />
           </div>
         )}
         {chatWide && <PaneRail side="left" icon={mdiCodeBraces} name={t("desktop.pane.editor")} label={t("desktop.pane.show_editor", { n: editor.tabs.length })} badge={editor.tabs.length} onShow={() => setWide("")} />}
@@ -387,7 +414,7 @@ export function Workspace({
               onResize={(w) => update((p) => ({ ...p, chat_width: Math.max(320, w - pinnedWidth) }))}
             />
           )}
-          <FileLinksProvider dir={dir} refresh={touched + tick}>
+          <FileLinksProvider dir={dir} refresh={touched + tick} externalRoots={externalRoots}>
             <Conversation
               dir={dir}
               name={name}

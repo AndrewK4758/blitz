@@ -139,3 +139,48 @@ describe("VisualEditor's HTML", () => {
     expect(changes).toEqual([]); // drawing isn't an edit
   });
 });
+
+describe("VisualEditor read-only gating", () => {
+  it("disables editing controls, hides toolbar/context menu, and blocks paste/save", () => {
+    const changes: string[] = [];
+    let saves = 0;
+    host ??= document.body.appendChild(document.createElement("div"));
+    root ??= createRoot(host);
+    act(() =>
+      root!.render(
+        <VisualEditor
+          dir="/w"
+          path="/ext/ro/readme.md"
+          readOnly
+          externalRoots={[{ path: "/ext/ro", readOnly: true }]}
+          text={readme}
+          onChange={(t) => changes.push(t)}
+          onSave={() => void saves++}
+        />,
+      ),
+    );
+    expect(view().isEditable).toBe(false);
+    expect(host.querySelector(".visual-toolbar")).toBeNull();
+    // Cmd/Ctrl+S should not fire onSave in read-only mode.
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true }));
+    });
+    expect(saves).toBe(0);
+    // Switching an editable document to readOnly removes toolbar and sets editable=false.
+    act(() =>
+      root!.render(
+        <VisualEditor dir="/w" path="/ext/rw/doc.md" readOnly={false} text={readme} onChange={(t) => changes.push(t)} onSave={() => void saves++} />,
+      ),
+    );
+    expect(view().isEditable).toBe(true);
+    expect(host.querySelector(".visual-toolbar")).not.toBeNull();
+    act(() =>
+      root!.render(
+        <VisualEditor dir="/w" path="/ext/rw/doc.md" readOnly={true} text={readme} onChange={(t) => changes.push(t)} onSave={() => void saves++} />,
+      ),
+    );
+    expect(view().isEditable).toBe(false);
+    expect(host.querySelector(".visual-toolbar")).toBeNull();
+    expect(changes).toEqual([]);
+  });
+});

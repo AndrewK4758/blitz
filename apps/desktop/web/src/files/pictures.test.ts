@@ -48,6 +48,28 @@ describe("pictures", () => {
     expect(pictureSource(src, doc)).toEqual(want);
   });
 
+  it("resolves pictures within an external root and blocks parent escapes", async () => {
+    const extRoots = [
+      { path: "/ext/ro", readOnly: true },
+      { path: "C:\\ext\\win", readOnly: false },
+    ];
+    expect(pictureSource("../img/diagram.png", "/ext/ro/docs/guide.md", extRoots)).toEqual({
+      kind: "file",
+      path: "/ext/ro/img/diagram.png",
+    });
+    expect(pictureSource("/assets/banner.png", "/ext/ro/docs/guide.md", extRoots)).toEqual({
+      kind: "file",
+      path: "/ext/ro/assets/banner.png",
+    });
+    expect(pictureSource("../../outside.png", "/ext/ro/docs/guide.md", extRoots)).toEqual({
+      kind: "none",
+    });
+    expect(pictureSource("pics/shot.png", "C:/ext/win/docs/note.md", extRoots)).toEqual({
+      kind: "file",
+      path: "C:/ext/win/docs/pics/shot.png",
+    });
+  });
+
   it.each([
     [`<img src="${png}" alt="A chart">`, { src: png, alt: "A chart" }],
     [`  <IMG SRC='${png}' width=320 height="200px" />\n`, { src: png, alt: "", width: "320", height: "200px" }],
