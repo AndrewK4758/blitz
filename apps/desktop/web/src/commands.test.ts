@@ -135,8 +135,13 @@ describe("paletteResults", () => {
   it.each([
     ["cart", true],
     ["discount.go:12", true],
+    ["/ext/ro/lib.ts", true],
+    ["C:/ext/ro/lib.ts", true],
     ["", false],
     ["   ", false],
+    ["/", false],
+    ["//", false],
+    ["/help", false],
     ["/compact", false],
     [" /cost", false],
   ])("searches files for %j: %s", (query, want) => {

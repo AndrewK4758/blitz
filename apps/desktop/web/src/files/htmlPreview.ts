@@ -19,6 +19,9 @@
 // images and media) put inline, since it's shown from text in a sandboxed
 // frame that can reach neither the app nor the files.
 
+import { isAbsPath, relInRoot, rootOf, type ExternalRootInfo } from "./roots";
+import { joinPath } from "./tree";
+
 /**
  * The preview frame's sandbox: nothing allowed, so the page's scripts
  * don't run and it opens no windows or forms (FIL-54a, EL-102). Open in
@@ -38,9 +41,14 @@ export function isRelative(ref: string | null | undefined): ref is string {
   return r !== "" && !/^([a-z][a-z0-9+.-]*:|\/\/|\/|#)/i.test(r);
 }
 
-/** ref, relative to the page at page (a workspace path), as a workspace path ("" when it leaves the workspace). */
-export function resolveRef(page: string, ref: string): string {
-  const parts = page.split("/").slice(0, -1);
+/** ref, relative to page, bounded to page's owning workspace or external root ("" on escape). */
+export function resolveRef(page: string, ref: string, externalRoots: readonly (string | ExternalRootInfo)[] = []): string {
+  const extRoot = isAbsPath(page) ? rootOf(page, externalRoots) : null;
+  if (isAbsPath(page) && extRoot === null) {
+    return "";
+  }
+  const docRel = extRoot ? relInRoot(page, extRoot) : page;
+  const parts = docRel.split("/").slice(0, -1);
   for (const p of ref.split(/[?#]/)[0].split("/")) {
     if (p === "" || p === ".") continue;
     if (p === "..") {
@@ -48,14 +56,15 @@ export function resolveRef(page: string, ref: string): string {
       parts.pop();
     } else parts.push(decodeURIComponent(p));
   }
-  return parts.join("/");
+  if (!parts.length) return "";
+  return extRoot ? joinPath(extRoot, parts.join("/")) : parts.join("/");
 }
 
 /** The page at path, with its relative stylesheets and scripts inlined and its images and media as data: URLs; what can't be read stays as it was. */
-export async function inlineHtml(html: string, path: string, load: HtmlLoaders): Promise<string> {
+export async function inlineHtml(html: string, path: string, load: HtmlLoaders, externalRoots: readonly (string | ExternalRootInfo)[] = []): Promise<string> {
   const doc = new DOMParser().parseFromString(html, "text/html");
   const jobs: Promise<void>[] = [];
-  const at = (ref: string) => resolveRef(path, ref);
+  const at = (ref: string) => resolveRef(path, ref, externalRoots);
   for (const link of Array.from(doc.querySelectorAll("link[href]"))) {
     const href = link.getAttribute("href");
     const rel = (link.getAttribute("rel") ?? "").toLowerCase().split(/\s+/);

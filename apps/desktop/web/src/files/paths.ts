@@ -18,6 +18,9 @@
 // inline code naming a file in the workspace, with an optional :line or
 // :line:column.
 
+import { isAbsPath, isWithinRoot, normalizeSlash, relInRoot, rootOf, type ExternalRootInfo } from "./roots";
+
+/** A file reference parsed from text, with optional 1-based line and column. */
 export interface FileRef {
   path: string;
   line?: number;
@@ -25,19 +28,29 @@ export interface FileRef {
 }
 
 /**
- * The file text refers to, relative to the workspace dir, if it looks like
- * a path: no spaces or scheme, and either a folder or an extension.
- * Absolute paths count when they're in the workspace.
+ * The file text refers to, relative to the workspace dir or canonical under an
+ * external root, if it looks like a path: no spaces or scheme, and either a
+ * folder or an extension.
  */
-export function parseFileRef(text: string, dir: string): FileRef | null {
+export function parseFileRef(text: string, dir: string, externalRoots: readonly (string | ExternalRootInfo)[] = []): FileRef | null {
   const m = /^(.+?)(?::(\d+)(?::(\d+))?)?$/.exec(text.trim());
   if (!m) return null;
   let path = m[1];
+  if (/^[A-Za-z]:\\/.test(path)) path = path.replace(/\\/g, "/");
   if (/\s|:\/\/|^[~$]/.test(path)) return null;
-  const root = dir.replace(/\/+$/, "") + "/";
-  if (path.startsWith("/")) {
-    if (!path.startsWith(root)) return null;
-    path = path.slice(root.length);
+  if (isAbsPath(path)) {
+    if (dir && isWithinRoot(path, dir)) {
+      const rel = relInRoot(path, dir);
+      if (!rel) return null;
+      path = rel;
+    } else if (rootOf(path, externalRoots)) {
+      const np = normalizeSlash(path);
+      const rt = rootOf(np, externalRoots)!;
+      if (!relInRoot(np, rt)) return null;
+      path = np;
+    } else {
+      return null;
+    }
   }
   path = path.replace(/^(\.\/)+/, "");
   if (!path || path.startsWith("../") || !/[/.]/.test(path) || path.endsWith("/")) return null;

@@ -23,6 +23,8 @@ describe("mentionAt", () => {
     ["look at @src/ma", 15, { start: 8, end: 15, query: "src/ma" }],
     ['see @"my do', 11, { start: 4, end: 11, query: "my do" }],
     ["line\n@x", 7, { start: 5, end: 7, query: "x" }],
+    ["check @/ext/ro/a", 16, { start: 6, end: 16, query: "/ext/ro/a" }],
+    ["win @C:/ext/ro/a", 16, { start: 4, end: 16, query: "C:/ext/ro/a" }],
     ["me@example", 10, null],
     ["@done and more", 14, null],
     ["@a b", 4, null],
@@ -40,6 +42,10 @@ describe("insertMention", () => {
     ["@my", 3, "docs/my file.md", '@"docs/my file.md" ', 19],
     ["@sr", 3, "src/", "@src/", 5],
     ["@sr", 3, "my src/", '@"my src/" ', 11],
+    ["@/ext", 5, "/ext/ro/a.go", "@/ext/ro/a.go ", 14],
+    ["@/ext", 5, "/ext/ro/sub/", "@/ext/ro/sub/", 13],
+    ["@/ext", 5, "/ext/my dir/a.go", '@"/ext/my dir/a.go" ', 20],
+    ["@C:/ext", 7, "C:/ext/ro/a.go", "@C:/ext/ro/a.go ", 16],
   ])("%j", (text, caret, path, want, wantCaret) => {
     const token = mentionAt(text, caret)!;
     expect(insertMention(text, token, path)).toEqual({ text: want, caret: wantCaret });

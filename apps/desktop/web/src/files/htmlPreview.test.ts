@@ -47,6 +47,11 @@ describe("an HTML file's preview", () => {
     expect(resolveRef("site/pages/b.html", "../img/My%20Pic.png?v=2#x")).toBe("site/img/My Pic.png");
     expect(resolveRef("index.html", "./a.js")).toBe("a.js");
     expect(resolveRef("index.html", "../../etc/passwd")).toBe("");
+    const roots = ["/ext/ro", "C:/ext/ro"];
+    expect(resolveRef("/ext/ro/site/index.html", "../css/a.css", roots)).toBe("/ext/ro/css/a.css");
+    expect(resolveRef("/ext/ro/site/index.html", "../../escape.js", roots)).toBe("");
+    expect(resolveRef("C:/ext/ro/site/index.html", "app.js", roots)).toBe("C:/ext/ro/site/app.js");
+    expect(resolveRef("C:/ext/ro/index.html", "../escape.js", roots)).toBe("");
   });
 
   it("puts the page's own stylesheets, scripts and images inline, and leaves the rest", async () => {

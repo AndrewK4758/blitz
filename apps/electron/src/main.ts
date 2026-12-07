@@ -73,7 +73,7 @@ import {
   profilePartition,
   previewStep,
   addressURL,
-  within,
+  withinAnyRoot,
   resolveDialogDir,
   previewURL,
   printCheckScript,
@@ -729,14 +729,17 @@ ipcMain.handle("blitz:call", async (e, method: unknown, args: unknown) => {
     case "TrashDropped": {
       // A move from the computer into the workspace, once copied: only
       // files the preload read from a drop (EL-15).
-      // Never one that's really in the workspace: the copy just made, by
-      // another spelling of its path (security review files#2); it's
-      // said not trashed.
+      // Never one that's really in the workspace or any mounted external root:
+      // the copy just made, by another spelling of its path (security review
+      // files#2); it's said not trashed.
       const failed: string[] = [];
       const workspace = typeof a[1] === "string" && path.isAbsolute(a[1]) ? await realpath(a[1]).catch(() => a[1] as string) : undefined;
+      const extraRaw = absolutePaths(a[2], path.isAbsolute);
+      const extraRoots = await Promise.all(extraRaw.map((r) => realpath(r).catch(() => r)));
+      const roots = workspace === undefined ? [] : [workspace, ...extraRoots];
       for (const p of dropped.take(absolutePaths(a[0], path.isAbsolute))) {
         const real = await realpath(p).catch(() => p);
-        if (workspace === undefined || within(real, workspace, path)) {
+        if (workspace === undefined || withinAnyRoot(real, roots, path)) {
           failed.push(p);
           continue;
         }

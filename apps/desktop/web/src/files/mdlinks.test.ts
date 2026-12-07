@@ -39,6 +39,20 @@ describe("resolveLink", () => {
   ])("%s", (_name, href, doc, want) => {
     expect(resolveLink(href, doc)).toEqual(want);
   });
+
+  const extRoots = ["/ext/ro", "C:/ext/ro"];
+  it.each<[string, string, string | null, LinkTarget]>([
+    ["posix ext relative", "../img/a.png", "/ext/ro/docs/a.md", { kind: "path", path: "/ext/ro/img/a.png", folder: false }],
+    ["posix ext root-relative", "/img/a.png", "/ext/ro/docs/a.md", { kind: "path", path: "/ext/ro/img/a.png", folder: false }],
+    ["posix ext escapes root", "../../escape.md", "/ext/ro/docs/a.md", { kind: "outside" }],
+    ["win ext relative", "../img/a.png", "C:/ext/ro/docs/a.md", { kind: "path", path: "C:/ext/ro/img/a.png", folder: false }],
+    ["win ext root-relative", "/img/a.png", "C:/ext/ro/docs/a.md", { kind: "path", path: "C:/ext/ro/img/a.png", folder: false }],
+    ["win drive target is not treated as URL scheme", "C:/ext/ro/docs/b.md", "/ext/ro/docs/a.md", { kind: "path", path: "C:/ext/ro/docs/b.md", folder: false }],
+    ["win drive unmounted is outside", "D:/secret/a.md", "C:/ext/ro/docs/a.md", { kind: "outside" }],
+    ["win ext escapes root", "../../escape.md", "C:/ext/ro/docs/a.md", { kind: "outside" }],
+  ])("%s", (_name, href, doc, want) => {
+    expect(resolveLink(href, doc, extRoots)).toEqual(want);
+  });
 });
 
 describe("slug", () => {

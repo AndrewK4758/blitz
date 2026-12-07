@@ -17,6 +17,8 @@
 import { Code, ConnectError, type ServiceImpl } from "@connectrpc/connect";
 import { FileKind, FileService, GitAction, RevisionDiff } from "../gen/blitz/v1/file_pb";
 import { ErrorInfoSchema } from "../gen/blitz/v1/turn_pb";
+import { isAbsPath, isReadOnlyRoot, isWithinRoot, normalizeSlash, relInRoot, rootOf, sameRoot, type ExternalRootInfo } from "../files/roots";
+import { parentOf } from "../files/tree";
 import { fakeVersion, notFound } from "./fakeHelpers";
 import { fakeFiles, fakeGit, fakeHidden, fakeIgnored, fakeOldText, fakeRevisions } from "./fakeWorkspaceFiles";
 
@@ -25,13 +27,31 @@ let fakeUploadSeq = 0;
 const fakeTrash = new Map<string, Map<string, string>>();
 let fakeTrashSeq = 0;
 
+function throwPrecondition(reason: string, message: string): never {
+  const err = new ConnectError(message, Code.FailedPrecondition);
+  err.details.push({ desc: ErrorInfoSchema, value: { reason, metadata: {} } });
+  throw err;
+}
+
+/** Options configuring a fake FileService instance for tests or ?fake mode. */
+export interface FakeFileServiceOptions {
+  externalRoots?: ExternalRootInfo[];
+}
+
 /** Returns the fake ConnectRPC handler implementation for FileService. */
-export function fakeFileService(): ServiceImpl<typeof FileService> {
+export function fakeFileService(options: FakeFileServiceOptions = {}): ServiceImpl<typeof FileService> {
+  const extRoots = options.externalRoots ?? [];
+  const checkWritable = (p: string) => {
+    if (isReadOnlyRoot(p, extRoots)) throwPrecondition("READ_ONLY", `${p} is read-only`);
+  };
   return {
     listDir: ({ path, showHidden }) => {
-      const prefix = path ? path + "/" : "";
+      const normPath = isAbsPath(path) ? normalizeSlash(path) : path;
+      const ext = normPath ? extRoots.some((r) => isWithinRoot(normPath, r.path)) : false;
+      const prefix = normPath ? (normPath.endsWith("/") ? normPath : normPath + "/") : "";
       const seen = new Map<string, boolean>();
       for (const p of fakeFiles.keys()) {
+        if (!normPath && isAbsPath(p)) continue;
         if (!p.startsWith(prefix)) continue;
         const rest = p.slice(prefix.length);
         const name = rest.split("/")[0];
@@ -39,11 +59,29 @@ export function fakeFileService(): ServiceImpl<typeof FileService> {
       }
       const entries = [...seen].map(([name, folder]) => {
         const p = prefix + name;
-        const git = folder ? (Object.keys(fakeGit).some((g) => g.startsWith(p + "/")) ? "changed" : "") : (fakeGit[p] ?? "");
-        return { name, path: p, kind: folder ? FileKind.FOLDER : FileKind.FILE, size: BigInt(fakeFiles.get(p)?.length ?? 0), git, hidden: fakeHidden(p), ignored: fakeIgnored(p), agentRule: p === ".env" ? "blocked" : "" };
+        const r = ext ? rootOf(p, extRoots) : null;
+        const rel = r ? relInRoot(p, r) : p;
+        const git = ext ? "" : folder ? (Object.keys(fakeGit).some((g) => g.startsWith(p + "/")) ? "changed" : "") : (fakeGit[p] ?? "");
+        const ro = isReadOnlyRoot(p, extRoots);
+        return {
+          name,
+          path: p,
+          kind: folder ? FileKind.FOLDER : FileKind.FILE,
+          size: BigInt(fakeFiles.get(p)?.length ?? 0),
+          git,
+          hidden: fakeHidden(rel),
+          ignored: fakeIgnored(rel),
+          agentRule: rel === ".env" ? "blocked" : "",
+          readOnly: ro,
+        };
       });
       entries.sort((a, b) => (a.kind !== b.kind ? (a.kind === FileKind.FOLDER ? -1 : 1) : a.name.localeCompare(b.name)));
-      return { entries: showHidden ? entries : entries.filter((e) => !e.hidden), repo: true };
+      return {
+        entries: showHidden ? entries : entries.filter((e) => !e.hidden),
+        repo: !ext,
+        readOnly: normPath ? isReadOnlyRoot(normPath, extRoots) : false,
+        externalRoots: normPath ? [] : extRoots.map((r) => ({ path: normalizeSlash(r.path), readOnly: r.readOnly })),
+      };
     },
     readPreview: ({ path }) => {
       if (!fakeFiles.has(path) && !path.startsWith(".agents/skills/")) notFound(path); // a skill's references preview too
@@ -90,9 +128,18 @@ export function fakeFileService(): ServiceImpl<typeof FileService> {
       const text = fakeFiles.get(path);
       if (text === undefined) notFound(path);
       const binary = text.includes("\u0000");
-      return { path, text: binary ? "" : text, version: fakeVersion(text), size: BigInt(text.length), binary, agentRule: path === ".env" ? "blocked" : "" };
+      return {
+        path,
+        text: binary ? "" : text,
+        version: fakeVersion(text),
+        size: BigInt(text.length),
+        binary,
+        agentRule: path === ".env" || path.endsWith("/.env") ? "blocked" : "",
+        readOnly: isReadOnlyRoot(path, extRoots),
+      };
     },
     writeFile: ({ path, text, version }) => {
+      checkWritable(path);
       const nowText = fakeFiles.get(path);
       if ((nowText === undefined ? "" : fakeVersion(nowText)) !== version) {
         const err = new ConnectError(`${path} was changed since it was opened`, Code.FailedPrecondition);
@@ -103,6 +150,7 @@ export function fakeFileService(): ServiceImpl<typeof FileService> {
       return { version: fakeVersion(text) };
     },
     writeBinaryFile: ({ path, data, version }) => {
+      checkWritable(path);
       const nowText = fakeFiles.get(path);
       if ((nowText === undefined ? "" : fakeVersion(nowText)) !== version) throw new ConnectError(`${path} was changed since it was opened`, Code.FailedPrecondition);
       const text = new TextDecoder().decode(data);
@@ -110,6 +158,7 @@ export function fakeFileService(): ServiceImpl<typeof FileService> {
       return { version: fakeVersion(text) };
     },
     uploadFile: ({ path, uploadId, data, done, replace }) => {
+      checkWritable(path);
       const id = uploadId || `upload-${++fakeUploadSeq}`;
       const text = (fakeUploads.get(id) ?? "") + new TextDecoder().decode(data);
       if (!done) {
@@ -122,10 +171,14 @@ export function fakeFileService(): ServiceImpl<typeof FileService> {
       return { uploadId: id, version: fakeVersion(text) };
     },
     createFolder: ({ path }) => {
+      checkWritable(path);
       fakeFiles.set(path + "/.keep", "");
       return {};
     },
     renameFile: ({ from, to }) => {
+      checkWritable(from);
+      checkWritable(to);
+      if (!sameRoot(from, to, extRoots)) throwPrecondition("FAILED_PRECONDITION", "cannot move across workspace roots");
       for (const [p, v] of [...fakeFiles]) {
         if (p === from || p.startsWith(from + "/")) {
           fakeFiles.delete(p);
@@ -170,6 +223,7 @@ export function fakeFileService(): ServiceImpl<typeof FileService> {
       return { version: fakeVersion(text) };
     },
     deleteFile: ({ path, undoable }) => {
+      checkWritable(path);
       const held = new Map<string, string>();
       for (const [p, v] of [...fakeFiles]) {
         if (p === path || p.startsWith(path + "/")) {
@@ -183,6 +237,7 @@ export function fakeFileService(): ServiceImpl<typeof FileService> {
       return { restoreId };
     },
     restoreFile: ({ restoreId, path }) => {
+      checkWritable(path);
       const held = fakeTrash.get(restoreId);
       if (!held) throw new ConnectError("it's no longer in the workspace's trash", Code.NotFound);
       if ([...fakeFiles.keys()].some((p) => p === path || p.startsWith(path + "/"))) throw new ConnectError(`${path}: file already exists`, Code.AlreadyExists);
@@ -191,6 +246,7 @@ export function fakeFileService(): ServiceImpl<typeof FileService> {
       return {};
     },
     copyFile: ({ from, to }) => {
+      checkWritable(to);
       if ([...fakeFiles.keys()].some((p) => p === to || p.startsWith(to + "/"))) throw new ConnectError(`${to}: file already exists`, Code.AlreadyExists);
       for (const [p, v] of [...fakeFiles]) if (p === from || p.startsWith(from + "/")) fakeFiles.set(to + p.slice(from.length), v);
       return {};
@@ -202,12 +258,24 @@ export function fakeFileService(): ServiceImpl<typeof FileService> {
         for (const c of p.toLowerCase()) if (c === q[i]) i++;
         return i === q.length;
       };
-      let all = [...fakeFiles.keys()].filter((p) => !fakeHidden(p) && !p.split("/").some((x) => x.startsWith(".")));
+      let all = [...fakeFiles.keys()].filter((p) => {
+        const r = isAbsPath(p) ? rootOf(p, extRoots) : null;
+        const rel = r ? relInRoot(p, r) : p;
+        return !fakeHidden(rel) && !rel.split("/").some((x) => x.startsWith("."));
+      });
       if (extensions.length > 0) {
         all = all.filter((p) => extensions.some((e) => p.toLowerCase().endsWith("." + e.replace(/^\./, "").toLowerCase())));
         folders = false;
       }
-      if (folders) for (const p of [...all]) for (let d = p.slice(0, p.lastIndexOf("/")); d; d = d.slice(0, Math.max(0, d.lastIndexOf("/")))) if (!all.includes(d + "/")) all.push(d + "/");
+      if (folders) {
+        for (const p of [...all]) {
+          const extRoot = rootOf(p, extRoots);
+          for (let d = parentOf(p, extRoots); d; d = parentOf(d, extRoots)) {
+            if (!all.includes(d + "/")) all.push(d + "/");
+          }
+          if (extRoot && !all.includes(extRoot + "/")) all.push(extRoot + "/");
+        }
+      }
       return { paths: all.filter(match).sort((a, b) => a.length - b.length).slice(0, limit || 50) };
     },
     readTable: ({ path, search, filters, sortColumn, descending, offset, limit }) => {

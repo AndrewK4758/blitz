@@ -18,6 +18,7 @@
 // loaded so far and which are open. Paths are workspace-relative with "/";
 // "" is the workspace itself.
 import { FileKind, type FileEntry } from "../gen/blitz/v1/file_pb";
+import { isAbsPath, isDriveRoot, isExternalRootHeader, normalizeSlash, relInRoot, rootOf, rootPathOf, sameRoot, type ExternalRootInfo } from "./roots";
 
 /** The tree's state: the folders loaded so far, and which are open. */
 export interface Tree {
@@ -205,18 +206,23 @@ export function copyName(name: string, taken: ReadonlySet<string>): string {
  * Each file's and folder's worst problem (FIL-46): the files' own, and
  * each folder the worst of what's under it.
  */
-export function problemsUp(files: ReadonlyMap<string, "error" | "warning">): Map<string, "error" | "warning"> {
+export function problemsUp(files: ReadonlyMap<string, "error" | "warning">, externalRoots: readonly (string | ExternalRootInfo)[] = []): Map<string, "error" | "warning"> {
   const out = new Map(files);
   for (const [path, sev] of files) {
-    for (const folder of ancestors(path)) if (out.get(folder) !== "error") out.set(folder, sev === "error" ? "error" : (out.get(folder) ?? "warning"));
+    for (const folder of ancestors(path, externalRoots)) if (out.get(folder) !== "error") out.set(folder, sev === "error" ? "error" : (out.get(folder) ?? "warning"));
   }
   return out;
 }
 
-/** The folder a path is in ("" for the workspace). */
-export function parentOf(path: string): string {
-  const i = path.lastIndexOf("/");
-  return i < 0 ? "" : path.slice(0, i);
+/** The folder a path is in ("" for the workspace root or a mounted external root header). */
+export function parentOf(path: string, externalRoots: readonly (string | ExternalRootInfo)[] = []): string {
+  if (!path || isExternalRootHeader(path, externalRoots)) return "";
+  const np = normalizeSlash(path);
+  const i = np.lastIndexOf("/");
+  if (i <= 0) return "";
+  const parent = np.slice(0, i);
+  if (isDriveRoot(parent)) return "";
+  return parent;
 }
 
 /** The last part of a path. */
@@ -226,6 +232,7 @@ export function nameOf(path: string): string {
 
 /** The path of name in the folder dir ("" is the workspace). */
 export function joinPath(dir: string, name: string): string {
+  if (dir === "/" || /^[A-Za-z]:\/$/.test(dir)) return `${dir}${name}`;
   return dir ? `${dir}/${name}` : name;
 }
 
@@ -237,15 +244,28 @@ export function validName(name: string): boolean {
 
 /** The tree with a folder's entries (re)loaded. */
 export function withChildren(tree: Tree, dir: string, entries: FileEntry[]): Tree {
+  const key = isAbsPath(dir) ? normalizeSlash(dir) : dir;
   const children = new Map(tree.children);
-  children.set(dir, entries);
+  children.set(key, entries);
   // Folders that are gone are forgotten, with what was under them.
   const folders = new Set(entries.filter(isFolder).map((e) => e.path));
-  const prefix = dir ? dir + "/" : "";
-  // A path under dir is gone when the folder of dir's it's in is.
-  const gone = (p: string) => p !== dir && p.startsWith(prefix) && !folders.has(prefix + p.slice(prefix.length).split("/")[0]);
+  const prefix = !key ? "" : key === "/" || isDriveRoot(key) ? key : key + "/";
+  const gone = (p: string) => {
+    if (!key && isAbsPath(p)) return false;
+    return p !== key && p.startsWith(prefix) && !folders.has(prefix + p.slice(prefix.length).split("/")[0]);
+  };
   for (const p of [...children.keys()]) if (gone(p)) children.delete(p);
   const expanded = new Set([...tree.expanded].filter((p) => !gone(p)));
+  return { children, expanded };
+}
+
+/** Drops loaded children and expanded state for external roots that are no longer active. */
+export function pruneRemovedRoots(tree: Tree, activeRoots: readonly (string | ExternalRootInfo)[]): Tree {
+  const children = new Map(tree.children);
+  for (const p of [...children.keys()]) {
+    if (isAbsPath(p) && rootOf(p, activeRoots) === null) children.delete(p);
+  }
+  const expanded = new Set([...tree.expanded].filter((p) => !isAbsPath(p) || rootOf(p, activeRoots) !== null));
   return { children, expanded };
 }
 
@@ -257,8 +277,8 @@ export function setExpanded(tree: Tree, path: string, open: boolean): Tree {
   return { ...tree, expanded };
 }
 
-/** The folders to list again on a refresh: the workspace and every open folder shown. */
-export function shownFolders(tree: Tree): string[] {
+/** The folders to list again on a refresh: the workspace, open subfolders, and open external roots. */
+export function shownFolders(tree: Tree, externalRoots: readonly (string | ExternalRootInfo)[] = []): string[] {
   const out = [""];
   const visit = (dir: string) => {
     for (const e of tree.children.get(dir) ?? []) {
@@ -269,22 +289,50 @@ export function shownFolders(tree: Tree): string[] {
     }
   };
   visit("");
+  for (const r of externalRoots) {
+    const rp = rootPathOf(r);
+    if (tree.expanded.has(rp)) {
+      out.push(rp);
+      visit(rp);
+    }
+  }
   return out;
 }
 
 /**
  * Where moving path into the folder into puts it, or null when it can't go
- * there: onto itself, under itself, or the folder it's already in.
+ * there: onto itself, under itself, across roots, a root header, or where it already is.
  */
-export function moveTarget(path: string, into: string): string | null {
-  if (!path || into === path || into.startsWith(path + "/") || parentOf(path) === into) return null;
-  return joinPath(into, nameOf(path));
+export function moveTarget(path: string, into: string, externalRoots: readonly (string | ExternalRootInfo)[] = []): string | null {
+  const np = isAbsPath(path) ? normalizeSlash(path) : path;
+  const ni = isAbsPath(into) ? normalizeSlash(into) : into;
+  if (!np || isExternalRootHeader(np, externalRoots) || !sameRoot(np, ni, externalRoots) || ni === np || ni.startsWith(np + "/") || parentOf(np, externalRoots) === ni) {
+    return null;
+  }
+  return joinPath(ni, nameOf(np));
 }
 
 /** The folders that must be open to show path. */
-export function ancestors(path: string): string[] {
-  const parts = path.split("/");
-  return parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join("/"));
+export function ancestors(path: string, externalRoots: readonly (string | ExternalRootInfo)[] = []): string[] {
+  if (!isAbsPath(path)) {
+    const parts = path.split("/");
+    return parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join("/"));
+  }
+  const root = rootOf(path, externalRoots);
+  if (root) {
+    const rel = relInRoot(path, root);
+    if (!rel) return [];
+    const relParts = rel.split("/").slice(0, -1);
+    return [root, ...relParts.map((_, i) => joinPath(root, relParts.slice(0, i + 1).join("/")))];
+  }
+  const ns = normalizeSlash(path);
+  const drive = /^([A-Za-z]:\/)(.*)$/.exec(ns);
+  if (drive) {
+    const parts = drive[2].split("/");
+    return parts.slice(0, -1).map((_, i) => drive[1] + parts.slice(0, i + 1).join("/"));
+  }
+  const parts = ns.replace(/^\/+/, "").split("/");
+  return parts.slice(0, -1).map((_, i) => "/" + parts.slice(0, i + 1).join("/"));
 }
 
 /** The drag data type of a workspace path dragged from the tree (the editor takes it too). */

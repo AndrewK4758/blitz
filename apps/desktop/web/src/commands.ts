@@ -174,10 +174,12 @@ export function filterPalette(items: PaletteItem[], query: string): PaletteItem[
   return hits.map((it, i) => ({ it, i, t: tier(it) })).sort((a, b) => a.t - b.t || a.i - b.i).map((x) => x.it);
 }
 
-/** Whether the palette looks for files as well: a query that isn't a command. */
+/** Whether the palette looks for files as well: a query that isn't a slash command. */
 export function searchesFiles(query: string): boolean {
   const q = query.trim();
-  return q !== "" && !q.startsWith("/");
+  if (!q) return false;
+  if (q.startsWith("/")) return q.indexOf("/", 1) > 1;
+  return true;
 }
 
 /**

@@ -77,7 +77,10 @@ import {
   unsaved,
   waitForPrint,
   windowMethods,
-  withTimeout, within } from "./logic";
+  withTimeout,
+  within,
+  withinAnyRoot,
+} from "./logic";
 
 // The host's daily ping, sent through the system's network (spec_054
 // AI-14): a ping line is read only when whole, and its proxy field says
@@ -742,6 +745,24 @@ describe("within", () => {
     ["/Users/r/Downloads/notes.md", "/Users/r/Projects/app", true, false],
   ])("%s in %s (fold case %s): %s", (p, root, fold, want) => {
     expect(within(p, root, path.posix, fold)).toBe(want);
+  });
+});
+
+describe("withinAnyRoot", () => {
+  it("matches primary and external POSIX roots without sibling prefix false positives", () => {
+    const roots = ["/Users/r/Projects/app", "/ext/ro"];
+    expect(withinAnyRoot("/Users/r/Projects/app/a.md", roots, path.posix, false)).toBe(true);
+    expect(withinAnyRoot("/ext/ro/sub/b.md", roots, path.posix, false)).toBe(true);
+    expect(withinAnyRoot("/ext/ro", roots, path.posix, false)).toBe(true);
+    expect(withinAnyRoot("/ext/ro-other/b.md", roots, path.posix, false)).toBe(false);
+    expect(withinAnyRoot("/outside/b.md", roots, path.posix, false)).toBe(false);
+  });
+
+  it("matches Windows roots case-insensitively", () => {
+    const roots = ["C:\\ws\\app", "D:\\Ext\\RO"];
+    expect(withinAnyRoot("d:\\ext\\ro\\docs\\note.md", roots, path.win32, true)).toBe(true);
+    expect(withinAnyRoot("D:\\Ext\\RO-other\\note.md", roots, path.win32, true)).toBe(false);
+    expect(withinAnyRoot("C:\\other\\note.md", roots, path.win32, true)).toBe(false);
   });
 });
 

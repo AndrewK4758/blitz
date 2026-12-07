@@ -33,6 +33,20 @@ describe("relativeLink", () => {
     const back = resolveLink(want, doc);
     expect(back.kind === "path" && back.path).toBe(target); // the editor reads it back to the same file
   });
+
+  it("round-trips links inside POSIX and Windows external roots", () => {
+    const roots = ["/ext/rw", "C:/ext/rw"];
+    for (const [doc, tgt, want] of [
+      ["/ext/rw/docs/a.md", "/ext/rw/img/pic.png", "../img/pic.png"],
+      ["C:/ext/rw/docs/a.md", "C:/ext/rw/img/my pic.png", "../img/my%20pic.png"],
+      ["/ext/rw/docs/a.md", "C:/ext/rw/img/my pic.png", "C:/ext/rw/img/my%20pic.png"],
+    ] as const) {
+      const link = relativeLink(doc, tgt, roots);
+      expect(link).toBe(want);
+      const back = resolveLink(link, doc, roots);
+      expect(back.kind === "path" && back.path).toBe(tgt);
+    }
+  });
 });
 
 describe("the names", () => {
@@ -79,6 +93,27 @@ describe("inWorkspace", () => {
     ["/home/me/shop", "/home/me/shopping/a.png", null],
     ["/home/me/shop", "/home/me/Desktop/a.png", null],
   ])("%s ∋ %s", (dir, abs, want) => expect(inWorkspace(dir, abs)).toBe(want));
+
+  it("recognizes external roots across POSIX and Windows", () => {
+    const roots = ["/ext/rw", "C:/ext/rw"];
+    expect(inWorkspace("/home/me/shop", "/ext/rw/img/a.png", roots)).toBe("/ext/rw/img/a.png");
+    expect(inWorkspace("/home/me/shop", "c:\\ext\\rw\\img\\a.png", roots)).toBe("c:/ext/rw/img/a.png");
+    expect(inWorkspace("/home/me/shop", "/ext/rw-other/a.png", roots)).toBeNull();
+  });
+});
+
+describe("saving in external roots", () => {
+  it("picks the external doc folder or its images subfolder", async () => {
+    const roots = ["/ext/rw"];
+    const tree: Record<string, { name: string; folder: boolean }[]> = {
+      "/ext/rw": [{ name: "a.md", folder: false }, { name: "images", folder: true }],
+      "/ext/rw/images": [{ name: "x.png", folder: false }],
+    };
+    expect(await saveFolder(async (f) => tree[f] ?? [], "/ext/rw/a.md", roots)).toEqual({
+      folder: "/ext/rw/images",
+      taken: new Set(["x.png"]),
+    });
+  });
 });
 
 describe("saving beside the document", () => {

@@ -23,6 +23,7 @@ import { files } from "../api";
 import { droppedPaths } from "../desktop";
 import { FileKind } from "../gen/blitz/v1/file_pb";
 import { keepBoth, uploadFile, type UploadClient } from "./upload";
+import { isWithinRoot, normalizeSlash, relInRoot, rootOf, type ExternalRootInfo } from "./roots";
 import { dragType, joinPath, parentOf } from "./tree";
 
 /** The picture file extensions an image can be made of. */
@@ -34,10 +35,18 @@ export function isImagePath(path: string): boolean {
   return dot >= 0 && imageExtensions.includes(path.slice(dot + 1).toLowerCase());
 }
 
-/** The link from the document at docPath to the workspace file target, both workspace-relative. */
-export function relativeLink(docPath: string, target: string): string {
-  const from = parentOf(docPath).split("/").filter(Boolean);
-  const to = target.split("/").filter(Boolean);
+/** The link from the document at docPath to target (bounded within owning root, or canonical across roots). */
+export function relativeLink(docPath: string, target: string, externalRoots: readonly (string | ExternalRootInfo)[] = []): string {
+  const docRoot = rootOf(docPath, externalRoots);
+  const tgtRoot = rootOf(target, externalRoots);
+  if (docRoot !== tgtRoot) {
+    const nt = normalizeSlash(target);
+    return nt.split("/").map((s, i) => (i === 0 && /^[A-Za-z]:$/.test(s) ? s : encodeURIComponent(s))).join("/");
+  }
+  const fromDoc = docRoot ? relInRoot(docPath, docRoot) : docPath;
+  const toTarget = tgtRoot ? relInRoot(target, tgtRoot) : target;
+  const from = parentOf(fromDoc).split("/").filter(Boolean);
+  const to = toTarget.split("/").filter(Boolean);
   let same = 0;
   while (same < from.length && same < to.length - 1 && from[same] === to[same]) same++;
   const up = from.slice(same).map(() => "..");
@@ -96,16 +105,26 @@ export function readDocDrop(dt: DataTransfer): { paths: string[]; files: File[] 
  * The workspace path of the file at abs on the computer, if it's in the
  * workspace dir; null otherwise.
  */
-export function inWorkspace(dir: string, abs: string): string | null {
-  const slash = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
-  const root = slash(dir);
-  const p = slash(abs);
-  return p.startsWith(root + "/") ? p.slice(root.length + 1) : null;
+export function inWorkspace(dir: string, abs: string, externalRoots: readonly (string | ExternalRootInfo)[] = []): string | null {
+  if (isWithinRoot(abs, dir)) {
+    const rel = relInRoot(abs, dir);
+    return rel || null;
+  }
+  const extRoot = rootOf(abs, externalRoots);
+  if (extRoot) {
+    const rel = relInRoot(abs, extRoot);
+    return rel ? normalizeSlash(abs) : null;
+  }
+  return null;
 }
 
 /** The folder a file from the computer is saved in for the document at docPath: its images/ folder if it has one, else its own. */
-export async function saveFolder(list: (folder: string) => Promise<{ name: string; folder: boolean }[]>, docPath: string): Promise<{ folder: string; taken: Set<string> }> {
-  const here = parentOf(docPath);
+export async function saveFolder(
+  list: (folder: string) => Promise<{ name: string; folder: boolean }[]>,
+  docPath: string,
+  externalRoots: readonly (string | ExternalRootInfo)[] = [],
+): Promise<{ folder: string; taken: Set<string> }> {
+  const here = parentOf(docPath, externalRoots) || rootOf(docPath, externalRoots) || "";
   const entries = await list(here);
   if (entries.some((e) => e.name === "images" && e.folder)) {
     const inside = joinPath(here, "images");
@@ -127,18 +146,19 @@ export async function insertsFor(
   docPath: string,
   drop: { paths: string[]; files: File[] },
   where = droppedPaths,
+  externalRoots: readonly (string | ExternalRootInfo)[] = [],
 ): Promise<Insert[]> {
   const linked = [...drop.paths];
   const outside: File[] = [];
   const abs = drop.files.length > 0 ? await where(drop.files) : [];
   drop.files.forEach((f, i) => {
-    const rel = abs[i] ? inWorkspace(dir, abs[i]) : null;
+    const rel = abs[i] ? inWorkspace(dir, abs[i], externalRoots) : null;
     if (rel !== null) linked.push(rel);
     else outside.push(f);
   });
   const saved: string[] = [];
   if (outside.length > 0) {
-    const { folder, taken } = await saveFolder(list, docPath);
+    const { folder, taken } = await saveFolder(list, docPath, externalRoots);
     for (const f of outside) {
       const name = keepBoth(f.name && f.name !== "image.png" ? f.name : pastedName(f.type), taken);
       taken.add(name);
@@ -149,7 +169,7 @@ export async function insertsFor(
   }
   return [...linked, ...saved].map((p) => {
     const name = p.split("/").pop() ?? p;
-    return isImagePath(p) ? { kind: "image", src: relativeLink(docPath, p), text: altText(name) } : { kind: "link", src: relativeLink(docPath, p), text: name };
+    return isImagePath(p) ? { kind: "image", src: relativeLink(docPath, p, externalRoots), text: altText(name) } : { kind: "link", src: relativeLink(docPath, p, externalRoots), text: name };
   });
 }
 
@@ -159,4 +179,9 @@ export function folderLister(dir: string) {
 }
 
 /** insertsFor in the workspace dir, through the service. */
-export const insertsIn = (dir: string, docPath: string, drop: { paths: string[]; files: File[] }) => insertsFor(files, folderLister(dir), dir, docPath, drop);
+export const insertsIn = (
+  dir: string,
+  docPath: string,
+  drop: { paths: string[]; files: File[] },
+  externalRoots: readonly (string | ExternalRootInfo)[] = [],
+) => insertsFor(files, folderLister(dir), dir, docPath, drop, droppedPaths, externalRoots);

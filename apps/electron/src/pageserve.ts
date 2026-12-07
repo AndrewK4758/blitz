@@ -105,6 +105,9 @@ export class Pages {
    */
   async url(dir: string, rel: string): Promise<string> {
     if (!path.isAbsolute(dir)) throw new Error(`not serving ${dir}: not an absolute path`);
+    if (rel.startsWith("/") || /^[A-Za-z]:[\\/]/.test(rel) || rel.includes("\\")) {
+      throw new Error(`not opening ${rel}: only workspace-relative pages open in a browser`);
+    }
     const root = await realpath(dir);
     if (!(await stat(root)).isDirectory()) throw new Error(`not serving ${dir}: not a folder`);
     if (!isPage(rel)) throw new Error(`not opening ${rel}: only pages (.html) open in a browser`);
