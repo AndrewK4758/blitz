@@ -74,7 +74,10 @@ func TestFileServiceExternalRootsMetadataAndTools(t *testing.T) {
 		})
 	})
 	srv := httptest.NewServer(s.Handler())
-	defer srv.Close()
+	t.Cleanup(func() {
+		srv.Close()
+		s.Close()
+	})
 
 	files := pb.NewFileServiceClient(http.DefaultClient, srv.URL)
 	workspaces := pb.NewWorkspaceServiceClient(http.DefaultClient, srv.URL)
