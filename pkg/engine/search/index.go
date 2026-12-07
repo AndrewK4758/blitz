@@ -28,7 +28,10 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -169,11 +172,32 @@ func WithPostScan(fn func(context.Context)) Option {
 	return func(x *Index) { x.postScan = fn }
 }
 
+// WithExternalRoots configures active canonical slash external root prefixes
+// for open-time stale root purging and root-relative clutter/enrichment filtering.
+func WithExternalRoots(roots []string) Option {
+	return func(x *Index) {
+		x.extRootsSet = true
+		seen := map[string]bool{}
+		var norm []string
+		for _, r := range roots {
+			c := cleanExtRoot(r)
+			if c != "" && !seen[c] {
+				seen[c] = true
+				norm = append(norm, c)
+			}
+		}
+		slices.Sort(norm)
+		x.extRoots = norm
+	}
+}
+
 // Index is one workspace's search index.
 type Index struct {
-	db      *sql.DB
-	sources []Source
-	allowed Allowed
+	db          *sql.DB
+	sources     []Source
+	allowed     Allowed
+	extRoots    []string
+	extRootsSet bool
 
 	// embedder and vectors are semantic search (nil: keywords only).
 	embedder Embedder
@@ -235,12 +259,24 @@ func Open(dir string, sources []Source, allowed Allowed, opts ...Option) (*Index
 		db.Close()
 		return nil, fmt.Errorf("the search index %s: %w", path, err)
 	}
+	if x.extRootsSet {
+		if err := x.purgeRemovedExternalRoots(); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("purge removed external roots in %s: %w", path, err)
+		}
+	}
+	vecDir := filepath.Join(dir, "vectors")
 	if x.embedder != nil {
-		if err := x.openVectors(filepath.Join(dir, "vectors")); err != nil {
+		if err := x.openVectors(vecDir); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("the search index's vectors: %w", err)
 		}
 		x.status.EmbeddingModel = x.embedder.Model()
+		if x.extRootsSet {
+			_ = x.dropStale(context.Background())
+		}
+	} else if x.extRootsSet {
+		_ = x.pruneStaleVectors(context.Background(), vecDir)
 	}
 	x.status.Items, _ = x.counts()
 	x.status.Unreadable, _ = x.unreadable()
@@ -273,6 +309,97 @@ func (x *Index) migrate() error {
 	}
 	_, err = x.db.Exec(`INSERT INTO meta(key, value) VALUES('version', ?)`, schemaVersion)
 	return err
+}
+
+func (x *Index) purgeRemovedExternalRoots() error {
+	rows, err := x.db.Query(`SELECT id, ref FROM docs WHERE source IN ('files', 'documents')`)
+	if err != nil {
+		return err
+	}
+	var dropIDs []int64
+	for rows.Next() {
+		var id int64
+		var ref string
+		if err := rows.Scan(&id, &ref); err != nil {
+			rows.Close()
+			return err
+		}
+		if isAbsExtRef(ref) && !inAnyExtRoot(ref, x.extRoots) {
+			dropIDs = append(dropIDs, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	tx, err := x.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, id := range dropIDs {
+		if err := drop(tx, id); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`INSERT INTO meta(key, value) VALUES('external_roots', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, strings.Join(x.extRoots, "\n")); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func isAbsExtRef(p string) bool {
+	if strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\\`) {
+		return true
+	}
+	return len(p) >= 3 &&
+		((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) &&
+		p[1] == ':' && (p[2] == '/' || p[2] == '\\')
+}
+
+func cleanExtRoot(r string) string {
+	s := strings.ReplaceAll(strings.TrimSpace(r), `\`, "/")
+	if s == "" || s == "/" {
+		return ""
+	}
+	return strings.TrimRight(s, "/")
+}
+
+func matchExtPrefix(p, root string) bool {
+	fold := runtime.GOOS == "windows" || runtime.GOOS == "darwin" || (len(root) >= 2 && root[1] == ':')
+	if len(p) == len(root) {
+		if fold {
+			return strings.EqualFold(p, root)
+		}
+		return p == root
+	}
+	if len(p) > len(root) && p[len(root)] == '/' {
+		if fold {
+			return strings.EqualFold(p[:len(root)], root)
+		}
+		return p[:len(root)] == root
+	}
+	return false
+}
+
+func trimExtRoot(p string, roots []string) (root, rel string, ok bool) {
+	best := ""
+	for _, r := range roots {
+		if matchExtPrefix(p, r) && len(r) > len(best) {
+			best = r
+		}
+	}
+	if best == "" {
+		return "", p, false
+	}
+	return best, strings.TrimPrefix(p[len(best):], "/"), true
+}
+
+func inAnyExtRoot(p string, roots []string) bool {
+	_, _, ok := trimExtRoot(p, roots)
+	return ok
 }
 
 // Close closes the index; a scan running is the caller's to stop first.

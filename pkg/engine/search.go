@@ -173,7 +173,7 @@ func (w *Workspace) openSearch(ctx context.Context) {
 	for _, p := range st.problems {
 		w.warn(p)
 	}
-	st.index, err = search.Open(filepath.Join(dir, "search"), sources, w.searchAllowed, opts...)
+	st.index, err = search.Open(filepath.Join(dir, "search"), sources, w.searchAllowed, append([]search.Option{search.WithExternalRoots(w.externalRootSlashes())}, opts...)...)
 	if err != nil {
 		if st.graph != nil {
 			st.graph.Close()
@@ -309,7 +309,7 @@ func (w *Workspace) Search(ctx context.Context, q api.SearchQuery) (api.SearchRe
 			return api.SearchResult{}, fmt.Errorf("%w: %q", api.ErrUnknownSearchSource, s)
 		}
 	}
-	folder := strings.Trim(path.Clean("/"+filepath.ToSlash(q.Folder)), "/")
+	folder := w.normalizeSearchFolder(q.Folder)
 	if folder != "" { // chats and notes aren't in a folder (SRCH-18)
 		sources = slices.DeleteFunc(slices.Clone(sources), func(s string) bool { return s != api.SearchFiles && s != api.SearchDocuments })
 		if len(sources) == 0 {
@@ -379,10 +379,41 @@ func isDocument(p string) bool {
 	return pdftext.IsPDFPath(p) || ext == ".ipynb" || ext == ".docx"
 }
 
+// searchRelPath returns ref relative to its owning external root (or ref itself
+// when inside the primary workspace) so dotted/clutter checks never misclassify
+// ancestor directories such as /home/u/.hidden/build/ext.
+func (w *Workspace) searchRelPath(ref string) string {
+	slash := filepath.ToSlash(ref)
+	if root := matchingSlashRoot(slash, w.externalRootSlashes()); root != "" {
+		return strings.TrimPrefix(slash[len(root):], "/")
+	}
+	return slash
+}
+
+func (w *Workspace) normalizeSearchFolder(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "/" || trimmed == `\` || trimmed == "." || trimmed == "./" {
+		return ""
+	}
+	expanded := config.ExpandHome(trimmed)
+	if filepath.IsAbs(expanded) || tools.IsAbsExternalPath(expanded) {
+		if w.tools != nil {
+			if _, slash, _, _, _, err := w.files().ResolveUserPath(expanded); err == nil {
+				if slash == "." {
+					return ""
+				}
+				return strings.TrimRight(slash, "/")
+			}
+		}
+		return cleanExtSlash(strings.ReplaceAll(expanded, `\`, "/"))
+	}
+	return strings.Trim(path.Clean("/"+filepath.ToSlash(expanded)), "/")
+}
+
 // searchItems are the workspace's files that keep (by isDocument), with
 // their size and time, dotfiles marked hidden; with search.include_ignored,
-// the files git ignores too, hidden. What can't be stat'ed through root is
-// left out.
+// the files git ignores too, hidden. What can't be stat'ed through its
+// owning root is left out.
 func searchItems(ctx context.Context, w *Workspace, root *os.Root, keep func(string) bool) ([]search.Item, error) {
 	paths, err := w.listFiles(ctx, true)
 	if err != nil {
@@ -390,7 +421,7 @@ func searchItems(ctx context.Context, w *Workspace, root *os.Root, keep func(str
 	}
 	hidden := map[string]bool{}
 	for _, p := range paths {
-		if dotted(p) {
+		if dotted(w.searchRelPath(p)) {
 			hidden[p] = true
 		}
 	}
@@ -399,12 +430,13 @@ func searchItems(ctx context.Context, w *Workspace, root *os.Root, keep func(str
 			paths, hidden[p] = append(paths, p), true
 		}
 	}
+	fsys := w.files()
 	var out []search.Item
 	for _, p := range paths {
 		if !keep(p) {
 			continue
 		}
-		info, err := root.Stat(filepath.FromSlash(p)) // a link out of the workspace fails
+		info, err := fsys.UserStat(filepath.FromSlash(p)) // symlinks out of their owning root fail
 		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
@@ -459,9 +491,9 @@ func (s fileSource) List(ctx context.Context) ([]search.Item, error) {
 
 func (s fileSource) Read(_ context.Context, ref string) (search.Doc, error) {
 	if table.IsTable(ref) {
-		return readTableHead(s.root, ref)
+		return s.w.readTableHead(s.root, ref)
 	}
-	data, err := readCapped(s.root, ref, s.w.cfg.Tools.MaxFileSizeBytes)
+	data, err := s.w.readFileCapped(s.root, ref, s.w.settings().Tools.MaxFileSizeBytes)
 	if err != nil {
 		return search.Doc{}, err
 	}
@@ -476,6 +508,22 @@ func (s fileSource) Read(_ context.Context, ref string) (search.Doc, error) {
 // large it is.
 const tableIndexBytes = 1 << 20
 
+func (w *Workspace) openUserOrRootFile(root *os.Root, ref string) (*os.File, error) {
+	if w != nil && w.tools != nil {
+		return w.files().UserOpen(filepath.FromSlash(ref))
+	}
+	return root.Open(filepath.FromSlash(ref))
+}
+
+func (w *Workspace) readTableHead(root *os.Root, ref string) (search.Doc, error) {
+	f, err := w.openUserOrRootFile(root, ref)
+	if err != nil {
+		return search.Doc{}, err
+	}
+	defer f.Close()
+	return readTableHeadFromFile(f, ref)
+}
+
 // readTableHead reads a table's first tableIndexBytes, to the last whole
 // row, decoded (Latin-1 too); one that isn't text is skipped.
 func readTableHead(root *os.Root, ref string) (search.Doc, error) {
@@ -484,6 +532,10 @@ func readTableHead(root *os.Root, ref string) (search.Doc, error) {
 		return search.Doc{}, err
 	}
 	defer f.Close()
+	return readTableHeadFromFile(f, ref)
+}
+
+func readTableHeadFromFile(f *os.File, ref string) (search.Doc, error) {
 	head := make([]byte, tableIndexBytes)
 	n, err := io.ReadFull(f, head)
 	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
@@ -500,6 +552,24 @@ func readTableHead(root *os.Root, ref string) (search.Doc, error) {
 		return search.Doc{}, search.ErrSkip
 	}
 	return search.Doc{Title: ref, Text: table.Decode(head, format)}, nil
+}
+
+func (w *Workspace) readFileCapped(root *os.Root, ref string, maxBytes int64) ([]byte, error) {
+	f, err := w.openUserOrRootFile(root, ref)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if maxBytes > 0 {
+		info, err := f.Stat()
+		if err != nil {
+			return nil, err
+		}
+		if info.Size() > maxBytes {
+			return nil, search.ErrSkip
+		}
+	}
+	return io.ReadAll(f)
 }
 
 // readCapped reads ref through root; one over max bytes (0: no limit) is
@@ -538,7 +608,7 @@ func (s documentSource) List(ctx context.Context) ([]search.Item, error) {
 }
 
 func (s documentSource) Read(ctx context.Context, ref string) (search.Doc, error) {
-	data, err := readCapped(s.root, ref, s.w.cfg.Tools.MaxFileSizeBytes)
+	data, err := s.w.readFileCapped(s.root, ref, s.w.settings().Tools.MaxFileSizeBytes)
 	if err != nil {
 		return search.Doc{}, err
 	}

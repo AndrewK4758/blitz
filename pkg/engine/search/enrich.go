@@ -121,7 +121,11 @@ func (x *Index) enrichPending(ctx context.Context) error {
 				return err
 			}
 			large := it.size > maxEnrichBytes && !table.IsTable(it.ref) // a table is described by its head
-			if it.hash == unreadableHash || large || generated(it.ref, text) || strings.TrimSpace(text) == "" {
+			relRef := it.ref
+			if _, rel, ok := trimExtRoot(it.ref, x.extRoots); ok {
+				relRef = rel
+			}
+			if it.hash == unreadableHash || large || generated(relRef, text) || strings.TrimSpace(text) == "" {
 				if err := x.setAbout(it.id, it.hash, Description{}); err != nil {
 					return err
 				}

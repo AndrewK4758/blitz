@@ -39,19 +39,54 @@ type Query struct {
 	Folder string
 }
 
+// normalizeQueryFolder converts separators to "/" and drops trailing slashes
+// while preserving POSIX leading "/" and Windows drive roots ("C:/ext").
+func normalizeQueryFolder(folder string) string {
+	f := strings.TrimSpace(strings.ReplaceAll(folder, `\`, "/"))
+	if f == "" {
+		return ""
+	}
+	if f == "/" {
+		return "/"
+	}
+	return strings.TrimRight(f, "/")
+}
+
+// normalizeFolder resolves relative vs external-root folder filters for an Index.
+// Leading "/" is preserved when the folder targets a configured external root,
+// and stripped otherwise so relative conventions like "/src/" match "src".
+func (x *Index) normalizeFolder(folder string) string {
+	f := normalizeQueryFolder(folder)
+	if f == "" || f == "/" || f == "." {
+		return ""
+	}
+	if inAnyExtRoot(f, x.extRoots) {
+		return f
+	}
+	if after, ok := strings.CutPrefix(f, "./"); ok {
+		f = after
+	}
+	return strings.Trim(f, "/")
+}
+
 // inFolder reports whether ref is folder or under it ("" holds all).
 func inFolder(ref, folder string) bool {
-	return folder == "" || ref == folder || strings.HasPrefix(ref, folder+"/")
+	f := normalizeQueryFolder(folder)
+	if f == "" {
+		return true
+	}
+	return matchExtPrefix(ref, f)
 }
 
 // folderSQL is the condition keeping a docs row (aliased d) under folder,
 // with its arguments; "" for all.
 func folderSQL(folder string) (string, []any) {
-	if folder == "" {
+	f := normalizeQueryFolder(folder)
+	if f == "" {
 		return "", nil
 	}
-	esc := strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(folder)
-	return ` AND (d.ref = ? OR d.ref LIKE ? ESCAPE '\')`, []any{folder, esc + "/%"}
+	esc := strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(f)
+	return ` AND (d.ref = ? OR d.ref LIKE ? ESCAPE '\')`, []any{f, esc + "/%"}
 }
 
 // The ways to search: by the words (keyword), by meaning (semantic, with
@@ -181,10 +216,7 @@ func (x *Index) Search(ctx context.Context, q Query) ([]Hit, error) {
 		return nil, ErrNoEmbeddings
 	}
 	want := limit * 4 // room for the fusion and one hit per item
-	folder := strings.Trim(q.Folder, "/")
-	if folder == "." {
-		folder = ""
-	}
+	folder := x.normalizeFolder(q.Folder)
 	var lists [][]candidate
 	if mode != ModeSemantic {
 		words, err := x.match(ctx, "words", wordsMatch(ts, true), "bm25(words, 4.0, 1.0)", sources, folder, want)

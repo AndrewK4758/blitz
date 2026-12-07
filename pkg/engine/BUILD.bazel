@@ -331,6 +331,7 @@ go_test(
         "rewind_test.go",
         "rules_test.go",
         "ruleskill_test.go",
+        "search_external_test.go",
         "search_test.go",
         "secrets_test.go",
         "servicemove_test.go",
