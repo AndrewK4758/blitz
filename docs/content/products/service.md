@@ -38,7 +38,7 @@ curl --unix-socket ~/.blitz/run/blitz.sock -H 'Content-Type: application/json' \
 |---|---|
 | `SessionService` | Sessions, turns (a stream of events), steering, approvals and answers |
 | `WorkspaceService` | Everything else a front end does: agents, models, settings, context, changes, skills, MCP, images, search |
-| `FileService` | The workspace's files for the desktop app: listing, finding, reading, writing, renaming and deleting them, confined to the workspace directory |
+| `FileService` | The workspace's files for the desktop app: listing, finding, reading, writing, renaming and deleting them, confined to the workspace and its configured external directories |
 | `ConfigService` | The global and per-workspace settings files, and API keys (never returned, only where each comes from) |
 | `WorkerService` | Jobs: listing, enabling, running, their history |
 
