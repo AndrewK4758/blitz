@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/fsnotify/fsnotify"
+	"github.com/retail-cortex/blitz/pkg/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -235,4 +236,120 @@ func TestWatchStreamsBounded(t *testing.T) {
 		_ = watchFolders(ctx3, root, []string{""}, func(c FolderChanges) error { third <- c; return nil })
 	}()
 	assert.False(t, (<-third).Polling, "room again")
+}
+
+func TestWatchFoldersMultiRoot(t *testing.T) {
+	primary := t.TempDir()
+	extRO := t.TempDir()
+	extRW := t.TempDir()
+	unconfigured := t.TempDir()
+
+	require.NoError(t, os.MkdirAll(filepath.Join(primary, "src"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(extRW, "docs"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(extRW, ".git"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(extRW, ".GIT"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(extRW, "real"), 0o755))
+	require.NoError(t, os.Symlink(filepath.Join(extRW, "real"), filepath.Join(extRW, "symdir")))
+
+	extROToken := filepath.ToSlash(extRO)
+	extRWDocsToken := filepath.ToSlash(filepath.Join(extRW, "docs"))
+	symToken := filepath.ToSlash(filepath.Join(extRW, "symdir"))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	w := &watching{done: make(chan error, 1), cancel: cancel}
+	folders := []string{
+		"",
+		"src",
+		extROToken,
+		extRWDocsToken,
+		filepath.ToSlash(filepath.Join(extRW, ".git")),
+		filepath.ToSlash(filepath.Join(extRW, ".GIT")),
+		filepath.ToSlash(filepath.Join(unconfigured, "sub")),
+		symToken,
+		extRWDocsToken + "/../real",
+	}
+	go func() {
+		w.done <- watchFoldersMulti(ctx, primary, []string{extRO, extRW}, folders, func(c FolderChanges) error {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			w.sent = append(w.sent, c)
+			return nil
+		})
+	}()
+	t.Cleanup(func() { _ = w.stop() })
+	require.Eventually(t, func() bool { return len(w.all()) > 0 }, 2*time.Second, 5*time.Millisecond)
+	assert.False(t, w.all()[0].Polling)
+
+	require.NoError(t, os.WriteFile(filepath.Join(primary, "src", "a.go"), []byte("1"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(extRO, "ro.txt"), []byte("2"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(extRW, "docs", "note.md"), []byte("3"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(extRW, "real", "should-ignore.txt"), []byte("4"), 0o644))
+
+	require.Eventually(t, func() bool {
+		got := w.changed()
+		return slices.Contains(got, "src") && slices.Contains(got, extROToken) && slices.Contains(got, extRWDocsToken)
+	}, 2*time.Second, 10*time.Millisecond)
+
+	for _, c := range w.all() {
+		assert.NotContains(t, c.Folders, symToken)
+	}
+	assert.NoError(t, w.stop())
+
+	t.Run("cross-OS Windows watchableForRoots", func(t *testing.T) {
+		absDir, _, tok, ok := watchableForRoots("C:/ext/docs", `C:\ws`, []string{`C:\ext`})
+		assert.True(t, ok)
+		assert.Equal(t, "C:/ext/docs", tok)
+		assert.NotContains(t, absDir, "ws")
+
+		_, _, _, ok = watchableForRoots("C:/other/docs", `C:\ws`, []string{`C:\ext`})
+		assert.False(t, ok)
+
+		_, _, _, ok = watchableForRoots("C:/ext/.GIT", `C:\ws`, []string{`C:\ext`})
+		assert.False(t, ok)
+	})
+
+	t.Run("shared FIL-33c limit across primary and external roots", func(t *testing.T) {
+		mf := watchMaxFolders
+		watchMaxFolders = 2
+		defer func() { watchMaxFolders = mf }()
+		watcher, err := fsnotify.NewWatcher()
+		require.NoError(t, err)
+		defer watcher.Close()
+		watched, polling := addWatchesMulti(watcher, primary, []string{extRO, extRW}, []string{"", "src", extROToken, extRWDocsToken})
+		assert.True(t, polling)
+		assert.Len(t, watched, 2)
+	})
+}
+
+func TestWatchFoldersClosedWorkspaceTeardown(t *testing.T) {
+	ext := t.TempDir()
+	ws, _ := openTestWith(t, func(c *config.Config) {
+		c.Sandbox.AllowedPaths = []string{ext}
+	})
+	extReal, _ := filepath.EvalSymlinks(ext)
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- ws.WatchFolders(context.Background(), []string{"", filepath.ToSlash(extReal)}, func(FolderChanges) error {
+			select {
+			case <-started:
+			default:
+				close(started)
+			}
+			return nil
+		})
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("watch never started")
+	}
+	require.NoError(t, ws.Close())
+	select {
+	case err := <-done:
+		assert.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("WatchFolders did not stop when workspace closed")
+	}
+	require.Eventually(t, func() bool { return watchStreams.Load() == 0 }, 2*time.Second, 10*time.Millisecond)
 }
