@@ -490,6 +490,7 @@ func Open(ctx context.Context, cfg *config.Config, o Options) (*Workspace, error
 	w.refreshGatewayModels()
 	w.settingsWatch = w.watchSettings() // its reloads stop with bgCtx
 	w.tools.SetSearcher(w.Search)
+	w.tools.SetGrapher(w.QueryGraph)
 	w.openSearch(ctx)
 	w.holdLocalAuto() // APR-14c: a local model doesn't review its own actions
 	opened = true

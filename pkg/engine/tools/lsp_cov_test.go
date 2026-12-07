@@ -45,6 +45,7 @@ func TestLSPToolRuns(t *testing.T) {
 		wantErr bool
 	}{
 		{"hover", map[string]any{"operation": "hover", "path": "ok.go", "line": 1, "column": 1}, "hover", "func Foo()", false},
+		{"outline", map[string]any{"operation": "outline", "path": "ok.go"}, "outline", "", false},
 		{"no problems", map[string]any{"operation": "diagnostics", "path": "ok.go"}, "note", "No problems reported.", false},
 		{"a missing file", map[string]any{"operation": "hover", "path": "gone.go", "line": 1, "column": 1}, "", "", true},
 	}
@@ -56,6 +57,13 @@ func TestLSPToolRuns(t *testing.T) {
 				return
 			}
 			assert.Empty(t, errOf(out))
+			if tt.key == "outline" {
+				items, ok := out[tt.key].([]any)
+				require.True(t, ok)
+				require.Len(t, items, 1)
+				assert.Equal(t, "Foo", items[0].(map[string]any)["name"])
+				return
+			}
 			assert.Contains(t, out[tt.key], tt.want)
 		})
 	}

@@ -502,6 +502,41 @@ func TestTaskInItsOwnWorktree(t *testing.T) {
 	require.NoError(t, err, "a second isolated task")
 }
 
+// Background processes started inside a worktree-isolated sub-agent register
+// on the workspace's shared ProcessManager and outlive the sub-agent task so
+// the taskbar/tray process view displays and can stop them.
+func TestWorktreeTaskSharesProcessManager(t *testing.T) {
+	bgShell := &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{
+		Name: "run_shell_command",
+		Args: map[string]any{"command": "sleep 30", "background": true},
+	}}}}
+	sub := NewMockLLM("sub", bgShell, textContent("server started"))
+	f, ctx, _ := taskEngine(t, sub, func(c *config.Config) {
+		c.Blitz.AutoApprove, c.Blitz.PermissionMode = false, "default"
+		c.Permissions.Allow = []string{"shell(**)"}
+		ws := c.Tools.WorkspaceDir
+		for _, args := range [][]string{{"init", "-q"}, {"commit", "-q", "--allow-empty", "-m", "first"}} {
+			cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
+			cmd.Dir = ws
+			out, err := cmd.CombinedOutput()
+			require.NoError(t, err, "%s", out)
+		}
+	})
+
+	started, err := f.eng.StartTask(ctx, "qa", "start server", "worktree")
+	require.NoError(t, err)
+	done, _, err := f.eng.WaitTask(ctx, []string{"s"}, started.ID, 10*time.Second)
+	require.NoError(t, err)
+	require.Equal(t, api.TaskDone, done.State, "%+v", done)
+
+	running := f.eng.toolReg.Processes().Running()
+	require.Len(t, running, 1, "worktree sub-agent background process must stay registered and alive")
+	assert.Equal(t, "sleep 30", running[0].Command)
+	assert.Equal(t, "s", running[0].Session)
+	_, err = f.eng.toolReg.Processes().Kill(running[0].ID)
+	require.NoError(t, err)
+}
+
 // A task in its own worktree can still delegate in the foreground
 // (BGA-04): its registry runs sub-agents as the workspace's does (N26
 // engine-runtime#1b).

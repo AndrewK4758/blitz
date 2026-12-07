@@ -131,6 +131,13 @@ type SearchConfig struct {
 	// (node_modules, vendor, build, dist, target, virtual environments).
 	// They're hidden: shown only when hidden files are.
 	IncludeIgnored bool `toml:"include_ignored"`
+	// Graph builds a local workspace knowledge graph alongside search
+	// (on by default when search.enabled = true), with zero LLM calls
+	// unless search.enrich = true.
+	Graph bool `toml:"graph"`
+	// GraphMaxNodes caps the number of nodes in the workspace knowledge
+	// graph (default 50000).
+	GraphMaxNodes int `toml:"graph_max_nodes"`
 }
 
 // AudioConfig is spoken audio: the generate_audio tool reads text aloud
@@ -1097,7 +1104,7 @@ func applyFeatureDefaults(c *Config) {
 	c.Checkpoints = CheckpointConfig{Enabled: true, MaxBytes: 64 * 1024 * 1024, Dir: "~/.blitz/checkpoints", MaxAgeDays: 30}
 	c.Images = ImagesConfig{Enabled: true, Dir: filepath.Join(dir, "images"), MaxDimension: 1568, MaxInputMB: 20, RetainDays: 30}
 	c.PDF = PDFConfig{PageSize: "auto"}
-	c.Search = SearchConfig{Enabled: true, Sources: []string{"files", "documents"}, EnrichDailyLimit: 200}
+	c.Search = SearchConfig{Enabled: true, Sources: []string{"files", "documents"}, EnrichDailyLimit: 200, Graph: true, GraphMaxNodes: 50000}
 	c.Audio = AudioConfig{MaxChars: DefaultAudioMaxChars}
 	c.Web = WebConfig{Enabled: true, MaxBytes: DefaultWebMaxBytes, TimeoutSeconds: DefaultWebTimeoutSeconds, BrowserFallback: true}
 	c.Browser = BrowserConfig{Enabled: true, Width: 1280, Height: 800, Show: "ask", Open: "ask"}

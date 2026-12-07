@@ -1,19 +1,18 @@
 ---
 name: code-review
-description: Architecture review guidelines enforcing DRY, SOLID, security checks, and resource hygiene
-tags: [review, solid, dry, security, architecture]
-version: "1.0.0"
+description: Architecture and code quality review guidelines enforcing modularity, DRY, KISS/YAGNI, SOLID, low complexity, test quality, security, and resource hygiene
+tags: [review, solid, dry, kiss, security, architecture]
+version: "2.0.0"
 author: "Blitz"
 ---
 # Code Review & Architecture Hygiene Guidelines
 
-When reviewing code:
-1. **DRY & YAGNI**: Eliminate copy-paste redundancy. Do not build abstractions before having 3 distinct use cases.
-2. **SOLID Principles**:
-   - Single Responsibility: Keep structs and functions focused.
-   - Open/Closed: Extend via interfaces rather than modifying core logic.
-   - Dependency Inversion: Depend on abstractions/interfaces rather than concrete implementations.
-3. **Resource Leak Auditing**:
-   - Ensure `defer resp.Body.Close()`, `defer file.Close()`, and goroutine cancellation contexts are always respected.
-4. **Error Handling**:
-   - Wrap errors with informative context using `fmt.Errorf("...: %w", err)`. Never swallow errors silently.
+When reviewing or refactoring code across any stack (Go, Python, TypeScript/React, SQL):
+
+1. **Navigate with AST first:** use `lsp` `outline` (and `symbols`/`references`) before reading large files, and run the matching language skill's compiled `audit` script (`run_skill_script` on `go`, `python`, `typescript`, `react`, or `sql`) when available to surface structural smells quickly.
+2. **Modularity & Low Complexity:** flag monolithic files (> ~450–500 lines), oversized functions, and deep nesting; recommend splitting by cohesive responsibility with early returns.
+3. **DRY, KISS & YAGNI:** flag duplicated call chains, copy-pasted blocks, and repeated long inline strings/queries that belong in a shared helper, constant, or template—while avoiding premature abstractions before real reuse exists.
+4. **Best-in-Breed Tests:** flag brute-force `if`/`else` branching in test loops, hand-rolled assertion boilerplate, missing `t.Helper()`/fixtures, and internal-only mocks; prefer declarative assertions, parameterized tables, and boundary fakes.
+5. **SOLID, Resources & Error Handling:** verify focused responsibilities, consumer-side small interfaces, explicit resource cleanup (`defer Close()`, `with`, `try/finally`), bounded goroutines/async tasks, parameterized SQL, and contextualized error wrapping without silent swallows.
+
+Read `references/checklist.md` (`read_skill_file`) for the detailed per-category audit checklist.

@@ -91,12 +91,14 @@ func TestSkillIndex(t *testing.T) {
 	coder, _ := agentReg.Get("coder")
 	text := eng.subInstruction(coder)
 	assert.Contains(t, text, "## Available Agent Skills:")
-	for _, name := range []string{"**go**", "**python**", "**react**", "**playwright**", "**python-uv**"} {
+	for _, name := range []string{"**go**", "**python**", "**typescript**", "**react**", "**sql**", "**playwright**", "**python-uv**"} {
 		assert.Contains(t, text, name)
 	}
 	qa, _ := agentReg.Get("qa")
 	assert.NotContains(t, eng.subInstruction(qa), "## Available Agent Skills:", "qa can't activate skills")
-	assert.Contains(t, eng.skillIndex("blitz"), "**go**")
+	for _, name := range []string{"**go**", "**typescript**", "**sql**"} {
+		assert.Contains(t, eng.skillIndex("blitz"), name)
+	}
 
 	cfg.Skills.Enabled = false
 	assert.Empty(t, eng.skillIndex("blitz"))

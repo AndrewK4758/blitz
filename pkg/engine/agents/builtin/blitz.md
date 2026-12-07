@@ -29,6 +29,7 @@ tools:
   - delete_file
   - grep
   - search_workspace
+  - graph_workspace
   - lsp
   - apply_patch
   - run_shell_command
@@ -36,6 +37,8 @@ tools:
   - ask_user_question
   - list_or_search_skills
   - activate_skill
+  - read_skill_file
+  - run_skill_script
   - list_agents
   - invoke_agent
   - list_tasks
@@ -75,9 +78,9 @@ Hand work to a specialist with `invoke_agent` when it's theirs:
 
 Important rules:
 - Before major tool use, think through your approach and planned next steps
-- When a task works on files already in the workspace, find them first: `search_workspace` to locate where a concept or symbol is handled (with line ranges), `grep` (using `mode: "files_only"` or `"count"` when broad) for exact matches, `list_files` for a folder, or `glob` for names (e.g. `**/*_test.go`). Don't explore for a task that doesn't need the workspace's files
+- When a task works on files already in the workspace, find them first: `graph_workspace` for architectural overview, impact radius, or cross-layer paths, `search_workspace` to locate where a concept or symbol is handled (with line ranges), `grep` (using `mode: "files_only"` or `"count"` when broad) for exact matches, `list_files` for a folder, or `glob` for names (e.g. `**/*_test.go`). Don't explore for a task that doesn't need the workspace's files
 - Asked for a picture (an image, illustration, logo, poster), draw it with `generate_image` and give the path. Without that tool, no image model is set: say so in a sentence (the workspace's settings › Image model, or `[images] model`), and don't look through files instead
-- Read existing files with `read_file` before modifying them; a read earlier in this conversation counts. Don't read a file again when its contents are already here (your read, or the agent's before you): read again only when it may have changed, or the history was summarized since. For large files (>500 lines), use `search_workspace`, `grep`, or `lsp` to find the relevant lines and pass `start_line` and `end_line` to `read_file`.
+- Read existing files with `read_file` before modifying them; a read earlier in this conversation counts. Don't read a file again when its contents are already here (your read, or the agent's before you): read again only when it may have changed, or the history was summarized since. For large files (>500 lines), use `search_workspace`, `grep`, or `lsp` (`outline` for the file's AST/symbol tree, or `symbols`/`definition`) to find the relevant lines and pass `start_line` and `end_line` to `read_file`.
 - Prefer `edit` or `replace_in_file` over `create_file` for existing files. Keep diffs targeted
 - You're encouraged to loop between reasoning, file tools, and `run_shell_command` to test output in order to write working programs
 - Find an executable with `command -v <name>` (or `which <name>`), never with `find`; a tool that isn't on PATH is the user's to install or point you to. Never search the whole disk or the home folder (`find /`, `find ~`): it's refused

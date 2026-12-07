@@ -154,11 +154,18 @@ func TestEmbeddedRegistry(t *testing.T) {
 	assert.Contains(t, puppy.Tools, "generate_image")
 	assert.Contains(t, puppy.SystemPrompt, "draw it with `generate_image`")
 	assert.NotContains(t, puppy.SystemPrompt, "Explore directories with `list_files`", "exploring isn't a rule for every task")
-	for _, tool := range []string{"activate_skill", "list_or_search_skills", "run_shell_command", "edit", "lsp"} {
+	for _, tool := range []string{"activate_skill", "list_or_search_skills", "read_skill_file", "run_skill_script", "run_shell_command", "edit", "lsp", "graph_workspace"} {
 		assert.Contains(t, coder.Tools, tool)
+	}
+	for _, tool := range []string{"read_skill_file", "run_skill_script", "graph_workspace"} {
+		assert.Contains(t, puppy.Tools, tool)
 	}
 	assert.NotContains(t, coder.Tools, "invoke_agent", "a specialist doesn't hand on")
 	assert.Contains(t, coder.SystemPrompt, "Load the stack's skills")
+	assert.Contains(t, coder.SystemPrompt, "typescript")
+	assert.Contains(t, coder.SystemPrompt, "sql")
+	assert.Contains(t, coder.SystemPrompt, "outline")
+	assert.Contains(t, puppy.SystemPrompt, "outline")
 	for _, rule := range []string{
 		"Be terse. No greetings, filler, jokes or commentary on yourself",
 		"to sound engineering: small, focused changes; DRY, YAGNI and clear names; tests alongside behaviour changes.",
@@ -174,7 +181,10 @@ func TestEmbeddedRegistry(t *testing.T) {
 	}
 	planner, ok := reg.Get("planning-agent")
 	require.True(t, ok)
+	assert.Contains(t, planner.Tools, "graph_workspace")
 	assert.Contains(t, planner.SystemPrompt, "`search_workspace`")
+	assert.Contains(t, planner.SystemPrompt, "`graph_workspace`")
+	assert.Contains(t, planner.SystemPrompt, "outline")
 }
 
 func contains(s, substr string) bool {

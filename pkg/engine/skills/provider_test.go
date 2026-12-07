@@ -23,6 +23,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/retail-cortex/blitz/pkg/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -70,27 +71,106 @@ func TestPythonUVSkill(t *testing.T) {
 func TestLanguageSkills(t *testing.T) {
 	p, err := NewProvider()
 	require.NoError(t, err)
-	tests := map[string][]string{
-		"go":        {"go.mod", "%w", "go test -race", "gofmt", "go vet"},
-		"python":    {"pyproject.toml", "python-uv", "pytest", "ruff"},
-		"react":     {"package.json", "getByRole", "tsc --noEmit", "Never invent a new visual style"},
-		"python-uv": {"uv init"},
+	policy := config.DefaultConfig().Skills.Policy
+
+	tests := map[string]struct {
+		want       []string
+		kind       string
+		refs       []string
+		entryPoint string
+	}{
+		"go": {
+			want:       []string{"go.mod", "%w", "go test -race", "gofmt", "go vet", "lsp", "outline"},
+			kind:       KindScripts,
+			refs:       []string{"references/architecture.md", "references/testing.md"},
+			entryPoint: "go.audit",
+		},
+		"python": {
+			want:       []string{"pyproject.toml", "python-uv", "pytest", "ruff", "lsp", "outline"},
+			kind:       KindScripts,
+			refs:       []string{"references/architecture.md", "references/testing.md"},
+			entryPoint: "python.audit",
+		},
+		"typescript": {
+			want:       []string{"package.json", "tsconfig.json", "tsc --noEmit", "lsp", "outline"},
+			kind:       KindScripts,
+			refs:       []string{"references/architecture.md", "references/testing.md"},
+			entryPoint: "typescript.audit",
+		},
+		"react": {
+			want:       []string{"package.json", "getByRole", "tsc --noEmit", "Never invent a new visual style", "lsp", "outline"},
+			kind:       KindScripts,
+			refs:       []string{"references/components.md", "references/testing.md"},
+			entryPoint: "react.audit",
+		},
+		"sql": {
+			want:       []string{"CTEs", "sql-query", "audit"},
+			kind:       KindScripts,
+			refs:       []string{"references/design-and-performance.md", "references/testing.md"},
+			entryPoint: "sql.audit",
+		},
+		"python-uv": {
+			want: []string{"uv init"},
+			kind: KindSimple,
+		},
 		// The built-in browser explores; Playwright keeps it as tests.
-		"playwright": {"`browser` tool", "Don't connect Playwright to the built-in browser", "getByRole", "browser.allow_local", "never `waitForTimeout`", "--repeat-each=3",
-			"offer to write one", "defineConfig", "webServer", "reuseExistingServer", "npx playwright test --list", "playwright-report/"},
+		"playwright": {
+			want: []string{"`browser` tool", "Don't connect Playwright to the built-in browser", "getByRole", "browser.allow_local", "never `waitForTimeout`", "--repeat-each=3",
+				"offer to write one", "defineConfig", "webServer", "reuseExistingServer", "npx playwright test --list", "playwright-report/"},
+			kind: KindSimple,
+		},
 	}
-	for name, want := range tests {
+	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			s, ok := p.Get(name)
 			require.True(t, ok, "built in")
+			assert.Empty(t, s.Problems, "no definition problems")
 			assert.True(t, s.OfferedTo("coder"))
 			assert.True(t, s.OfferedTo("blitz"))
 			assert.False(t, s.OfferedTo("qa"))
-			for _, w := range want {
+			assert.Equal(t, tc.kind, s.Kind())
+			for _, w := range tc.want {
 				assert.Contains(t, s.Content, w)
+			}
+			for _, ref := range tc.refs {
+				assert.Contains(t, s.References, ref)
+				data, err := s.ReadScript(ref)
+				require.NoError(t, err, ref)
+				assert.NotEmpty(t, data, ref)
+			}
+			if tc.entryPoint != "" {
+				require.Len(t, s.Scripts, 1)
+				assert.Equal(t, "audit", s.Scripts[0].Name)
+				assert.Equal(t, LanguageBuiltin, s.Scripts[0].Language)
+				assert.Equal(t, tc.entryPoint, s.Scripts[0].EntryPoint)
+				ev := Evaluate(s, policy)
+				require.Len(t, ev.Scripts, 1)
+				assert.True(t, ev.Scripts[0].Allowed, "%+v", ev.Scripts[0].Reasons)
 			}
 		})
 	}
+
+	t.Run("code-review", func(t *testing.T) {
+		s, ok := p.Get("code-review")
+		require.True(t, ok)
+		assert.Equal(t, KindReferences, s.Kind())
+		assert.Contains(t, s.References, "references/checklist.md")
+		assert.Contains(t, s.Content, "outline")
+	})
+
+	t.Run("testing-tdd", func(t *testing.T) {
+		s, ok := p.Get("testing-tdd")
+		require.True(t, ok)
+		assert.Contains(t, s.Content, "declarative assertions")
+		assert.Contains(t, s.Content, "parameterized tables")
+	})
+
+	t.Run("sql-query", func(t *testing.T) {
+		s, ok := p.Get("sql-query")
+		require.True(t, ok)
+		assert.Equal(t, KindSimple, s.Kind())
+		assert.Contains(t, s.Content, "named CTEs")
+	})
 }
 
 func TestExternalSkillDiscovery(t *testing.T) {

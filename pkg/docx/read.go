@@ -47,21 +47,26 @@ func ToMarkdown(data []byte) (string, error) {
 		return "", fmt.Errorf("%w: %v", ErrNotDocx, err)
 	}
 	var doc *zip.File
+	var relsFile *zip.File
 	for _, f := range zr.File {
-		if f.Name == "word/document.xml" {
+		switch f.Name {
+		case "word/document.xml":
 			doc = f
+		case "word/_rels/document.xml.rels":
+			relsFile = f
 		}
 	}
 	if doc == nil {
 		return "", fmt.Errorf("%w: no word/document.xml", ErrNotDocx)
 	}
+	rels := readRels(relsFile)
 	rc, err := doc.Open()
 	if err != nil {
 		return "", err
 	}
 	defer rc.Close()
 	lr := &io.LimitedReader{R: rc, N: maxDocumentXML + 1} // a byte past the limit tells a cut from an end
-	md, err := readBody(xml.NewDecoder(lr))
+	md, err := readBody(xml.NewDecoder(lr), rels)
 	if lr.N <= 0 {
 		return "", fmt.Errorf("%w: its text is over %d MB", ErrTooLarge, maxDocumentXML>>20)
 	}
@@ -76,10 +81,40 @@ type readPara struct {
 	text  strings.Builder
 }
 
-func readBody(dec *xml.Decoder) (string, error) {
+func readRels(f *zip.File) map[string]string {
+	if f == nil {
+		return nil
+	}
+	rc, err := f.Open()
+	if err != nil {
+		return nil
+	}
+	defer rc.Close()
+	dec := xml.NewDecoder(&io.LimitedReader{R: rc, N: 1 << 20})
+	rels := make(map[string]string)
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		if se, ok := tok.(xml.StartElement); ok && se.Name.Local == "Relationship" {
+			id := attr(se, "Id")
+			target := attr(se, "Target")
+			if id != "" && target != "" {
+				rels[id] = target
+			}
+		}
+	}
+	return rels
+}
+
+func readBody(dec *xml.Decoder, rels map[string]string) (string, error) {
 	var out []string
 	var p *readPara
 	var bold, italic, inText bool
+	var inHyperlink bool
+	var linkTarget string
+	var linkText strings.Builder
 	// A table: its rows of cells, each cell's paragraphs joined.
 	var table [][]string
 	var row []string
@@ -135,6 +170,14 @@ func readBody(dec *xml.Decoder) (string, error) {
 				if p != nil {
 					p.text.WriteString("\t")
 				}
+			case "hyperlink":
+				if id := attr(t, "id"); id != "" && rels != nil {
+					if tgt := rels[id]; tgt != "" {
+						inHyperlink = true
+						linkTarget = tgt
+						linkText.Reset()
+					}
+				}
 			}
 		case xml.CharData:
 			if inText && p != nil {
@@ -147,10 +190,28 @@ func readBody(dec *xml.Decoder) (string, error) {
 				case italic && strings.TrimSpace(s) != "":
 					s = "*" + s + "*"
 				}
-				p.text.WriteString(s)
+				if inHyperlink {
+					linkText.WriteString(s)
+				} else {
+					p.text.WriteString(s)
+				}
 			}
 		case xml.EndElement:
 			switch t.Name.Local {
+			case "hyperlink":
+				if inHyperlink {
+					if p != nil {
+						txt := strings.TrimSpace(linkText.String())
+						if txt != "" && linkTarget != "" {
+							p.text.WriteString("[" + txt + "](" + linkTarget + ")")
+						} else {
+							p.text.WriteString(linkText.String())
+						}
+					}
+					inHyperlink = false
+					linkTarget = ""
+					linkText.Reset()
+				}
 			case "t":
 				inText = false
 			case "p":

@@ -28,6 +28,7 @@ go_library(
     # (//tools:check_deps checks libraries).
     visibility = ["//pkg/engine:__subpackages__"],
     deps = [
+        "//pkg/engine/ignore",
         "//pkg/engine/table",
         "@com_github_philippgille_chromem_go//:chromem-go",
         "@org_modernc_sqlite//:sqlite",

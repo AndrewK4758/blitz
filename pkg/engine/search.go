@@ -31,10 +31,13 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/retail-cortex/blitz/pkg/api"
 	"github.com/retail-cortex/blitz/pkg/config"
+	"github.com/retail-cortex/blitz/pkg/docx"
+	"github.com/retail-cortex/blitz/pkg/engine/graph"
 	"github.com/retail-cortex/blitz/pkg/engine/memory"
 	"github.com/retail-cortex/blitz/pkg/engine/runtime"
 	"github.com/retail-cortex/blitz/pkg/engine/search"
@@ -58,16 +61,23 @@ var newEmbedder = func(ctx context.Context, cfg *config.Config, ref string) (sea
 // maxDocumentText bounds the text indexed for one PDF.
 const maxDocumentText = 2_000_000
 
+// indexSem bounds concurrent background index/graph scans across open
+// workspaces so opening many workspaces at once does not exhaust OS CPU/RAM/I/O.
+var indexSem = make(chan struct{}, 2)
+
 // searchState is a workspace's open index and what keeps it current: the
 // settings it was opened with, its own background context, and what kept
 // it from being all they ask (an embedding model that couldn't be built).
 type searchState struct {
 	settings config.SearchConfig
 	index    *search.Index
+	graph    *graph.Index
 	root     *os.Root
 	kick     chan struct{}
 	stop     context.CancelFunc
 	done     chan struct{}
+	inFlight sync.WaitGroup
+	closing  bool
 	problems []string
 }
 
@@ -75,7 +85,24 @@ type searchState struct {
 func (w *Workspace) searchNow() *searchState {
 	w.searchMu.Lock()
 	defer w.searchMu.Unlock()
+	if w.search == nil || w.search.closing {
+		return nil
+	}
 	return w.search
+}
+
+// acquireSearch returns the open searchState with an active reader reference
+// held; callers must invoke release() when done so closeSearch waits for all
+// in-flight queries before closing DB handles.
+func (w *Workspace) acquireSearch() (*searchState, func()) {
+	w.searchMu.Lock()
+	defer w.searchMu.Unlock()
+	st := w.search
+	if st == nil || st.closing {
+		return nil, nil
+	}
+	st.inFlight.Add(1)
+	return st, st.inFlight.Done
 }
 
 // openSearch opens the workspace's search index for its settings and keeps
@@ -128,11 +155,29 @@ func (w *Workspace) openSearch(ctx context.Context) {
 			opts = append(opts, search.WithEnricher(describer{llm: llm, redact: w.secretRedactor()}, sc.EnrichDailyLimit, w.Busy))
 		}
 	}
+	if sc.Graph {
+		g, err := graph.Open(
+			filepath.Join(dir, "search"),
+			w.searchAllowed,
+			graph.WithWorkspaceDir(w.Dir()),
+			graph.WithMaxNodes(sc.GraphMaxNodes),
+			graph.WithPaused(w.Busy),
+		)
+		if err != nil {
+			st.problems = append(st.problems, fmt.Sprintf("knowledge graph: %v", err))
+		} else {
+			st.graph = g
+			opts = append(opts, search.WithPostScan(func(ctx context.Context) { w.syncGraph(ctx, st) }))
+		}
+	}
 	for _, p := range st.problems {
 		w.warn(p)
 	}
 	st.index, err = search.Open(filepath.Join(dir, "search"), sources, w.searchAllowed, opts...)
 	if err != nil {
+		if st.graph != nil {
+			st.graph.Close()
+		}
 		root.Close()
 		fail(err)
 		return
@@ -154,7 +199,16 @@ func (w *Workspace) openSearch(ctx context.Context) {
 func (w *Workspace) keepIndexed(ctx context.Context, st *searchState) {
 	defer w.bg.Done()
 	defer close(st.done)
-	st.index.Scan(ctx)
+	runScan := func() {
+		select {
+		case indexSem <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
+		defer func() { <-indexSem }()
+		st.index.Scan(ctx)
+	}
+	runScan()
 	idle := time.NewTimer(searchInterval)
 	defer idle.Stop()
 	for {
@@ -163,10 +217,13 @@ func (w *Workspace) keepIndexed(ctx context.Context, st *searchState) {
 			return
 		case <-idle.C:
 			if !w.Busy() {
-				st.index.Scan(ctx)
+				runScan()
+				if st.graph != nil {
+					st.graph.EvictIfIdle()
+				}
 			}
 		case <-st.kick:
-			st.index.Scan(ctx)
+			runScan()
 		}
 		idle.Reset(searchInterval)
 	}
@@ -184,10 +241,14 @@ func (w *Workspace) kickSearch() {
 	}
 }
 
-// closeSearch stops the index's background work and closes it.
+// closeSearch stops the index's background work, waits for all in-flight
+// readers, and closes it.
 func (w *Workspace) closeSearch() {
 	w.searchMu.Lock()
 	st := w.search
+	if st != nil {
+		st.closing = true
+	}
 	w.search = nil
 	w.searchMu.Unlock()
 	if st == nil {
@@ -195,7 +256,11 @@ func (w *Workspace) closeSearch() {
 	}
 	st.stop()
 	<-st.done
+	st.inFlight.Wait()
 	st.index.Close()
+	if st.graph != nil {
+		st.graph.Close()
+	}
 	st.root.Close()
 }
 
@@ -230,10 +295,11 @@ func (w *Workspace) searchAllowed(source, ref string) bool {
 
 // Search searches the workspace's index (spec_035_search).
 func (w *Workspace) Search(ctx context.Context, q api.SearchQuery) (api.SearchResult, error) {
-	st := w.searchNow()
+	st, release := w.acquireSearch()
 	if st == nil {
 		return api.SearchResult{}, api.ErrSearchDisabled
 	}
+	defer release()
 	sources := q.Sources
 	if len(sources) == 0 {
 		sources = st.settings.Sources
@@ -273,7 +339,17 @@ func (w *Workspace) Search(ctx context.Context, q api.SearchQuery) (api.SearchRe
 func (w *Workspace) SearchStatus() api.SearchStatus {
 	w.searchMu.Lock()
 	st, sc, problem := w.search, w.searchSettings, w.searchProblem
+	var release func()
+	if st != nil && !st.closing {
+		st.inFlight.Add(1)
+		release = st.inFlight.Done
+	} else {
+		st = nil
+	}
 	w.searchMu.Unlock()
+	if release != nil {
+		defer release()
+	}
 	out := api.SearchStatus{Problem: problem, Settings: api.SearchSettings{
 		Enabled: sc.Enabled, Sources: slices.Clone(sc.Sources), EmbeddingModel: sc.EmbeddingModel,
 		Enrich: sc.Enrich, EnrichModel: sc.EnrichModel, EnrichDailyLimit: sc.EnrichDailyLimit, IncludeIgnored: sc.IncludeIgnored,
@@ -299,7 +375,8 @@ func (w *Workspace) Reindex() error {
 // isDocument reports whether a file is read as a document (its text
 // extracted) rather than as text.
 func isDocument(p string) bool {
-	return pdftext.IsPDFPath(p) || strings.EqualFold(path.Ext(p), ".ipynb")
+	ext := strings.ToLower(path.Ext(p))
+	return pdftext.IsPDFPath(p) || ext == ".ipynb" || ext == ".docx"
 }
 
 // searchItems are the workspace's files that keep (by isDocument), with
@@ -465,19 +542,43 @@ func (s documentSource) Read(ctx context.Context, ref string) (search.Doc, error
 	if err != nil {
 		return search.Doc{}, err
 	}
-	var text, label string
-	var re *regexp.Regexp
-	if pdftext.IsPDFPath(ref) {
+	var text string
+	var secs []search.Section
+	switch {
+	case pdftext.IsPDFPath(ref):
 		text, _, err = pdftext.Text(ctx, data, maxDocumentText)
-		re, label = pageRE, i18n.T("search.page")
-	} else {
+		if err == nil {
+			secs = sections(text, pageRE, i18n.T("search.page"))
+		}
+	case strings.EqualFold(path.Ext(ref), ".docx"):
+		text, err = docx.ToMarkdown(data)
+		if err == nil {
+			secs = markdownSections(text)
+		}
+	default:
 		text, err = tools.NotebookText(data)
-		re, label = cellRE, i18n.T("search.cell")
+		if err == nil {
+			secs = sections(text, cellRE, i18n.T("search.cell"))
+		}
 	}
 	if err != nil {
 		return search.Doc{}, err
 	}
-	return search.Doc{Title: ref, Text: text, Sections: sections(text, re, label)}, nil
+	return search.Doc{Title: ref, Text: text, Sections: secs}, nil
+}
+
+var mdHeadingRE = regexp.MustCompile(`(?m)^(#{1,6})\s+(.+)$`)
+
+func markdownSections(text string) []search.Section {
+	var out []search.Section
+	for _, m := range mdHeadingRE.FindAllStringSubmatchIndex(text, -1) {
+		line := strings.Count(text[:m[0]], "\n") + 1
+		label := strings.TrimSpace(text[m[4]:m[5]])
+		if label != "" {
+			out = append(out, search.Section{Line: line, Label: label})
+		}
+	}
+	return out
 }
 
 // sections are the lines where re matches in text, labelled label and the
@@ -593,6 +694,25 @@ summary: one or two plain sentences saying what the file is and what it does, fo
 tags: 3 to 8 lowercase keywords or short phrases for the concepts it covers, including words someone might search for that aren't in the text (synonyms, the domain).
 Never repeat secrets, keys or credentials, even if the file holds some.`
 
+// describeProseInstruction asks for a non-code, non-table document's summary,
+// tags, and optional conceptual entities/relations for the knowledge graph.
+const describeProseInstruction = `You describe one document of a software project for a search index and knowledge graph. Reply with JSON only, no other text: {"summary": "...", "tags": ["..."], "entities": [{"name": "...", "kind": "concept"}], "relations": [{"source": "...", "target": "...", "relation": "related_to", "confidence": "INFERRED"}]}.
+summary: one or two plain sentences saying what the document is and what it covers, for someone deciding whether to open it.
+tags: 3 to 8 lowercase keywords or short phrases for the concepts it covers, including words someone might search for that aren't in the text (synonyms, the domain).
+entities: optional key domain concepts or components discussed (up to 12; omit or [] if none).
+relations: optional semantic links between those entities (relation: "related_to" or "references"; confidence: "INFERRED" or "AMBIGUOUS"; omit or [] if none).
+Never repeat secrets, keys or credentials, even if the document holds some.`
+
+func isCodePath(title string) bool {
+	switch strings.ToLower(path.Ext(title)) {
+	case ".go", ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
+		".rs", ".java", ".c", ".cc", ".cpp", ".h", ".hpp",
+		".sql", ".proto", ".rb", ".php", ".cs", ".kt", ".swift":
+		return true
+	}
+	return false
+}
+
 // describeTableInstruction asks for a table's summary, tags and what each
 // column holds, from a profile of its columns.
 const describeTableInstruction = `You describe one data table (CSV) for a search index, from a profile of its columns: each column's name, type, range or empty count, and sample values. Reply with JSON only, no other text: {"summary": "...", "tags": ["..."], "columns": [{"name": "...", "intent": "..."}]}.
@@ -634,6 +754,9 @@ type describer struct {
 
 func (d describer) Describe(ctx context.Context, title, text string) (search.Description, error) {
 	instruction, input := describeInstruction, text
+	if !isCodePath(title) {
+		instruction = describeProseInstruction
+	}
 	var columns []string
 	if table.IsTable(title) {
 		format, err := table.Sniff(title, []byte(text))
@@ -665,18 +788,20 @@ func (d describer) Describe(ctx context.Context, title, text string) (search.Des
 }
 
 // parseDescription reads the describer's JSON, fenced or not: a summary of
-// up to 300 characters, up to 10 short, lowercase tags, and for a table
+// up to 300 characters, up to 10 short, lowercase tags, for a table
 // (columns, its names) what each of its columns holds, up to 120
-// characters, for columns it has.
+// characters, and optional conceptual entities and relations.
 func parseDescription(reply string, columns []string) (search.Description, error) {
 	start, end := strings.Index(reply, "{"), strings.LastIndex(reply, "}")
 	if start < 0 || end < start {
 		return search.Description{}, fmt.Errorf("no JSON in the description: %q", textutil.Ellipsize(reply, 200))
 	}
 	var raw struct {
-		Summary string              `json:"summary"`
-		Tags    []string            `json:"tags"`
-		Columns []search.ColumnNote `json:"columns"`
+		Summary   string                `json:"summary"`
+		Tags      []string              `json:"tags"`
+		Columns   []search.ColumnNote   `json:"columns"`
+		Entities  []search.EntityNote   `json:"entities"`
+		Relations []search.RelationNote `json:"relations"`
 	}
 	if err := json.Unmarshal([]byte(reply[start:end+1]), &raw); err != nil {
 		return search.Description{}, fmt.Errorf("the description's JSON: %w", err)
@@ -697,6 +822,45 @@ func parseDescription(reply string, columns []string) (search.Description, error
 			continue
 		}
 		d.Columns = append(d.Columns, c)
+	}
+	var seenEnts []string
+	for _, e := range raw.Entities {
+		e.Name = textutil.Ellipsize(strings.TrimSpace(e.Name), 100)
+		e.Kind = strings.ToLower(strings.TrimSpace(e.Kind))
+		if e.Name == "" {
+			continue
+		}
+		if e.Kind == "" {
+			e.Kind = string(graph.KindConcept)
+		}
+		key := strings.ToLower(e.Name)
+		if slices.Contains(seenEnts, key) {
+			continue
+		}
+		seenEnts = append(seenEnts, key)
+		d.Entities = append(d.Entities, e)
+		if len(d.Entities) == 20 {
+			break
+		}
+	}
+	for _, r := range raw.Relations {
+		r.Source = textutil.Ellipsize(strings.TrimSpace(r.Source), 100)
+		r.Target = textutil.Ellipsize(strings.TrimSpace(r.Target), 100)
+		r.Relation = strings.ToLower(strings.TrimSpace(r.Relation))
+		r.Confidence = strings.ToUpper(strings.TrimSpace(r.Confidence))
+		if r.Source == "" || r.Target == "" {
+			continue
+		}
+		if r.Relation == "" {
+			r.Relation = string(graph.RelRelatedTo)
+		}
+		if r.Confidence != string(graph.ConfAmbiguous) {
+			r.Confidence = string(graph.ConfInferred)
+		}
+		d.Relations = append(d.Relations, r)
+		if len(d.Relations) == 30 {
+			break
+		}
 	}
 	return d, nil
 }

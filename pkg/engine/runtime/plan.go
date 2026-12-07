@@ -32,6 +32,7 @@ var planReadOnlyTools = map[string]bool{
 	"glob":                  true,
 	"grep":                  true,
 	"search_workspace":      true,
+	"graph_workspace":       true,
 	"lsp":                   true,
 	"view_image":            true,
 	"view_document":         true,
@@ -52,6 +53,7 @@ var planReadOnlyTools = map[string]bool{
 	"open_file":             true, // shows the user a file, changes nothing
 	"task_output":           true,
 	"activate_skill":        true,
+	"read_skill_file":       true,
 	"ask_user_question":     true,
 	"todo":                  true,
 	"exit_plan_mode":        true,

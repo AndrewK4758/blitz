@@ -53,6 +53,13 @@ func TestLSPTool(t *testing.T) {
 		{"symbols", LSPInput{Operation: "symbols", Path: "main.go", Query: "Foo"}, func(t *testing.T, out LSPOutput) {
 			assert.Len(t, out.Symbols, 1)
 		}},
+		{"outline", LSPInput{Operation: "outline", Path: "main.go"}, func(t *testing.T, out LSPOutput) {
+			outline, ok := out.Outline.([]lsp.DocumentSymbol)
+			require.True(t, ok)
+			require.Len(t, outline, 1)
+			assert.Equal(t, "Foo", outline[0].Name)
+			assert.Equal(t, 2, outline[0].StartLine)
+		}},
 		{"symbols without a query", LSPInput{Operation: "symbols", Path: "main.go"}, func(t *testing.T, out LSPOutput) {
 			assert.Contains(t, out.Error, "needs a query")
 		}},

@@ -156,6 +156,8 @@ const (
 	// (SK-106).
 	LanguageJavaScript ScriptLanguage = "javascript"
 	LanguagePowerShell ScriptLanguage = "powershell"
+	// LanguageBuiltin runs a compiled analyzer or helper shipped in Blitz's binary.
+	LanguageBuiltin ScriptLanguage = "builtin"
 )
 
 // Node reports whether the language's scripts run with node
@@ -192,8 +194,10 @@ func (l *ScriptLanguage) UnmarshalYAML(n *yaml.Node) error {
 		*l = LanguageJavaScript
 	case "powershell", "pwsh", "ps1":
 		*l = LanguagePowerShell
+	case "builtin":
+		*l = LanguageBuiltin
 	default:
-		return fmt.Errorf("line %d: unknown script language %q (use python, typescript, javascript, shell, cmd or powershell)", n.Line, n.Value)
+		return fmt.Errorf("line %d: unknown script language %q (use python, typescript, javascript, shell, cmd, powershell or builtin)", n.Line, n.Value)
 	}
 	return nil
 }
@@ -313,7 +317,14 @@ func (m *SkillMetadata) Validate() []string {
 				sources++
 			}
 		}
-		if sources != 1 {
+		if s.Language == LanguageBuiltin {
+			if strings.TrimSpace(s.EntryPoint) == "" {
+				probs = append(probs, label+": builtin scripts need an entry_point")
+			}
+			if sources != 0 {
+				probs = append(probs, label+": builtin scripts must not set inline_code, storage_uri or relative_path")
+			}
+		} else if sources != 1 {
 			probs = append(probs, label+": needs exactly one of inline_code, storage_uri or relative_path")
 		}
 		if s.RelativePath != "" && !inBundle(s.RelativePath) {

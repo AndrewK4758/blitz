@@ -86,6 +86,9 @@ type ProcessManager struct {
 	monitoring bool
 	monitor    sync.WaitGroup // the monitor's goroutine
 	quit       chan struct{}  // closed by Shutdown
+	subs       map[chan struct{}]struct{}
+	listeners  map[int]func()
+	nextSubID  int
 	sample     func() (map[int]groupUsage, error)
 	now        func() time.Time
 }
@@ -101,6 +104,61 @@ func NewProcessManager(maxRunning int, maxLifetime time.Duration) *ProcessManage
 	return &ProcessManager{
 		procs: make(map[int]*BackgroundProcess), maxRunning: maxRunning, maxLifetime: maxLifetime,
 		limits: DefaultProcessLimits(), sessions: map[string]*sessionActivity{}, sample: sampleGroups, now: time.Now, quit: make(chan struct{}),
+		subs: make(map[chan struct{}]struct{}), listeners: make(map[int]func()),
+	}
+}
+
+// Subscribe returns a channel signaled whenever a background process starts or
+// exits, and a cancel function to unregister it.
+func (m *ProcessManager) Subscribe() (<-chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	m.mu.Lock()
+	if m.subs == nil {
+		m.subs = make(map[chan struct{}]struct{})
+	}
+	if !m.closed {
+		m.subs[ch] = struct{}{}
+	}
+	m.mu.Unlock()
+	return ch, func() {
+		m.mu.Lock()
+		delete(m.subs, ch)
+		m.mu.Unlock()
+	}
+}
+
+// OnChange registers fn to run (non-blocking) whenever a background process
+// starts or exits, returning a function that unregisters it.
+func (m *ProcessManager) OnChange(fn func()) func() {
+	if fn == nil {
+		return func() {}
+	}
+	m.mu.Lock()
+	if m.listeners == nil {
+		m.listeners = make(map[int]func())
+	}
+	m.nextSubID++
+	id := m.nextSubID
+	if !m.closed {
+		m.listeners[id] = fn
+	}
+	m.mu.Unlock()
+	return func() {
+		m.mu.Lock()
+		delete(m.listeners, id)
+		m.mu.Unlock()
+	}
+}
+
+func (m *ProcessManager) notifyChangeLocked() {
+	for ch := range m.subs {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+	for _, fn := range m.listeners {
+		fn()
 	}
 }
 
@@ -122,16 +180,24 @@ func (m *ProcessManager) Start(session, command, cwd string) (*BackgroundProcess
 // StartWatched is Start with what the process reports as it runs (nil:
 // nothing).
 func (m *ProcessManager) StartWatched(session, command, cwd string, watch *Watch) (*BackgroundProcess, error) {
-	return m.start(session, command, cwd, watch, false)
+	return m.start(nil, session, command, cwd, watch, false)
 }
 
 // StartUnsandboxed is StartWatched outside the OS sandbox: unsafe mode
 // (spec_005 APR-14e).
 func (m *ProcessManager) StartUnsandboxed(session, command, cwd string, watch *Watch) (*BackgroundProcess, error) {
-	return m.start(session, command, cwd, watch, true)
+	return m.start(nil, session, command, cwd, watch, true)
 }
 
-func (m *ProcessManager) start(session, command, cwd string, watch *Watch, unsandboxed bool) (*BackgroundProcess, error) {
+// StartWithExec launches command in cwd using exec (or the manager's default
+// ExecEnv when exec is nil), allowing isolated sub-agent registries (such as
+// git worktrees) to run in their own sandbox while registering processes in
+// the shared workspace ProcessManager.
+func (m *ProcessManager) StartWithExec(exec *ExecEnv, session, command, cwd string, watch *Watch, unsandboxed bool) (*BackgroundProcess, error) {
+	return m.start(exec, session, command, cwd, watch, unsandboxed)
+}
+
+func (m *ProcessManager) start(execEnv *ExecEnv, session, command, cwd string, watch *Watch, unsandboxed bool) (*BackgroundProcess, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -150,7 +216,10 @@ func (m *ProcessManager) start(session, command, cwd string, watch *Watch, unsan
 	m.pruneLocked()
 
 	ctx, cancel := context.WithTimeout(context.Background(), m.maxLifetime)
-	run := m.exec
+	run := execEnv
+	if run == nil {
+		run = m.exec
+	}
 	if unsandboxed && run != nil {
 		copied := *run
 		copied.Sandbox = nil
@@ -200,6 +269,7 @@ func (m *ProcessManager) start(session, command, cwd string, watch *Watch, unsan
 		m.activityLocked(session)
 	}
 	m.startMonitorLocked()
+	m.notifyChangeLocked()
 
 	go func() {
 		_ = cmd.Wait()
@@ -211,6 +281,7 @@ func (m *ProcessManager) start(session, command, cwd string, watch *Watch, unsan
 		bp.endTime = time.Now()
 		code, took := bp.exitCode, bp.endTime.Sub(bp.StartTime).Round(time.Second)
 		notice := m.Notice
+		m.notifyChangeLocked()
 		m.mu.Unlock()
 		close(bp.done)
 		if lines != nil {
@@ -380,6 +451,7 @@ func (m *ProcessManager) Shutdown() {
 		close(m.quit)
 	}
 	m.closed = true
+	m.listeners = nil
 	m.mu.Unlock()
 	m.monitor.Wait()
 

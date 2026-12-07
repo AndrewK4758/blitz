@@ -152,4 +152,19 @@ func TestMetaSkillsAgentsAndReferences(t *testing.T) {
 	assert.NotEmpty(t, errOf(runTool(t, read, map[string]any{"skill_name": "nope", "path": "x"})))
 	assert.NotEmpty(t, errOf(runTool(t, toolOf(t)(NewReadSkillFileTool(nil)), map[string]any{"skill_name": "guide", "path": "x"})))
 	assert.Equal(t, "", callerAgent(createTestToolContext()), "no agent behind the context")
+
+	// Built-in Type 3 skill: activate_skill lists references and allowed audit script;
+	// read_skill_file reads the embedded reference.
+	builtinOut := runTool(t, toolOf(t)(NewActivateSkillTool(prov, nil, nil)), map[string]any{"skill_name": "go"})
+	assert.Empty(t, errOf(builtinOut))
+	assert.Contains(t, builtinOut["references"], "references/architecture.md")
+	assert.Contains(t, builtinOut["references"], "references/testing.md")
+	builtinScripts, _ := builtinOut["scripts"].([]any)
+	require.Len(t, builtinScripts, 1)
+	assert.Equal(t, "audit", builtinScripts[0].(map[string]any)["name"])
+	assert.Equal(t, true, builtinScripts[0].(map[string]any)["allowed"])
+
+	refOut := runTool(t, read, map[string]any{"skill_name": "go", "path": "references/testing.md"})
+	assert.Empty(t, errOf(refOut))
+	assert.Contains(t, refOut["content"], "t.Helper()")
 }

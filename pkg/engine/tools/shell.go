@@ -158,11 +158,8 @@ func runShellCommand(ctx context.Context, cfg ShellConfig, input RunShellCommand
 				watch.Lines = re
 			}
 		}
-		start := cfg.Processes.StartWatched
-		if cfg.Hooks != nil && cfg.Hooks.ModeOf(ctx) == api.ModeUnsafe {
-			start = cfg.Processes.StartUnsandboxed // APR-14e
-		}
-		bp, err := start(sessionOf(ctx), input.Command, cwd, watch)
+		unsandboxed := cfg.Hooks != nil && cfg.Hooks.ModeOf(ctx) == api.ModeUnsafe // APR-14e
+		bp, err := cfg.Processes.StartWithExec(cfg.Exec, sessionOf(ctx), input.Command, cwd, watch, unsandboxed)
 		if err != nil {
 			return RunShellCommandOutput{Error: fmt.Sprintf("failed to start background command: %v", err)}
 		}

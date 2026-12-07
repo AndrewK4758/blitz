@@ -113,7 +113,7 @@ export function StatusBar({ serviceUp, version, onWorkspaceSettings }: { service
         <Icon path={mdiVectorPolyline} size="sm" />
       </span>
       {/* First on the left, clear of the turn's activity on the right. */}
-      {ws && serviceUp && <ProcessesItem dir={dir} />}
+      {serviceUp && <ProcessesItem dir={dir} />}
       {ws && serviceUp && <TerminalItem dir={dir} />}
       {ws && (
         <>

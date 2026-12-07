@@ -74,6 +74,12 @@ func (w *Workspace) RunningProcesses() []api.ProcessInfo {
 	return w.tools.Processes().Running()
 }
 
+// OnProcessChange registers fn to run whenever a background process starts or
+// exits in this workspace, returning an unsubscribe function.
+func (w *Workspace) OnProcessChange(fn func()) func() {
+	return w.tools.Processes().OnChange(fn)
+}
+
 // AnyProcessOutput is background process id's captured output and status,
 // whichever session started it: the user's own look (spec_052_processes).
 func (w *Workspace) AnyProcessOutput(id int) (string, api.ProcessInfo, error) {

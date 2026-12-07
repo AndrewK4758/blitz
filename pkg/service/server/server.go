@@ -71,12 +71,14 @@ type Server struct {
 	ent       enterpriseConn // the organization's service (spec_053_enterprise)
 	upkeep    upkeep         // health checks and reflections going
 
-	voice      voices // the open voice conversations
-	mu         sync.Mutex
-	workspaces map[string]*workspace // by canonical directory
-	opening    map[string]*opening   // workspaces being opened, by canonical directory
-	opens      sync.WaitGroup        // openWorkspace calls, which Close waits for
-	closed     bool
+	voice        voices // the open voice conversations
+	mu           sync.Mutex
+	workspaces   map[string]*workspace // by canonical directory
+	opening      map[string]*opening   // workspaces being opened, by canonical directory
+	opens        sync.WaitGroup        // openWorkspace calls, which Close waits for
+	closed       bool
+	procWatchMu  sync.Mutex
+	procWatchers map[chan struct{}]struct{}
 }
 
 // opening is a workspace being opened; done is closed when w or err is set.
@@ -99,9 +101,19 @@ const (
 type workspace struct {
 	*engine.Workspace
 
-	mu     sync.Mutex
-	images map[string]*images.Image // for Turn.image_ids, by ID
-	order  []string                 // images' IDs, least recently used first
+	mu            sync.Mutex
+	images        map[string]*images.Image // for Turn.image_ids, by ID
+	order         []string                 // images' IDs, least recently used first
+	stopProcWatch func()
+}
+
+// Close unsubscribes from workspace process notifications and closes the
+// underlying workspace.
+func (w *workspace) Close() error {
+	if w.stopProcWatch != nil {
+		w.stopProcWatch()
+	}
+	return w.Workspace.Close()
 }
 
 // New returns a server that opens workspaces with open.
@@ -234,8 +246,10 @@ func (s *Server) openWorkspace(key string, op *opening) {
 	// Approvals and questions go to the client running the turn.
 	aw.Tools().Hooks().SetApprover(s.broker.approve)
 	aw.Tools().Hooks().SetUserPrompter(s.broker.question)
-	op.w = &workspace{Workspace: aw, images: map[string]*images.Image{}}
+	stopProcWatch := aw.OnProcessChange(s.notifyProcWatchers)
+	op.w = &workspace{Workspace: aw, images: map[string]*images.Image{}, stopProcWatch: stopProcWatch}
 	s.workspaces[key] = op.w
+	s.notifyProcWatchers()
 }
 
 // errTurnRunning refuses to close a workspace while a turn runs in it:
@@ -387,6 +401,7 @@ func toAPI(err error) error {
 		{api.ErrNothingToUndo, connect.CodeFailedPrecondition, "NOTHING_TO_UNDO"},
 		{api.ErrApprovalsStillSaved, connect.CodeFailedPrecondition, "APPROVALS_STILL_SAVED"},
 		{api.ErrSearchDisabled, connect.CodeFailedPrecondition, "SEARCH_DISABLED"},
+		{api.ErrGraphDisabled, connect.CodeFailedPrecondition, "GRAPH_DISABLED"},
 		{api.ErrUnknownSearchSource, connect.CodeInvalidArgument, "UNKNOWN_SEARCH_SOURCE"},
 		{api.ErrEmptySearch, connect.CodeInvalidArgument, "EMPTY_SEARCH"},
 		{api.ErrNoEmbeddings, connect.CodeFailedPrecondition, "NO_EMBEDDINGS"},

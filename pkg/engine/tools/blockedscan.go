@@ -21,11 +21,12 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/retail-cortex/blitz/pkg/engine/ignore"
 )
 
 // Limits on how much of the filesystem is scanned to find blocked paths
@@ -35,38 +36,8 @@ const (
 	blockedScanMaxDepth   = 12
 )
 
-// blockedScanSkip are the folders the scan doesn't descend into: .git,
-// dependencies, build outputs, and common cache directories.
-var blockedScanSkip = map[string]bool{
-	".git":           true,
-	"node_modules":   true,
-	"vendor":         true,
-	"target":         true,
-	"build":          true,
-	"dist":           true,
-	"out":            true,
-	"__pycache__":    true,
-	".venv":          true,
-	"venv":           true,
-	"env":            true,
-	".tox":           true,
-	".cache":         true,
-	".pytest_cache":  true,
-	".mypy_cache":    true,
-	".ruff_cache":    true,
-	".gradle":        true,
-	".next":          true,
-	".nuxt":          true,
-	"coverage":       true,
-	".terraform":     true,
-	"bazel-out":      true,
-	"bazel-bin":      true,
-	"bazel-testlogs": true,
-	"bazel-blitz":    true,
-}
-
 func isBlockedScanSkip(name string) bool {
-	return blockedScanSkip[name] || strings.HasPrefix(name, "bazel-") || strings.HasPrefix(name, ".cache")
+	return ignore.IsCacheOrClutterDir(name)
 }
 
 // racyWindow is how close to when it was read a directory's modification
@@ -93,9 +64,10 @@ type blockedScan struct {
 	// limited says which limit stopped the last scan ("entries" or
 	// "depth"; "" for none): blocked names past it aren't masked. The
 	// first time, the service's log says so.
-	limited string
-	warned  bool
-	told    bool // the turn was told of the limit (limitNote)
+	limited  string
+	limitDir string
+	warned   bool
+	told     bool // the turn was told of the limit (limitNote)
 }
 
 // scannedDir is a directory as last read.
@@ -140,7 +112,14 @@ func (s *blockedScan) limitNote() string {
 		return ""
 	}
 	s.told = true
-	return fmt.Sprintf("The workspace has more files than the sandbox looks through for blocked ones (%d, %d folders deep): blocked files past that (a .env, a key) aren't hidden from commands. Open a smaller folder as the workspace to have them all hidden.", blockedScanMaxEntries, blockedScanMaxDepth)
+	at := ""
+	if s.limitDir != "" {
+		at = " at " + s.limitDir
+	}
+	if s.limited == "depth" {
+		return fmt.Sprintf("The workspace has folders deeper than the sandbox looks through for blocked ones (%d folders deep%s): blocked files past that (a .env, a key) aren't hidden from commands. Open a smaller folder as the workspace to have them all hidden.", blockedScanMaxDepth, at)
+	}
+	return fmt.Sprintf("The workspace has more files than the sandbox looks through for blocked ones (%d entries%s): blocked files past that (a .env, a key) aren't hidden from commands. Open a smaller folder as the workspace to have them all hidden.", blockedScanMaxEntries, at)
 }
 
 // expandCtx is expand, stopping with ctx's error when ctx ends: a cold
@@ -148,7 +127,7 @@ func (s *blockedScan) limitNote() string {
 // and a turn's time limit or cancellation shouldn't wait for it. What was
 // read stays cached for the next scan.
 func (s *blockedScan) expandCtx(ctx context.Context) (files, dirs []string, err error) {
-	return s.expandIn(ctx, append(slices.Clone(s.spec.WritableDirs), s.spec.ReadOnlyDirs...))
+	return s.expandIn(ctx, s.spec.scanRoots())
 }
 
 // expandIn is expandCtx over roots instead of the spec's: a skill script
@@ -175,17 +154,22 @@ func (s *blockedScan) expandIn(ctx context.Context, roots []string) (files, dirs
 		}
 	}
 
-	for _, pat := range m.Patterns() {
-		p := filepath.ToSlash(expandHomePattern(pat))
-		if !strings.HasPrefix(p, "/") || strings.Contains(p, "**") {
-			continue
-		}
+	globs, needsWalk := m.absoluteGlobs()
+	for _, p := range globs {
 		matches, _ := filepath.Glob(filepath.FromSlash(p))
 		for _, match := range matches {
 			if info, err := os.Lstat(match); err == nil {
 				add(match, info.IsDir())
 			}
 		}
+	}
+	if !needsWalk {
+		clear(s.dirs)
+		s.limited = ""
+		s.limitDir = ""
+		sort.Strings(files)
+		sort.Strings(dirs)
+		return files, dirs, nil
 	}
 
 	w := &blockedWalk{scan: s, add: add, visited: map[string]bool{}, ctx: ctx}
@@ -196,6 +180,7 @@ func (s *blockedScan) expandIn(ctx context.Context, roots []string) (files, dirs
 		}
 		if w.count++; w.count > blockedScanMaxEntries {
 			w.limited = "entries"
+			w.limitDir = root
 			break
 		}
 		if info.IsDir() && w.dir(root, 0) {
@@ -205,10 +190,11 @@ func (s *blockedScan) expandIn(ctx context.Context, roots []string) (files, dirs
 	if w.err != nil {
 		return nil, nil, w.err // and nothing forgotten: the walk didn't finish
 	}
-	if s.limited = w.limited; s.limited != "" && !s.warned {
+	s.limited, s.limitDir = w.limited, w.limitDir
+	if s.limited != "" && !s.warned {
 		s.warned = true
 		slog.Warn("the blocked-path scan before sandboxed commands stopped at its limit: blocked names past it (such as .env files) aren't masked from commands",
-			"limit", s.limited, "max_entries", blockedScanMaxEntries, "max_depth", blockedScanMaxDepth, "roots", s.spec.WritableDirs)
+			"limit", s.limited, "at", s.limitDir, "max_entries", blockedScanMaxEntries, "max_depth", blockedScanMaxDepth, "roots", roots)
 	}
 	// Directories not walked this time (removed, or now past the limits)
 	// are forgotten.
@@ -224,13 +210,14 @@ func (s *blockedScan) expandIn(ctx context.Context, roots []string) (files, dirs
 
 // blockedWalk is one walk of the roots.
 type blockedWalk struct {
-	scan    *blockedScan
-	add     func(path string, isDir bool)
-	visited map[string]bool
-	count   int // entries walked, roots included
-	ctx     context.Context
-	err     error  // ctx's, once it ended
-	limited string // the limit that left entries unread: "entries" or "depth"
+	scan     *blockedScan
+	add      func(path string, isDir bool)
+	visited  map[string]bool
+	count    int // entries walked, roots included
+	ctx      context.Context
+	err      error  // ctx's, once it ended
+	limited  string // the limit that left entries unread: "entries" or "depth"
+	limitDir string // the directory where the limit tripped
 }
 
 // cancelCheck is how many entries the walk reads between checks of its
@@ -247,6 +234,7 @@ func (w *blockedWalk) dir(path string, depth int) bool {
 	for _, e := range w.scan.entries(path) {
 		if w.count++; w.count > blockedScanMaxEntries {
 			w.limited = "entries"
+			w.limitDir = path
 			return true
 		}
 		if w.count%cancelCheck == 0 {
@@ -256,9 +244,11 @@ func (w *blockedWalk) dir(path string, depth int) bool {
 		}
 		switch {
 		case (e.isDir || strings.HasPrefix(e.name, "bazel-")) && isBlockedScanSkip(e.name):
+		case e.isDir && e.name == "scratch" && filepath.Base(path) == ".agents":
 		case e.isDir && depth+1 > blockedScanMaxDepth:
 			if w.limited == "" {
 				w.limited = "depth"
+				w.limitDir = filepath.Join(path, e.name)
 			}
 		case e.blocked:
 			w.add(filepath.Join(path, e.name), e.isDir)

@@ -28,6 +28,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/retail-cortex/blitz/pkg/config"
 	"github.com/retail-cortex/blitz/pkg/engine"
+	"github.com/retail-cortex/blitz/pkg/engine/skills"
 	"github.com/retail-cortex/blitz/pkg/plugins"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -549,10 +550,18 @@ func TestDoctorSkillsCheck(t *testing.T) {
 		}
 		t.Errorf("no %q check with %q: %+v", name, text, byName[name])
 	}
+	builtins, err := skills.Builtins()
+	require.NoError(t, err)
+	builtinWithScripts := 0
+	for _, s := range builtins {
+		if len(s.Scripts) > 0 {
+			builtinWithScripts++
+		}
+	}
 	has("skills policy", statusWarn, `sandbox = "docker"`)
 	has("skills", statusWarn, "TIER_9")
 	has("skill net-skill", statusWarn, "needs the network")
-	has("skills", statusOK, "2 with scripts, 1 blocked")
+	has("skills", statusOK, fmt.Sprintf("%d with scripts, 1 blocked", builtinWithScripts+2))
 	assert.Len(t, byName["skill ok-skill"], 0, "ok-skill reported: %+v", byName["skill ok-skill"])
 }
 

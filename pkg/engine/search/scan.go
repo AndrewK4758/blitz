@@ -75,6 +75,9 @@ func (x *Index) Scan(ctx context.Context) error {
 	if x.enricher != nil && ctx.Err() == nil {
 		enrichErr = x.enrichPending(ctx)
 	}
+	if x.postScan != nil && ctx.Err() == nil {
+		x.postScan(ctx)
+	}
 	err := errors.Join(errs...)
 	finished := time.Now()
 	if ctx.Err() == nil { // kept, so the next process knows how fresh the index is

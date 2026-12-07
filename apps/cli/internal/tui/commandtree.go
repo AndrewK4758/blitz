@@ -112,6 +112,9 @@ var Commands = []*Command{
 	// Work
 	{Name: "data", Group: "help.group.work", Help: "help.data_cli"},
 	{Name: "goal", Group: "help.group.work", Usage: "[<condition>|clear]", Help: "help.goal", Turn: true, Subs: []*Command{sub("clear")}},
+	{Name: "graph", Group: "help.group.work", Usage: "[overview|query|neighbors|path|community] [args]", Help: "help.graph", Subs: []*Command{
+		sub("overview"), sub("query"), sub("neighbors"), sub("path"), sub("community"),
+	}},
 	{Name: "loop", Group: "help.group.work", Usage: "[<interval> <prompt>|stop <n>]", Help: "help.loop", Subs: []*Command{sub("stop")}},
 	{Name: "plan", Group: "help.group.work", Usage: "<goal>", Help: "help.plan", Turn: true},
 	{Name: "processes", Aliases: []string{"ps"}, Group: "help.group.work", Usage: "[all|log <id>|stop <id>…|stop flagged|stop all]", Help: "help.processes", Subs: []*Command{

@@ -32,6 +32,7 @@ import { files, workspaces } from "../api";
 import { failedUpload, uploading, type Attachment, type WebBlock } from "../attachments";
 import { matchCommands, type CommandSpec } from "../commands";
 import { chatConnections, DataMenu, DataResultDialog } from "../DataContext";
+import { shouldFocusComposerTarget } from "../composerDock";
 import { dbOptions, wantsDb, type DbConnection } from "../dbMentions";
 import { openSettings, showView } from "../events";
 import { fileIcon } from "../files/icons";
@@ -200,7 +201,15 @@ export function Composer({
     onSubmit(text);
   };
   return (
-    <div className={`composer ${running ? "running" : ""}`}>
+    <div
+      className={`composer ${running ? "running" : ""}`}
+      onMouseDown={(e) => {
+        if (e.button === 0 && shouldFocusComposerTarget(e.target as HTMLElement | null)) {
+          e.preventDefault();
+          ref.current?.focus();
+        }
+      }}
+    >
       {menuOpen && (
         <div className="command-menu" role="listbox" aria-label={t("desktop.commands")}>
           {matches.map((c, i) => (

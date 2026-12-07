@@ -193,6 +193,7 @@ func TestRemoteCallsFailWithoutTheService(t *testing.T) {
 		"FollowBackground":     func() error { _, err := r.FollowBackground(ctx, "bg-1", func(api.Event) {}); return err },
 		"RevokeApprovals":      func() error { _, err := r.RevokeApprovals("k"); return err },
 		"Search":               func() error { _, err := r.Search(ctx, api.SearchQuery{Text: "x"}); return err },
+		"QueryGraph":           func() error { _, err := r.QueryGraph(ctx, api.GraphQuery{Operation: "overview"}); return err },
 		"Reindex":              r.Reindex,
 		"ClearApprovals":       func() error { _, err := r.ClearApprovals(); return err },
 	} {
@@ -425,6 +426,10 @@ func TestRemoteBackendCalls(t *testing.T) {
 		require.NoError(t, err)
 		require.NotEmpty(t, found.Hits, "made.txt, which the turn wrote")
 		assert.Equal(t, "made.txt", found.Hits[0].Ref)
+		gRes, err := r.QueryGraph(ctx, api.GraphQuery{Operation: "overview"})
+		require.NoError(t, err)
+		assert.Equal(t, "overview", gRes.Operation)
+		assert.NotNil(t, gRes.Stats)
 		require.NoError(t, r.Reindex())
 		_, err = r.Search(ctx, api.SearchQuery{Text: "x", Sources: []string{"email"}})
 		assert.ErrorIs(t, err, api.ErrUnknownSearchSource)

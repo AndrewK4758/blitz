@@ -513,6 +513,12 @@ func TestParseDescription(t *testing.T) {
 			assert.Equal(t, tc.tags, d.Tags)
 		})
 	}
+
+	d, err := parseDescription(`{"summary": "Design doc.", "tags": ["arch"], "entities": [{"name": "AuthGateway", "kind": "concept"}, {"name": "TokenStore", "kind": ""}], "relations": [{"source": "AuthGateway", "target": "TokenStore", "relation": "", "confidence": "INFERRED"}]}`, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "Design doc.", d.Summary)
+	assert.Equal(t, []search.EntityNote{{Name: "AuthGateway", Kind: "concept"}, {Name: "TokenStore", Kind: "concept"}}, d.Entities)
+	assert.Equal(t, []search.RelationNote{{Source: "AuthGateway", Target: "TokenStore", Relation: "related_to", Confidence: "INFERRED"}}, d.Relations)
 }
 
 // With search.enrich on, the model describes the workspace's files in the

@@ -262,6 +262,7 @@ type ChangeBackend interface {
 type SearchBackend interface {
 	// Workspace search (spec_035_search).
 	Search(ctx context.Context, q SearchQuery) (SearchResult, error)
+	QueryGraph(ctx context.Context, q GraphQuery) (GraphResult, error)
 	SearchStatus() SearchStatus
 	// Reindex starts a scan of the workspace for search and returns at once.
 	Reindex() error

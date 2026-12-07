@@ -158,7 +158,7 @@ func TestSuggestions(t *testing.T) {
 	assert.Contains(t, requestText(ideas.Requests[0]), "and the tests")
 	assert.NotContains(t, requestText(ideas.Requests[0]), secret, "a key pasted into a chat isn't sent (N26 engine-top-2#12)")
 
-	w.cfg.Suggestions.Ideas = false
+	w.setSettings(func(c *config.Config) { c.Suggestions.Ideas = false })
 	assert.Equal(t, []api.SuggestionKind{api.SuggestContinue}, kinds(w.Suggestions(ctx)), "ideas off")
 }
 
@@ -206,7 +206,7 @@ func TestSuggestionsFailure(t *testing.T) {
 	c := w.readIdeas()
 	c.Failed = time.Now().Add(-2 * ideaRetry)
 	w.saveIdeas(c)
-	w.cfg.Suggestions.Model = "cheap"
+	w.setSettings(func(c *config.Config) { c.Suggestions.Model = "cheap" })
 	assert.True(t, w.Suggestions(ctx).Pending, "retried after a while")
 	waitIdeas(t, w)
 	assert.Equal(t, []string{"reviewer", "cheap"}, asked)

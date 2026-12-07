@@ -80,6 +80,7 @@ var sentinels = map[string]error{
 	"UNKNOWN_REQUEST":          api.ErrUnknownRequest,
 	"APPROVALS_STILL_SAVED":    api.ErrApprovalsStillSaved,
 	"SEARCH_DISABLED":          api.ErrSearchDisabled,
+	"GRAPH_DISABLED":           api.ErrGraphDisabled,
 	"UNKNOWN_SEARCH_SOURCE":    api.ErrUnknownSearchSource,
 	"EMPTY_SEARCH":             api.ErrEmptySearch,
 	"NO_EMBEDDINGS":            api.ErrNoEmbeddings,

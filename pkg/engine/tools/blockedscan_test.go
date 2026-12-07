@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/retail-cortex/blitz/pkg/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -296,4 +297,84 @@ func TestIsBlockedScanSkip(t *testing.T) {
 	assert.True(t, isBlockedScanSkip(".cache_dir"))
 	assert.False(t, isBlockedScanSkip("src"))
 	assert.False(t, isBlockedScanSkip("pkg"))
+}
+
+// Default and absolute-only blocked patterns resolve directly via globbing
+// without walking workspace roots, so deep trees never trigger limit warnings.
+func TestBlockedScanSkipsWalkForAbsoluteOnlyPatterns(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	writeFile(t, filepath.Join(home, ".ssh", "id_ed25519"), "x")
+	writeFile(t, filepath.Join(home, ".blitz", ".env.toml"), "x")
+	writeFile(t, filepath.Join(home, ".config", "gcloud", "creds.json"), "x")
+
+	ws := t.TempDir()
+	deep := ws
+	for i := range blockedScanMaxDepth + 3 {
+		deep = filepath.Join(deep, fmt.Sprintf("d%d", i))
+	}
+	writeFile(t, filepath.Join(deep, "leaf.txt"), "x")
+
+	patterns := append(append([]string(nil), config.DefaultBlockedPaths...), "~/.config/{aws,gcloud}")
+	m, err := NewPathMatcher(patterns, []string{ws})
+	require.NoError(t, err)
+	s := newBlockedScan(OSSandboxSpec{WritableDirs: []string{ws}, ScanDirs: []string{ws}, Blocked: m})
+	var reads int
+	s.readDir = func(p string) ([]fs.DirEntry, error) {
+		reads++
+		return os.ReadDir(p)
+	}
+	files, dirs := s.expand()
+	assert.Zero(t, reads, "absolute non-** patterns must not walk ScanDirs")
+	assert.Empty(t, s.limited)
+	assert.Empty(t, s.limitNote())
+	assert.Contains(t, files, filepath.Join(home, ".blitz", ".env.toml"))
+	assert.Contains(t, dirs, filepath.Join(home, ".ssh"))
+	assert.Contains(t, dirs, filepath.Join(home, ".config", "gcloud"))
+}
+
+// ScanDirs restricts walking to workspace roots and ignores scratch/cache
+// writable mounts (such as ~/.cache or /tmp). Also verifies distinct
+// limitNote messages for depth vs entries limits.
+func TestBlockedScanScanDirsAndLimitNotes(t *testing.T) {
+	ws := t.TempDir()
+	writeFile(t, filepath.Join(ws, ".env"), "x")
+	cacheDir := t.TempDir()
+	deep := cacheDir
+	for i := range blockedScanMaxDepth + 3 {
+		deep = filepath.Join(deep, fmt.Sprintf("c%d", i))
+	}
+	writeFile(t, filepath.Join(deep, "cached.txt"), "x")
+
+	m, err := NewPathMatcher([]string{".env"}, []string{ws})
+	require.NoError(t, err)
+	s := newBlockedScan(OSSandboxSpec{
+		WritableDirs: []string{ws, cacheDir},
+		ScanDirs:     []string{ws},
+		Blocked:      m,
+	})
+	files, _ := s.expand()
+	assert.Equal(t, []string{filepath.Join(ws, ".env")}, files)
+	assert.Empty(t, s.limited, "deep cacheDir outside ScanDirs must not trip depth limit")
+	assert.Empty(t, s.limitNote())
+
+	// Force depth limit inside ScanDirs.
+	wsDeep := ws
+	for i := range blockedScanMaxDepth + 2 {
+		wsDeep = filepath.Join(wsDeep, fmt.Sprintf("d%d", i))
+	}
+	writeFile(t, filepath.Join(wsDeep, "x.txt"), "x")
+	s.expand()
+	assert.Equal(t, "depth", s.limited)
+	note := s.limitNote()
+	assert.Contains(t, note, "folders deep at ")
+	assert.Contains(t, note, "aren't hidden from commands")
+
+	// Force entries limit via limitNote formatting.
+	s2 := newBlockedScan(OSSandboxSpec{WritableDirs: []string{ws}, Blocked: m})
+	s2.limited = "entries"
+	s2.limitDir = ws
+	entryNote := s2.limitNote()
+	assert.Contains(t, entryNote, "entries at "+ws)
+	assert.Contains(t, entryNote, "aren't hidden from commands")
 }

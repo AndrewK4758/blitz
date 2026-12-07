@@ -18,6 +18,7 @@ Use this when someone describes data they want from a database the agents are co
 ## Writing it
 
 - **Read, don't write.** A SELECT (or WITH … SELECT). Never INSERT, UPDATE, DELETE, DDL or anything that changes data, unless the user asks for exactly that.
+- **Keep it modular and sargable.** Use named CTEs (`WITH ...`) instead of deeply nested subqueries, explicit `JOIN ... ON` syntax, and bare indexed/partitioned columns in filters (e.g., `created_at >= $1` instead of `DATE(created_at) = $1`). Compute repeated expressions once in a CTE.
 - **Parameters for what changes.** Anything the user might vary between runs (a customer, a date, a status, how many) is a parameter, not a literal:
   - PostgreSQL, AlloyDB and SQLite take them by position: `$1`, `$2`… in the order they're listed.
   - BigQuery takes them by name: `@day`, `@customer`.

@@ -251,6 +251,8 @@ go_library(
         "content/guide/agy.md",
         "content/releases/blitz-1.3.7.md",
         "content/guide/model-tiering.md",
+        "content/releases/blitz-1.4.0.md",
+        "content/releases/blitz-1.4.1.md",
     ],
     importpath = "github.com/retail-cortex/blitz/docs",
     visibility = ["//visibility:public"],

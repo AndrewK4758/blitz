@@ -616,6 +616,8 @@ service WorkspaceService {
   // notebooks, its chats and notes (SEARCH_DISABLED, UNKNOWN_SEARCH_SOURCE;
   // spec_035_search).
   rpc SearchWorkspace(SearchWorkspaceRequest) returns (SearchWorkspaceResponse);
+  // Queries the workspace knowledge graph (GRAPH_DISABLED).
+  rpc QueryGraph(QueryGraphRequest) returns (QueryGraphResponse);
   // Says how the workspace's search index is.
   rpc GetSearchStatus(GetSearchStatusRequest) returns (GetSearchStatusResponse);
   // Starts a scan of the workspace for search and returns at once
@@ -4900,4 +4902,109 @@ message RunBlitzCommandResponse {
   string confirm = 3;
   string diff = 4;
   repeated string asks = 5;
+}
+
+// Request message for WorkspaceService.QueryGraph.
+message QueryGraphRequest {
+  string workspace = 1;
+  string operation = 2;
+  string query = 3;
+  string target = 4;
+  string relation = 5;
+  string mode = 6;
+  int32 depth = 7;
+  int32 community_id = 8;
+  int32 token_budget = 9;
+}
+
+// A node in a knowledge graph query result.
+message GraphNode {
+  string id = 1;
+  string label = 2;
+  string kind = 3;
+  string source = 4;
+  string ref = 5;
+  int32 line = 6;
+  int32 end_line = 7;
+  string lines = 8;
+  int32 community = 9;
+  int32 degree = 10;
+}
+
+// A directed relationship between two graph nodes.
+message GraphEdge {
+  string source = 1;
+  string target = 2;
+  string relation = 3;
+  string confidence = 4;
+  double weight = 5;
+}
+
+// A high-degree semantic node in the workspace knowledge graph.
+message GraphHub {
+  string id = 1;
+  string label = 2;
+  string kind = 3;
+  string ref = 4;
+  int32 line = 5;
+  string lines = 6;
+  int32 degree = 7;
+  int32 community = 8;
+}
+
+// A node with high betweenness centrality connecting communities.
+message GraphBridge {
+  string id = 1;
+  string label = 2;
+  string kind = 3;
+  string ref = 4;
+  int32 line = 5;
+  string lines = 6;
+  double score = 7;
+  int32 community = 8;
+}
+
+// An unexpected cross-boundary edge in the knowledge graph.
+message GraphSurprise {
+  string source = 1;
+  string target = 2;
+  string relation = 3;
+  string confidence = 4;
+  string why = 5;
+  double score = 6;
+}
+
+// A densely connected cluster of nodes in the graph.
+message GraphCommunity {
+  int32 id = 1;
+  string label = 2;
+  double cohesion = 3;
+  int32 size = 4;
+  repeated string top_nodes = 5;
+}
+
+// Size and edge-confidence breakdown of the knowledge graph.
+message GraphStats {
+  int32 nodes = 1;
+  int32 edges = 2;
+  int32 communities = 3;
+  int32 docs = 4;
+  int32 extracted_edges = 5;
+  int32 inferred_edges = 6;
+  int32 ambiguous_edges = 7;
+}
+
+// Response message for WorkspaceService.QueryGraph.
+message QueryGraphResponse {
+  string operation = 1;
+  string summary = 2;
+  string text = 3;
+  repeated GraphNode nodes = 4;
+  repeated GraphEdge edges = 5;
+  repeated GraphHub hubs = 6;
+  repeated GraphBridge bridges = 7;
+  repeated GraphSurprise surprises = 8;
+  repeated GraphCommunity communities = 9;
+  GraphStats stats = 10;
+  bool truncated = 11;
 }

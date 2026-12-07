@@ -560,6 +560,8 @@ var typedValues = map[string]string{
 	"search.enrich_daily_limit": "int",
 	"search.include_ignored":    "bool",
 	"search.sources":            "sources",
+	"search.graph":              "bool",
+	"search.graph_max_nodes":    "int",
 	// The active providers, and each one's models in the menus
 	// (spec_061_models MOD-40, MOD-42).
 	"llm.providers":        "providers",

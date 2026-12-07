@@ -26,6 +26,7 @@ go_library(
         "doc.go",
         "evals.go",
         "extensions.go",
+        "graph.go",
         "ledger.go",
         "models.go",
         "optimizer.go",

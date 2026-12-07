@@ -476,6 +476,10 @@ func RunREPL(ctx context.Context, app *App) error {
 				continue
 			}
 		}
+		if rest, ok := strings.CutPrefix(line, "/graph"); ok && (rest == "" || rest[0] == ' ') {
+			runSlashGraph(ctx, app, rest, interrupts)
+			continue
+		}
 		if rest, ok := strings.CutPrefix(line, "/search"); ok && (rest == "" || rest[0] == ' ') {
 			active, ok := app.Workspace.ActiveSession()
 			if !ok {

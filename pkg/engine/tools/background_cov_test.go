@@ -19,9 +19,11 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/retail-cortex/blitz/pkg/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -181,4 +183,69 @@ func TestDefaultBackgroundLifetime24h(t *testing.T) {
 	pm := NewProcessManager(0, 0)
 	t.Cleanup(pm.Shutdown)
 	assert.Equal(t, 24*time.Hour, pm.maxLifetime)
+}
+
+// A Registry created with WithSharedProcesses registers background commands in
+// the shared ProcessManager while executing under its own ExecEnv, and closing
+// the child registry leaves the shared ProcessManager and running processes alive.
+func TestSharedProcessManagerAndSubscribe(t *testing.T) {
+	parentCfg := config.DefaultConfig()
+	parentCfg.Tools.WorkspaceDir = t.TempDir()
+	parentCfg.Sandbox.Shell = "off"
+	parent, err := NewRegistry(parentCfg, nil, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = parent.Close() })
+
+	subCh, unsub := parent.Processes().Subscribe()
+	defer unsub()
+	var changes atomic.Int32
+	unlisten := parent.Processes().OnChange(func() { changes.Add(1) })
+	defer unlisten()
+
+	childDir := t.TempDir()
+	childCfg := config.DefaultConfig()
+	childCfg.Tools.WorkspaceDir = childDir
+	childCfg.Sandbox.Shell = "off"
+	childCfg.Permissions.Allow = []string{"shell(**)"}
+	child, err := NewRegistryWithOptions(childCfg, nil, nil, WithSharedProcesses(parent.Processes()))
+	require.NoError(t, err)
+
+	shell := toolOf(t)(child.GetToolsForAgent([]string{"run_shell_command"})[0], nil)
+	out := runToolCtx(t, WithOwnerSession(context.Background(), "sess-1"), shell, map[string]any{
+		"command":    "pwd && sleep 30",
+		"background": true,
+	})
+	require.Empty(t, errOf(out))
+	pid := int(out["process_id"].(float64))
+
+	// Subscribe and OnChange signaled on start.
+	select {
+	case <-subCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected Subscribe signal on process start")
+	}
+	assert.GreaterOrEqual(t, changes.Load(), int32(1))
+
+	// Closing child must NOT shut down the shared ProcessManager or kill pid.
+	require.NoError(t, child.Close())
+	running := parent.Processes().Running()
+	require.Len(t, running, 1)
+	assert.Equal(t, pid, running[0].ID)
+	assert.Equal(t, "sess-1", running[0].Session)
+
+	// Verify the command ran in childDir (its own ExecEnv), not parentCfg.Dir.
+	require.Eventually(t, func() bool {
+		text, _, err := parent.Processes().Output(pid)
+		return err == nil && strings.Contains(text, childDir)
+	}, 5*time.Second, 20*time.Millisecond)
+
+	// Kill fires Subscribe and OnChange on exit.
+	_, err = parent.Processes().Kill(pid)
+	require.NoError(t, err)
+	select {
+	case <-subCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected Subscribe signal on process exit")
+	}
+	assert.Empty(t, parent.Processes().Running())
 }

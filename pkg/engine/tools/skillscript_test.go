@@ -21,6 +21,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/fstest"
+	"time"
 
 	"github.com/retail-cortex/blitz/pkg/api"
 	"github.com/retail-cortex/blitz/pkg/config"
@@ -477,6 +479,102 @@ func TestUnreviewedScriptsAsk(t *testing.T) {
 				assert.NotEmpty(t, out.Error, "%+v", out)
 				assert.Empty(t, out.Stdout)
 			}
+		})
+	}
+}
+
+func TestRunSkillScriptBuiltin(t *testing.T) {
+	skillDoc := `---
+name: builtin-audit
+description: Builtin audit skill
+execution_hints:
+  hitl_tier: TIER_1_AUTO_READ
+scripts:
+  - name: go-audit
+    language: builtin
+    entry_point: go.audit
+  - name: bad-entry
+    language: builtin
+    entry_point: nope.audit
+---
+`
+	prov, err := skills.NewProviderFromFS(fstest.MapFS{
+		"builtin-audit/SKILL.md": &fstest.MapFile{Data: []byte(skillDoc)},
+	})
+	require.NoError(t, err)
+
+	wsDir, _ := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, os.WriteFile(filepath.Join(wsDir, "main.go"), []byte("package main\n"+strings.Repeat("// line\n", 505)), 0o644))
+	ws, err := OpenWorkspace(WorkspaceOptions{Dir: wsDir})
+	require.NoError(t, err)
+	t.Cleanup(func() { ws.Close() })
+
+	policy := config.DefaultConfig().Skills.Policy
+	hooks, _ := approverHooks(true)
+	runner := NewSkillScripts(prov, policy, ws, hooks, nil, ScriptBoxConfig{})
+
+	t.Run("success", func(t *testing.T) {
+		out := runner.Run(context.Background(), RunSkillScriptInput{Skill: "builtin-audit", Script: "go-audit"})
+		require.Empty(t, out.Error)
+		assert.Equal(t, 0, out.ExitCode)
+		assert.Equal(t, "builtin", out.Sandbox)
+		assert.Contains(t, out.Stdout, `"analyzer":"go.audit"`)
+		assert.Contains(t, out.Stdout, `"monolithic-file"`)
+	})
+
+	t.Run("bad entry_point", func(t *testing.T) {
+		out := runner.Run(context.Background(), RunSkillScriptInput{Skill: "builtin-audit", Script: "bad-entry"})
+		assert.Equal(t, 1, out.ExitCode)
+		assert.Equal(t, "builtin", out.Sandbox)
+		assert.Contains(t, out.Error, "unknown builtin entry_point")
+	})
+
+	t.Run("timeout", func(t *testing.T) {
+		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		defer cancel()
+		out := runner.Run(ctx, RunSkillScriptInput{Skill: "builtin-audit", Script: "go-audit"})
+		assert.Equal(t, 1, out.ExitCode)
+		assert.True(t, out.TimedOut)
+		assert.NotEmpty(t, out.Error)
+	})
+}
+
+func TestBuiltinLanguageSkillsAuditEndToEnd(t *testing.T) {
+	prov, err := skills.NewProvider()
+	require.NoError(t, err)
+
+	wsDir, _ := filepath.EvalSymlinks(t.TempDir())
+	for name, body := range map[string]string{
+		"main.go":          "package main\nfunc main() {}\n",
+		"app.py":           "def hello() -> str:\n    return 'hi'\n",
+		"index.ts":         "export function greet(name: string): string { return name; }\n",
+		"Button.tsx":       "export function Button() { return <button type='button'>Save</button>; }\n",
+		"queries/list.sql": "SELECT id FROM users ORDER BY id LIMIT 10;\n",
+	} {
+		p := filepath.Join(wsDir, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
+		require.NoError(t, os.WriteFile(p, []byte(body), 0o644))
+	}
+	ws, err := OpenWorkspace(WorkspaceOptions{Dir: wsDir})
+	require.NoError(t, err)
+	t.Cleanup(func() { ws.Close() })
+
+	hooks, _ := approverHooks(true)
+	runner := NewSkillScripts(prov, config.DefaultConfig().Skills.Policy, ws, hooks, nil, ScriptBoxConfig{})
+
+	for skillName, wantAnalyzer := range map[string]string{
+		"go":         "go.audit",
+		"python":     "python.audit",
+		"typescript": "typescript.audit",
+		"react":      "react.audit",
+		"sql":        "sql.audit",
+	} {
+		t.Run(skillName, func(t *testing.T) {
+			out := runner.Run(context.Background(), RunSkillScriptInput{Skill: skillName, Script: "audit"})
+			require.Empty(t, out.Error, "%+v", out)
+			assert.Equal(t, 0, out.ExitCode)
+			assert.Equal(t, "builtin", out.Sandbox)
+			assert.Contains(t, out.Stdout, `"`+wantAnalyzer+`"`)
 		})
 	}
 }

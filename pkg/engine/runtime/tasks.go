@@ -350,6 +350,9 @@ func (e *Engine) StartTask(ctx context.Context, agentName, prompt, isolation str
 
 	go func() {
 		defer stopTimer()
+		if pm := e.toolReg.Processes(); pm != nil {
+			defer pm.TurnStarted(st.sessionID)()
+		}
 		if isolated != nil {
 			defer isolated.Close()
 		}
@@ -646,7 +649,7 @@ func (e *Engine) worktreeTools(id string) (*tools.Registry, worktree.Worktree, e
 	cfg.Tools.WorkspaceDir = w.Path
 	cfg.MCP.Servers = nil
 	cfg.Hooks = config.HooksConfig{}
-	reg, err := tools.NewRegistry(&cfg, e.agentReg, e.skillProv)
+	reg, err := tools.NewRegistryWithOptions(&cfg, e.agentReg, e.skillProv, tools.WithSharedProcesses(e.toolReg.Processes()))
 	if err != nil {
 		if _, rerr := worktree.Remove(e.toolReg.Workspace().Dir(), w.Name, true); rerr != nil {
 			err = errors.Join(err, fmt.Errorf("removing worktree %s: %w", w.Name, rerr))

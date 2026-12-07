@@ -5,6 +5,8 @@ weight: 55
 
 What each release of Blitz brings, beyond the change list on [GitHub's releases page](https://github.com/retail-cortex/blitz/releases).
 
+- [Blitz 1.4.1](blitz-1.4.1.md): native pure-Go workspace knowledge graph & Hybrid GraphRAG (`graph_workspace`, `/graph`, `blitz graph`), Type 3 built-in skills with `skillaudit` analyzers and LSP `outline`, unified monorepo exclusions, engine memory/isolation hardening, and fixed Linux sandbox scan-limit warnings.
+- [Blitz 1.4.0](blitz-1.4.0.md): opt-in model tiering and hub-and-spoke escalation (`/tiers`, `[tiers]`), dynamic thinking effort, optional edge compression and diff review, and ACP/optimizer hardening.
 - [Blitz 1.3.7](blitz-1.3.7.md): an experimental optimizer for each conversation (`/optimize`, in the terminal and the desktop app) leaves filler out of prompts and noise out of tool output, while the conversation keeps everything.
 - [Blitz 1.3.6](blitz-1.3.6.md): Google Antigravity and Claude Code via Agent Client Protocol (ACP), intelligent service restart change detection, and faster file scanning ignoring build artifacts.
 - [Blitz 1.3.5](blitz-1.3.5.md): agents search first with ready-to-read line windows and 500-line file reads, local commands stay on your computer instead of a cloud container, Claude caches tool schemas, and the status bar's cost and context meter update live as a turn runs and stay accurate when the auto reviewer runs.

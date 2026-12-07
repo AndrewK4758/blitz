@@ -24,6 +24,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/retail-cortex/blitz/pkg/engine/ignore"
 	"github.com/retail-cortex/blitz/pkg/textutil"
 	"google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/tool"
@@ -36,37 +37,9 @@ const (
 	grepMaxLineContent = 500             // bytes of a matching line returned to the model
 )
 
-// grepSkipDirs are directory names never descended into (in addition to dot-dirs).
-var grepSkipDirs = map[string]bool{
-	"node_modules":   true,
-	"vendor":         true,
-	"target":         true,
-	"build":          true,
-	"dist":           true,
-	"out":            true,
-	"__pycache__":    true,
-	".venv":          true,
-	"venv":           true,
-	"env":            true,
-	".tox":           true,
-	".cache":         true,
-	".pytest_cache":  true,
-	".mypy_cache":    true,
-	".ruff_cache":    true,
-	".gradle":        true,
-	".next":          true,
-	".nuxt":          true,
-	"coverage":       true,
-	".terraform":     true,
-	"bazel-out":      true,
-	"bazel-bin":      true,
-	"bazel-testlogs": true,
-	"bazel-blitz":    true,
-}
-
 // isGrepSkip reports whether a directory name should be skipped by file tools.
 func isGrepSkip(name string) bool {
-	return grepSkipDirs[name] || strings.HasPrefix(name, "bazel-") || strings.HasPrefix(name, ".cache")
+	return ignore.IsCacheOrClutterDir(name)
 }
 
 // GrepMatch holds a single search match.

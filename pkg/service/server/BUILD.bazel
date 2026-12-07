@@ -136,6 +136,7 @@ go_test(
         "files_test.go",
         "git_test.go",
         "globalconnectors_test.go",
+        "graph_test.go",
         "guardrails_test.go",
         "handlers_test.go",
         "health_test.go",

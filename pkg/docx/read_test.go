@@ -116,3 +116,27 @@ func TestParaAndTable(t *testing.T) {
 	assert.Equal(t, "| a | b |\n| --- | --- |\n| c\\|d |  |", tableMarkdown([][]string{{"a", "b"}, {"c|d"}}))
 	assert.Equal(t, "", tableMarkdown(nil))
 }
+
+func TestToMarkdownHyperlinks(t *testing.T) {
+	var b bytes.Buffer
+	z := zip.NewWriter(&b)
+	add := func(name, body string) {
+		f, err := z.Create(name)
+		require.NoError(t, err)
+		_, err = f.Write([]byte(body))
+		require.NoError(t, err)
+	}
+	add("word/_rels/document.xml.rels", `<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="../data/sales.csv" TargetMode="External"/>
+</Relationships>`)
+	add("word/document.xml", `<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>
+<w:p><w:r><w:t>See </w:t></w:r><w:hyperlink r:id="rId1"><w:r><w:t>sales data</w:t></w:r></w:hyperlink><w:r><w:t>.</w:t></w:r></w:p>
+</w:body></w:document>`)
+	require.NoError(t, z.Close())
+
+	md, err := ToMarkdown(b.Bytes())
+	require.NoError(t, err)
+	assert.Equal(t, "See [sales data](../data/sales.csv).", strings.TrimSpace(md))
+}

@@ -176,7 +176,35 @@ func (s *Server) runningProcesses(dir string) []*pb.WorkspaceProcess {
 // watchProcessesEvery is how often WatchProcesses looks for a change.
 var watchProcessesEvery = 2 * time.Second
 
+func (s *Server) subscribeProcWatchers() (<-chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	s.procWatchMu.Lock()
+	if s.procWatchers == nil {
+		s.procWatchers = map[chan struct{}]struct{}{}
+	}
+	s.procWatchers[ch] = struct{}{}
+	s.procWatchMu.Unlock()
+	return ch, func() {
+		s.procWatchMu.Lock()
+		delete(s.procWatchers, ch)
+		s.procWatchMu.Unlock()
+	}
+}
+
+func (s *Server) notifyProcWatchers() {
+	s.procWatchMu.Lock()
+	for ch := range s.procWatchers {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+	s.procWatchMu.Unlock()
+}
+
 func (h workspaceService) WatchProcesses(ctx context.Context, r req[pb.WatchProcessesRequest], stream *connect.ServerStream[pb.WatchProcessesResponse]) error {
+	ch, unsub := h.s.subscribeProcWatchers()
+	defer unsub()
 	last := "-" // the first list goes, empty or not
 	tick := time.NewTicker(watchProcessesEvery)
 	defer tick.Stop()
@@ -200,6 +228,7 @@ func (h workspaceService) WatchProcesses(ctx context.Context, r req[pb.WatchProc
 		case <-ctx.Done():
 			return nil
 		case <-tick.C:
+		case <-ch:
 		}
 	}
 }

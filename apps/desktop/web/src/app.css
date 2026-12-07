@@ -368,13 +368,13 @@ body.resizing iframe, body.resizing .cm-editor { pointer-events: none; }
    growing upward; the ring (above) is its border, focus and a running turn
    show on it. */
 .composer-dock { position: relative; flex: none; display: flex; background: var(--md-surface-container); border-top: 1px solid transparent; transition: box-shadow 0.2s; }
-.composer-dock .chat-column.dock { max-width: none; margin: 0; padding: 0; gap: 0; background: transparent; }
+.composer-dock .chat-column.dock { flex: 1; min-width: 0; width: 100%; max-width: none; margin: 0; padding: 0; gap: 0; background: transparent; }
 .composer-dock .composer {
-  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "att att att" "mark text bar"; align-items: end; column-gap: 10px; row-gap: 0;
+  width: 100%; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "att att att" "mark text bar"; align-items: end; column-gap: 10px; row-gap: 0;
   padding: 12px 12px 12px 16px; border: none; border-radius: 0; background: transparent; box-shadow: none;
 }
 .composer-dock .composer-mark { display: block; grid-area: mark; align-self: start; padding-top: 4px; color: var(--md-primary); font: 600 18px/22px var(--md-mono); user-select: none; }
-.composer-dock .composer textarea { grid-area: text; min-height: 30px; max-height: 33vh; max-width: 1100px; padding: 4px 0; font-size: 14px; }
+.composer-dock .composer textarea { grid-area: text; width: 100%; min-width: 0; min-height: 30px; max-height: 33vh; padding: 4px 0; font-size: 14px; }
 .composer-dock .command-menu { right: auto; width: min(760px, calc(100vw - 32px)); }
 .composer-dock .attachments { grid-area: att; padding: 2px 0 6px; }
 .composer-dock .composer-bar { grid-area: bar; flex-wrap: nowrap; gap: 2px; }
@@ -383,7 +383,7 @@ body.resizing iframe, body.resizing .cm-editor { pointer-events: none; }
 .composer-dock .composer-bar .icon-btn .icon { width: 18px; height: 18px; }
 /* Background tasks: a flat row above the input, not a card. */
 .composer-dock .tasks { border: none; border-bottom: 1px solid var(--md-outline-variant); border-radius: 0; background: transparent; box-shadow: none; padding: 6px 14px; }
-.composer textarea { border: none; outline: none; resize: none; background: transparent; color: var(--md-on-surface); font: 400 15px/22px var(--md-font); padding: 4px 0; min-height: 30px; max-height: 280px; }
+.composer textarea { width: 100%; min-width: 0; box-sizing: border-box; border: none; outline: none; resize: none; background: transparent; color: var(--md-on-surface); font: 400 15px/22px var(--md-font); padding: 4px 0; min-height: 30px; max-height: 280px; }
 .composer textarea::placeholder { color: var(--md-on-surface-variant); }
 .composer-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 /* The composer's icon buttons say what they do as soon as they're hovered:

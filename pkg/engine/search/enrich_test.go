@@ -46,6 +46,10 @@ func (f *fakeEnricher) Describe(_ context.Context, title, text string) (Descript
 	if strings.HasSuffix(title, ".csv") {
 		d.Columns = []ColumnNote{{Name: "T_degC", Intent: "water temperature"}}
 	}
+	if strings.HasSuffix(title, ".md") {
+		d.Entities = []EntityNote{{Name: "Airship", Kind: "concept"}}
+		d.Relations = []RelationNote{{Source: "Airship", Target: "Hangar", Relation: "related_to", Confidence: "INFERRED"}}
+	}
 	return d, nil
 }
 
@@ -220,4 +224,86 @@ func TestEnrichTable(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, hits, 1, "found by what a column holds")
 	assert.Equal(t, "data/bottle.csv", hits[0].Ref)
+}
+
+// Concepts stores and retrieves optional entity and relation notes for
+// enriched documents.
+func TestEnrichConcepts(t *testing.T) {
+	ctx := context.Background()
+	files := newSource("files")
+	files.set("docs/airship.md", "# Airships\nRigid airships dock in a hangar.\n", t0)
+	files.set("code/main.go", "package main\nfunc main() {}\n", t0)
+	files.set("docs/bad.md", "# Bad\nCorrupt concepts JSON.\n", t0)
+	enr := &fakeEnricher{}
+	x, err := Open(t.TempDir(), []Source{files}, nil, WithEnricher(enr, 10, nil))
+	require.NoError(t, err)
+	t.Cleanup(func() { x.Close() })
+	require.NoError(t, x.Scan(ctx))
+
+	// Exercise setAbout directly with Entities & Relations populated (and no Summary/Tags),
+	// and inject invalid JSON into docs.concepts for docs/bad.md.
+	var docID int64
+	require.NoError(t, x.db.QueryRow(`SELECT id FROM docs WHERE ref = 'code/main.go'`).Scan(&docID))
+	require.NoError(t, x.setAbout(docID, "h-direct", Description{
+		Entities:  []EntityNote{{Name: "Engine", Kind: "service"}},
+		Relations: []RelationNote{{Source: "Engine", Target: "Index", Relation: "calls", Confidence: "EXTRACTED"}},
+	}))
+
+	_, err = x.db.Exec(`UPDATE docs SET concepts = '{not-json' WHERE ref = 'docs/bad.md'`)
+	require.NoError(t, err)
+
+	cases := []struct {
+		name     string
+		source   string
+		ref      string
+		wantEnts []EntityNote
+		wantRels []RelationNote
+		wantErr  bool
+	}{
+		{
+			name:     "found via enricher",
+			source:   "files",
+			ref:      "docs/airship.md",
+			wantEnts: []EntityNote{{Name: "Airship", Kind: "concept"}},
+			wantRels: []RelationNote{{Source: "Airship", Target: "Hangar", Relation: "related_to", Confidence: "INFERRED"}},
+		},
+		{
+			name:     "found via setAbout with entities and relations",
+			source:   "files",
+			ref:      "code/main.go",
+			wantEnts: []EntityNote{{Name: "Engine", Kind: "service"}},
+			wantRels: []RelationNote{{Source: "Engine", Target: "Index", Relation: "calls", Confidence: "EXTRACTED"}},
+		},
+		{
+			name:   "not found",
+			source: "files",
+			ref:    "missing.md",
+		},
+		{
+			name:    "invalid JSON returns error",
+			source:  "files",
+			ref:     "docs/bad.md",
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ents, rels, err := x.Concepts(ctx, tc.source, tc.ref)
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantEnts, ents)
+			assert.Equal(t, tc.wantRels, rels)
+		})
+	}
+
+	// Empty concepts column returns nil, nil, nil.
+	require.NoError(t, x.setAbout(docID, "h-empty", Description{}))
+	ents, rels, err := x.Concepts(ctx, "files", "code/main.go")
+	require.NoError(t, err)
+	assert.Nil(t, ents)
+	assert.Nil(t, rels)
 }

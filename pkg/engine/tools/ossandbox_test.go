@@ -105,6 +105,29 @@ func TestRegistryFailsClosedWhenSandboxRequired(t *testing.T) {
 	assert.Error(t, err, "expected error for missing allowed path")
 }
 
+// NewRegistry passes only workspace roots in ScanDirs, excluding scratch/cache
+// writable dirs (such as ~/.cache and /tmp).
+func TestRegistrySetsScanDirsToWorkspaceRoots(t *testing.T) {
+	orig := platformSandbox
+	t.Cleanup(func() { platformSandbox = orig })
+	var gotSpec OSSandboxSpec
+	platformSandbox = func(spec OSSandboxSpec) (sandboxWrapper, error) {
+		gotSpec = spec
+		return prefixWrapper("sbx"), nil
+	}
+
+	wsDir := t.TempDir()
+	cfg := config.DefaultConfig()
+	cfg.Tools.WorkspaceDir = wsDir
+	cfg.Sandbox.Shell = "required"
+	reg, err := NewRegistry(cfg, nil, nil)
+	require.NoError(t, err)
+	defer reg.Close()
+
+	assert.Equal(t, reg.Workspace().RootDirs(), gotSpec.ScanDirs)
+	assert.Greater(t, len(gotSpec.WritableDirs), len(gotSpec.ScanDirs), "WritableDirs includes DefaultShellWritableDirs")
+}
+
 // TestOSSandboxEnforcement runs real commands under the platform sandbox
 // (Seatbelt on macOS, bubblewrap on Linux) and is skipped where none works.
 func TestOSSandboxEnforcement(t *testing.T) {

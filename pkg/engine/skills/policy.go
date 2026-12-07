@@ -140,7 +140,11 @@ func Evaluate(s *Skill, p config.SkillPolicy) Evaluation {
 
 	for _, sc := range s.Scripts {
 		v := ScriptVerdict{Name: sc.Name, Dependencies: sc.Dependencies, Reasons: slices.Clone(ev.Blocked)}
-		if !slices.ContainsFunc(p.Languages, func(l string) bool { return strings.EqualFold(l, string(sc.Language)) }) {
+		if sc.Language == LanguageBuiltin {
+			if s.HostDir() != "" {
+				v.Reasons = append(v.Reasons, "builtin scripts are only available to built-in skills")
+			}
+		} else if !slices.ContainsFunc(p.Languages, func(l string) bool { return strings.EqualFold(l, string(sc.Language)) }) {
 			v.Reasons = append(v.Reasons, fmt.Sprintf("language %q isn't in skills.policy.languages", orNone(string(sc.Language))))
 		}
 		if r := platformReason(sc.Language, goos); r != "" {

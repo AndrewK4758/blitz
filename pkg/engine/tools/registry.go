@@ -53,20 +53,21 @@ type Registry struct {
 	workspace *Workspace
 	// orgActive is whether the settings connect to an organization: unsafe
 	// mode isn't offered then (APR-14e).
-	orgActive    bool
-	hooks        *Hooks
-	processes    *ProcessManager
-	policy       *CommandPolicy
-	exec         *ExecEnv
-	checkpoints  *Checkpoints
-	mcp          *MCPManager
-	scripts      *ScriptHooks
-	images       *images.Store
-	imageOpts    images.Options
-	skillScripts *SkillScripts // nil: skills disabled
-	searcher     *webSearcher  // nil: no search provider configured
-	searchErr    error         // why the configured provider can't be used
-	fetch        bool          // web_fetch is available
+	orgActive       bool
+	hooks           *Hooks
+	processes       *ProcessManager
+	sharedProcesses bool
+	policy          *CommandPolicy
+	exec            *ExecEnv
+	checkpoints     *Checkpoints
+	mcp             *MCPManager
+	scripts         *ScriptHooks
+	images          *images.Store
+	imageOpts       images.Options
+	skillScripts    *SkillScripts // nil: skills disabled
+	searcher        *webSearcher  // nil: no search provider configured
+	searchErr       error         // why the configured provider can't be used
+	fetch           bool          // web_fetch is available
 	// web is the web settings, for workflows' calls (spec_043_workflows).
 	web   WebFetchConfig
 	webOn bool
@@ -103,6 +104,7 @@ type Registry struct {
 	// workspaceSearch searches the workspace (nil: search off); notesMu
 	// guards it.
 	workspaceSearch Searcher
+	workspaceGraph  Grapher
 	// jobs makes and lists the workspace's jobs (create_job, list_jobs);
 	// nil: off. evidenceMu guards it.
 	jobs Jobs
@@ -221,9 +223,37 @@ func (r *Registry) ModeNote() error { return r.modeNote }
 // disk, so they last only as long as this process, or nil.
 func (r *Registry) CheckpointsErr() error { return r.checkpointsErr }
 
+// RegistryOption configures optional behavior when building a Registry.
+type RegistryOption func(*registryOptions)
+
+type registryOptions struct {
+	sharedProcesses *ProcessManager
+}
+
+// WithSharedProcesses shares pm with the constructed Registry (e.g. for an
+// isolated worktree sub-agent) instead of creating a private ProcessManager;
+// Registry.Close will not shut pm down.
+func WithSharedProcesses(pm *ProcessManager) RegistryOption {
+	return func(o *registryOptions) {
+		o.sharedProcesses = pm
+	}
+}
+
 // NewRegistry initializes all standard Blitz tools. Call Close when done
 // to stop background processes and release the workspace handle.
 func NewRegistry(cfg *config.Config, agentReg *agents.Registry, skillProv *skills.Provider) (*Registry, error) {
+	return NewRegistryWithOptions(cfg, agentReg, skillProv)
+}
+
+// NewRegistryWithOptions initializes all standard Blitz tools with optional
+// overrides such as a shared ProcessManager.
+func NewRegistryWithOptions(cfg *config.Config, agentReg *agents.Registry, skillProv *skills.Provider, opts ...RegistryOption) (*Registry, error) {
+	var o registryOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&o)
+		}
+	}
 	sb := cfg.Sandbox
 	rules, err := NewPermissionRules(cfg.Permissions, "config")
 	if err != nil {
@@ -286,6 +316,7 @@ func NewRegistry(cfg *config.Config, agentReg *agents.Registry, skillProv *skill
 		Mode:         ShellSandboxMode(sb.Shell),
 		WritableDirs: writable,
 		ReadOnlyDirs: append(ws.ReadOnlyDirs(), lspDriverDirs()...),
+		ScanDirs:     ws.RootDirs(),
 		Blocked:      ws.Blocked(),
 		AllowNetwork: sb.AllowNetwork,
 	})
@@ -329,6 +360,13 @@ func NewRegistry(cfg *config.Config, agentReg *agents.Registry, skillProv *skill
 		}
 	}
 
+	pm := o.sharedProcesses
+	sharedPM := pm != nil
+	if pm == nil {
+		pm = NewProcessManager(0, cfg.Tools.BackgroundProcessDuration())
+		pm.exec = env
+		pm.SetLimits(ProcessLimitsFrom(cfg.Processes))
+	}
 	r := &Registry{
 		tools:     make(map[string]tool.Tool),
 		workspace: ws,
@@ -336,15 +374,14 @@ func NewRegistry(cfg *config.Config, agentReg *agents.Registry, skillProv *skill
 			Mode:                mode,
 			AutoApproveCommands: cfg.Tools.AutoApproveCommands,
 		}),
-		modeNote:  modeNote,
-		orgActive: orgActive,
-		rules:     rules,
-		processes: NewProcessManager(0, cfg.Tools.BackgroundProcessDuration()),
-		policy:    policy,
-		exec:      env,
+		modeNote:        modeNote,
+		orgActive:       orgActive,
+		rules:           rules,
+		processes:       pm,
+		sharedProcesses: sharedPM,
+		policy:          policy,
+		exec:            env,
 	}
-	r.processes.exec = env
-	r.processes.SetLimits(ProcessLimitsFrom(cfg.Processes))
 	r.hooks.SetRules(rules)
 	policy.SetRules(rules)
 
@@ -567,6 +604,10 @@ func NewRegistry(cfg *config.Config, agentReg *agents.Registry, skillProv *skill
 		r.Close()
 		return nil, fmt.Errorf("failed to create the search_workspace tool: %w", err)
 	}
+	if r.tools["graph_workspace"], err = NewGraphWorkspaceTool(r); err != nil {
+		r.Close()
+		return nil, fmt.Errorf("failed to create the graph_workspace tool: %w", err)
+	}
 	r.tools["remember"], err = NewRememberTool(r)
 	if err != nil {
 		r.Close()
@@ -706,7 +747,9 @@ func (r *Registry) ShellSandbox() *OSSandbox { return r.exec.Sandbox }
 // Close kills background processes and MCP servers and releases the workspace root.
 func (r *Registry) Close() error {
 	r.scripts.Close() // let queued post_tool hooks finish first
-	r.processes.Shutdown()
+	if !r.sharedProcesses {
+		r.processes.Shutdown()
+	}
 	r.mcp.Close()
 	r.browser.close()
 	if r.lsp != nil {

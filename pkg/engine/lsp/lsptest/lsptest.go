@@ -138,6 +138,14 @@ func Serve(in io.Reader, out io.Writer) {
 			}})
 		case "workspace/symbol":
 			reply([]any{map[string]any{"name": "Foo", "kind": 12, "containerName": "main", "location": loc(1, 5)}})
+		case "textDocument/documentSymbol":
+			reply([]any{map[string]any{
+				"name":           "Foo",
+				"detail":         "func()",
+				"kind":           12,
+				"range":          loc(1, 0)["range"],
+				"selectionRange": loc(1, 5)["range"],
+			}})
 		case "shutdown":
 			reply(nil)
 		case "exit":

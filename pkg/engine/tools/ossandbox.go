@@ -45,6 +45,10 @@ type OSSandboxSpec struct {
 	Mode         ShellSandboxMode
 	WritableDirs []string // canonical absolute directories
 	ReadOnlyDirs []string // never writable, even when inside a writable dir
+	// ScanDirs are the directories walked on Linux to discover relative or
+	// bare-name blocked paths (e.g. workspace roots). When nil, WritableDirs
+	// + ReadOnlyDirs are scanned.
+	ScanDirs     []string
 	Blocked      *PathMatcher
 	AllowNetwork bool
 
@@ -52,6 +56,14 @@ type OSSandboxSpec struct {
 	// one after another (a skill script box, one per run): the platform
 	// is probed once, and bubblewrap's blocked-path scan is reused.
 	shared *sharedSandbox
+}
+
+// scanRoots returns the directories to walk for blocked-path discovery.
+func (s OSSandboxSpec) scanRoots() []string {
+	if s.ScanDirs != nil {
+		return slices.Clone(s.ScanDirs)
+	}
+	return append(slices.Clone(s.WritableDirs), s.ReadOnlyDirs...)
 }
 
 // sharedSandbox is what sandboxes built for the same caller share.

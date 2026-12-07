@@ -96,12 +96,3 @@ func existing(dirs []string) []string {
 	}
 	return out
 }
-
-func expandHomePattern(p string) string {
-	if p == "~" || strings.HasPrefix(p, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			return filepath.Join(home, p[1:])
-		}
-	}
-	return p
-}

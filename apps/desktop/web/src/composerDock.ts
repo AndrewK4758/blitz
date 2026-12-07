@@ -31,3 +31,14 @@ export const focusComposerEvent = "blitz:focus-composer";
 export function isFocusComposerKey(e: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">): boolean {
   return (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "l";
 }
+
+const interactiveComposerSelector = 'button, a, input, select, textarea, [role="option"], [role="button"], .attachment.clickable, .key-hint, .command-menu';
+
+/**
+ * Whether pressing on target inside `.composer` should move focus to its
+ * textarea (empty padding, prompt mark, or non-interactive whitespace).
+ */
+export function shouldFocusComposerTarget(target: { closest?: (selector: string) => unknown } | null): boolean {
+  if (!target || typeof target.closest !== "function") return false;
+  return !target.closest(interactiveComposerSelector);
+}

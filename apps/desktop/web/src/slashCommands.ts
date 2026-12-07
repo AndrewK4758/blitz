@@ -688,6 +688,40 @@ export const builtinCommands: Builtin[] = [
     },
   },
   {
+    name: "graph",
+    args: "[overview|query|neighbors|path|community] [args]",
+    group: "work",
+    describe: "help.graph",
+    async run(c) {
+      const tokens = words(c.args);
+      let operation = "overview";
+      let query = "";
+      let target = "";
+      let communityId = 0;
+      if (tokens.length > 0) {
+        const [first, ...rest] = tokens;
+        if (first === "overview" || first === "query" || first === "neighbors" || first === "path" || first === "community") {
+          operation = first;
+          if (first === "path") {
+            query = rest[0] ?? "";
+            target = rest.slice(1).join(" ");
+          } else if (first === "community") {
+            const id = Number(rest[0] ?? "0");
+            if (!Number.isInteger(id) || id < 0) return c.usage();
+            communityId = id;
+          } else {
+            query = rest.join(" ");
+          }
+        } else {
+          operation = "query";
+          query = tokens.join(" ");
+        }
+      }
+      const r = await workspaces.queryGraph({ workspace: c.dir, operation, query, target, communityId });
+      c.say(r.text || r.summary || t("graph.summary", { summary: r.summary }), "info", true);
+    },
+  },
+  {
     name: "loop",
     args: "[<interval> <prompt>|stop <n>]",
     group: "work",

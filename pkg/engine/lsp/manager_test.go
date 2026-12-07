@@ -96,6 +96,12 @@ func testManager(t *testing.T, launch lsp.Launcher) {
 	require.Len(t, syms, 1)
 	assert.Equal(t, "function", syms[0].Kind)
 	assert.Equal(t, "main", syms[0].Container)
+	outline, err := m.DocumentSymbols(ctx, src)
+	require.NoError(t, err)
+	require.Len(t, outline, 1)
+	assert.Equal(t, "Foo", outline[0].Name)
+	assert.Equal(t, "function", outline[0].Kind)
+	assert.Equal(t, 2, outline[0].StartLine)
 
 	// The file changes on disk: its new content goes to the server.
 	require.NoError(t, os.WriteFile(src, []byte("package main // fixed\n"), 0o644))
@@ -141,6 +147,10 @@ func TestGopls(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, diags, "a mismatched type")
 	fmt.Println(diags[0].Message)
+	outline, err := m.DocumentSymbols(ctx, src)
+	require.NoError(t, err)
+	require.NotEmpty(t, outline)
+	assert.Equal(t, "Answer", outline[0].Name)
 }
 
 type osProcess struct {

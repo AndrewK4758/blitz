@@ -34,6 +34,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/retail-cortex/blitz/pkg/docx"
+	pkgignore "github.com/retail-cortex/blitz/pkg/engine/ignore"
 	"github.com/retail-cortex/blitz/pkg/engine/tools"
 )
 
@@ -124,30 +125,15 @@ const (
 // search's scan); a variable for tests.
 var maxWalked = 50000
 
-// clutterDirs are folders of dependencies, builds and caches, left out
-// of file listings and search index scans.
-var clutterDirs = map[string]bool{
-	"node_modules": true, "vendor": true, "target": true, "build": true, "dist": true, "out": true,
-	"__pycache__": true, ".venv": true, "venv": true, "env": true, ".tox": true, ".cache": true,
-	".mypy_cache": true, ".pytest_cache": true, ".ruff_cache": true, ".gradle": true, ".next": true,
-	".nuxt": true, "coverage": true, ".terraform": true, "bazel-out": true, "bazel-bin": true,
-	"bazel-testlogs": true, "bazel-blitz": true,
-}
-
 // isClutterDir reports whether name is a dependency, build or cache folder,
 // or a bazel-* symlink/directory.
 func isClutterDir(name string) bool {
-	return clutterDirs[name] || strings.HasPrefix(name, "bazel-") || strings.HasPrefix(name, ".cache")
+	return pkgignore.IsCacheOrClutterDir(name)
 }
 
 // isClutterPath reports whether p, or any folder in its path, is a clutter directory.
 func isClutterPath(p string) bool {
-	for _, seg := range strings.Split(p, "/") {
-		if isClutterDir(seg) {
-			return true
-		}
-	}
-	return false
+	return pkgignore.IsCacheOrClutterPath(p)
 }
 
 // FileVersion is the version of content: its SHA-256.

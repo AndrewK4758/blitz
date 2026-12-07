@@ -740,13 +740,24 @@ func TestSetSearchValues(t *testing.T) {
 		"search.enrich":             "true",
 		"search.enrich_model":       "gemini/gemini-3.8-flash",
 		"search.enrich_daily_limit": "50",
+		"search.graph":              "false",
+		"search.graph_max_nodes":    "12000",
 	} {
 		_, err := SetValue("", ws, key, value)
 		require.NoError(t, err, key)
 	}
 	cfg, err := LoadWorkspace("", ws)
 	require.NoError(t, err)
-	assert.Equal(t, SearchConfig{Enabled: false, Sources: []string{"files", "chats"}, EmbeddingModel: "ollama/nomic-embed-text", Enrich: true, EnrichModel: "gemini/gemini-3.8-flash", EnrichDailyLimit: 50}, cfg.Search)
+	assert.Equal(t, SearchConfig{
+		Enabled:          false,
+		Sources:          []string{"files", "chats"},
+		EmbeddingModel:   "ollama/nomic-embed-text",
+		Enrich:           true,
+		EnrichModel:      "gemini/gemini-3.8-flash",
+		EnrichDailyLimit: 50,
+		Graph:            false,
+		GraphMaxNodes:    12000,
+	}, cfg.Search)
 
 	for _, bad := range [][2]string{
 		{"search.enabled", "maybe"},
@@ -754,15 +765,24 @@ func TestSetSearchValues(t *testing.T) {
 		{"search.enrich_daily_limit", "lots"},
 		{"search.sources", "files, email"},
 		{"search.sources", " , "},
+		{"search.graph", "maybe"},
+		{"search.graph_max_nodes", "-1"},
+		{"search.graph_max_nodes", "lots"},
 	} {
 		_, err := SetValue("", ws, bad[0], bad[1])
 		assert.Error(t, err, "%s = %q", bad[0], bad[1])
 	}
 	_, err = SetValue("", ws, "search.enabled", "")
 	require.NoError(t, err)
+	_, err = SetValue("", ws, "search.graph", "")
+	require.NoError(t, err)
+	_, err = SetValue("", ws, "search.graph_max_nodes", "")
+	require.NoError(t, err)
 	cfg, err = LoadWorkspace("", ws)
 	require.NoError(t, err)
 	assert.True(t, cfg.Search.Enabled, "back to the default")
+	assert.True(t, cfg.Search.Graph, "back to the default")
+	assert.Equal(t, 50000, cfg.Search.GraphMaxNodes, "back to the default")
 }
 
 // The global worker limits are set with their types (a count, dollars, a

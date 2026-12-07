@@ -1,8 +1,8 @@
 ---
 name: python
-description: Write and change Python code idiomatically (typing, errors, structure, pytest, ruff), following the project's own tools and conventions first; new projects use python-uv
+description: Write and change Python code cleanly (modular modules, LSP/pyright AST navigation, typing, DRY/KISS helper reuse, pytest parameterization, ruff); new projects use python-uv
 tags: [python, development]
-version: "1.0.0"
+version: "2.0.0"
 author: "Blitz"
 category: development
 agents: [blitz, coder]
@@ -11,26 +11,33 @@ trigger_phrases:
   - change the python code
   - fix the python tests
   - add a python module
+execution_hints:
+  hitl_tier: TIER_1_AUTO_READ
+scripts:
+  - name: audit
+    description: Analyze Python files for monolithic modules, deep nesting, bare excepts, repeated long strings (DRY), and brute-force test branching
+    language: builtin
+    entry_point: python.audit
 ---
 # Python
 
-## 1. Look first
+## 1. Look first (`lsp` AST & project setup)
 
-Read `pyproject.toml` (the Python version, the dependencies, `[tool.*]` settings), the lock file (`uv.lock`, `poetry.lock`, `requirements*.txt`) and the module you're changing. Use the project's tools: with `uv.lock`, run everything through `uv run`; with Poetry, `poetry run`; otherwise the virtual environment it documents. Never `pip install` into the system Python. Starting a new project: activate `python-uv` instead.
+- Read `pyproject.toml` (Python version, dependencies, `[tool.*]` settings) and the lock file (`uv.lock`, `poetry.lock`, `requirements*.txt`). Always run via the project's environment (`uv run`, `poetry run`, or documented venv); never `pip install` into system Python. For a new project, activate `python-uv` instead.
+- **Navigate with `lsp` (`pyright`) first:** use `lsp` `outline` to inspect classes, functions, and line ranges before reading large files; use `symbols`, `definition`, and `references` to reuse existing utilities. Fall back to `search_workspace`/`grep` if `pyright` isn't available.
+- Read `references/architecture.md` (`read_skill_file`) when structuring or refactoring modules; read `references/testing.md` when writing or fixing tests.
 
-## 2. Write it
+## 2. Write it cleanly
 
-- **Types:** annotate public functions and anything non-obvious, in the syntax of the project's version (`list[str]`, `X | None` from 3.10). Prefer `dataclasses` (or the project's pydantic/attrs) to dicts that carry structure.
-- **Structure:** modules by what they provide; no logic at import time; an entry point behind `if __name__ == "__main__":` or `[project.scripts]`. Keep functions small and pure where you can; pass dependencies in rather than reaching for globals.
-- **Errors:** raise specific exceptions (built-in or the package's own, subclassing one base); catch only what you can handle, never a bare `except:`; chain with `raise … from err`. Use `with` for files, locks and connections.
-- **Idiom:** comprehensions over `map`/`filter` with lambdas; `pathlib.Path` over `os.path`; f-strings; `enumerate` and `zip` over index arithmetic; `logging` (with the module's logger) over `print` in library code.
-- **Async:** only where the project already is; never block the event loop with sync I/O inside `async def`.
-- **Data work:** in notebooks and pandas code, keep cells re-runnable from the top, vectorise rather than loop over rows, and pin the random seed where results matter.
+- **Modular files & flat functions:** organize modules by domain responsibility (~300–450 lines max per file); keep functions small, pure where possible, and flat with early returns.
+- **DRY & KISS:** reuse stdlib (`pathlib`, `functools`, `itertools`, `textwrap`) and existing project helpers; extract shared functions, constants, or template files instead of repeating call sequences or long inline strings/SQL.
+- **Idiomatic Python:** annotate public signatures (`list[str]`, `X | None`), use `dataclasses`/Pydantic for structured data, raise specific chained exceptions (`raise ... from err`), never bare `except:`, use `with` for resources and `logging` over `print` in libraries.
 
-## 3. Test it
+## 3. Test & Audit
 
-Tests in `tests/` (`test_<module>.py`) with pytest: plain `assert`, fixtures for setup, `@pytest.mark.parametrize` for cases, `tmp_path` and `monkeypatch` rather than touching real files or the environment.
+- Use `pytest` with `@pytest.mark.parametrize`, `pytest.raises(..., match=...)`, reusable `@pytest.fixture` factories, `tmp_path`, and `monkeypatch`—avoid `if`/`else` branching inside test bodies. See `references/testing.md`.
+- Run `run_skill_script` (`skill: "python", script: "audit"`, optional `args: ["<dir>"]`) when reviewing or refactoring Python code.
 
 ## 4. Check it
 
-Before saying it's done: the tests pass (`uv run pytest`, or the project's command), the linter and formatter are clean (`ruff check` and `ruff format --check`, or what the project uses), and the type checker passes if the project has one (mypy, pyright). Say what you ran.
+Before saying it's done: tests pass (`uv run pytest` or project runner), linter and formatter are clean (`ruff check` and `ruff format --check`), `lsp` `diagnostics` is clean, and the type checker (`mypy`/`pyright`) passes if configured.

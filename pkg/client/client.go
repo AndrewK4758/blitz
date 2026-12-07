@@ -1234,6 +1234,109 @@ func (r *Remote) Search(ctx context.Context, q api.SearchQuery) (api.SearchResul
 	return out, nil
 }
 
+// QueryGraph queries the workspace's knowledge graph (WorkspaceService.QueryGraph).
+func (r *Remote) QueryGraph(ctx context.Context, q api.GraphQuery) (api.GraphResult, error) {
+	res, err := r.workspaces.QueryGraph(ctx, connect.NewRequest(&pb.QueryGraphRequest{
+		Workspace:   r.dir,
+		Operation:   q.Operation,
+		Query:       q.Query,
+		Target:      q.Target,
+		Relation:    q.Relation,
+		Mode:        q.Mode,
+		Depth:       int32(q.Depth),
+		CommunityId: int32(q.CommunityID),
+		TokenBudget: int32(q.TokenBudget),
+	}))
+	if err != nil {
+		return api.GraphResult{}, fromAPI(err)
+	}
+	msg := res.Msg
+	out := api.GraphResult{
+		Operation: msg.Operation,
+		Summary:   msg.Summary,
+		Text:      msg.Text,
+		Truncated: msg.Truncated,
+	}
+	for _, n := range msg.Nodes {
+		out.Nodes = append(out.Nodes, api.GraphNode{
+			ID:        n.Id,
+			Label:     n.Label,
+			Kind:      n.Kind,
+			Source:    n.Source,
+			Ref:       n.Ref,
+			Line:      int(n.Line),
+			EndLine:   int(n.EndLine),
+			Lines:     n.Lines,
+			Community: int(n.Community),
+			Degree:    int(n.Degree),
+		})
+	}
+	for _, e := range msg.Edges {
+		out.Edges = append(out.Edges, api.GraphEdge{
+			Source:     e.Source,
+			Target:     e.Target,
+			Relation:   e.Relation,
+			Confidence: e.Confidence,
+			Weight:     e.Weight,
+		})
+	}
+	for _, hb := range msg.Hubs {
+		out.Hubs = append(out.Hubs, api.GraphHub{
+			ID:        hb.Id,
+			Label:     hb.Label,
+			Kind:      hb.Kind,
+			Ref:       hb.Ref,
+			Line:      int(hb.Line),
+			Lines:     hb.Lines,
+			Degree:    int(hb.Degree),
+			Community: int(hb.Community),
+		})
+	}
+	for _, b := range msg.Bridges {
+		out.Bridges = append(out.Bridges, api.GraphBridge{
+			ID:        b.Id,
+			Label:     b.Label,
+			Kind:      b.Kind,
+			Ref:       b.Ref,
+			Line:      int(b.Line),
+			Lines:     b.Lines,
+			Score:     b.Score,
+			Community: int(b.Community),
+		})
+	}
+	for _, s := range msg.Surprises {
+		out.Surprises = append(out.Surprises, api.GraphSurprise{
+			Source:     s.Source,
+			Target:     s.Target,
+			Relation:   s.Relation,
+			Confidence: s.Confidence,
+			Why:        s.Why,
+			Score:      s.Score,
+		})
+	}
+	for _, c := range msg.Communities {
+		out.Communities = append(out.Communities, api.GraphCommunity{
+			ID:       int(c.Id),
+			Label:    c.Label,
+			Cohesion: c.Cohesion,
+			Size:     int(c.Size),
+			TopNodes: c.TopNodes,
+		})
+	}
+	if msg.Stats != nil {
+		out.Stats = &api.GraphStats{
+			Nodes:          int(msg.Stats.Nodes),
+			Edges:          int(msg.Stats.Edges),
+			Communities:    int(msg.Stats.Communities),
+			Docs:           int(msg.Stats.Docs),
+			ExtractedEdges: int(msg.Stats.ExtractedEdges),
+			InferredEdges:  int(msg.Stats.InferredEdges),
+			AmbiguousEdges: int(msg.Stats.AmbiguousEdges),
+		}
+	}
+	return out, nil
+}
+
 // SearchStatus is how the workspace's search index is
 // (WorkspaceService.GetSearchStatus); on failure, warn is told and it's
 // the zero status.

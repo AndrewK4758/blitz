@@ -19,7 +19,7 @@ An agent starts dev servers, watchers and test runners in the background and mov
 
 ## 2. What's listed
 
-- **PR-01** Only what the agents start: the background processes of the agent's shell tool (`run_shell_command` with `background`), in every open workspace, each with the session whose turn started it. Commands the person runs (`!cmd`) and other programs aren't.
+- **PR-01** Only what the agents start: the background processes of the agent's shell tool (`run_shell_command` with `background`)—including foreground and background sub-agents and worktree-isolated tasks (`WithSharedProcesses`)—in every open workspace, each with the session whose turn started it. Commands the person runs (`!cmd`) and other programs aren't.
 
 ## 3. Health
 
@@ -31,7 +31,7 @@ An agent starts dev servers, watchers and test runners in the background and mov
 
 ## 4. The service
 
-- **PR-30** `Process` carries `session_id`, `cpu_percent`, `memory_bytes`, `measured`, `flags` and `idle_ms`. `WorkspaceService.WatchProcesses` streams the running processes of every open workspace (or one): the list at once, then again whenever one starts or ends, its flags change, or its use moves by a percent or a megabyte (looked at every 2 s); not for its running time, which a client counts.
+- **PR-30** `Process` carries `session_id`, `cpu_percent`, `memory_bytes`, `measured`, `flags` and `idle_ms`. `WorkspaceService.WatchProcesses` streams the running processes of every open workspace (or one): the list at once, then immediately whenever a process starts or exits (`ProcessManager.OnChange`), and whenever its flags change or its use moves by a percent or a megabyte (polled every 2 s); not for its running time, which a client counts.
 - **PR-31** `GetProcessOutput` with `any_session` reads one's output whichever session started it, as `KillProcess` with `any_session` stops it (EL-112): the person's own look and stop. A background process keeps the first 128 KB of its output and the latest 128 KB (`newHeadTailBuffer`), so what a long-running server says now is there.
 
 ## 5. The CLI

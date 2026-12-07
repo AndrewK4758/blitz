@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/retail-cortex/blitz/pkg/config"
 	"github.com/stretchr/testify/assert"
@@ -288,4 +289,35 @@ func TestNeedsReview(t *testing.T) {
 	assert.False(t, Evaluate(plain, p).NeedsReview, "no scripts")
 	p.Reviewed = nil
 	assert.False(t, Evaluate(s, p).NeedsReview, "no store: as before")
+}
+
+func TestBuiltinScriptPolicy(t *testing.T) {
+	doc := `---
+name: builtin-audit
+scripts:
+  - name: audit
+    language: builtin
+    entry_point: go.audit
+---
+`
+	// Built-in skill (hostDir == "") is allowed without "builtin" in policy.Languages.
+	builtinSkill, err := ParseSkillMD([]byte(doc), "builtin:builtin-audit/SKILL.md")
+	require.NoError(t, err)
+	require.Empty(t, builtinSkill.Problems)
+	builtinSkill.fsys = fstest.MapFS{
+		"builtin-audit/SKILL.md": &fstest.MapFile{Data: []byte(doc)},
+	}
+	builtinSkill.root = "builtin-audit"
+	p := defaultPolicy()
+	p.Languages = []string{"python"} // "builtin" not listed
+	ev := Evaluate(builtinSkill, p)
+	require.Len(t, ev.Scripts, 1)
+	assert.True(t, ev.Scripts[0].Allowed, "builtin skill should be allowed: %v", ev.Scripts[0].Reasons)
+
+	// Disk/external skill (hostDir != "") is rejected.
+	diskSkill := skillFrom(t, doc)
+	evDisk := Evaluate(diskSkill, p)
+	require.Len(t, evDisk.Scripts, 1)
+	assert.False(t, evDisk.Scripts[0].Allowed)
+	assert.Contains(t, strings.Join(evDisk.Scripts[0].Reasons, "; "), "builtin scripts are only available to built-in skills")
 }

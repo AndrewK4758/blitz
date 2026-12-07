@@ -112,3 +112,14 @@ describe("drop-downs", () => {
     expect(arrowResets(readFileSync(file, "utf8"))).toEqual([]);
   });
 });
+
+describe("the composer input", () => {
+  const css = readFileSync(join(dir, "app.css"), "utf8");
+  it("spans full available width in both pinned and panel modes without a 1100px cap", () => {
+    const pinnedRule = css.match(/\.composer-dock \.composer textarea\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(pinnedRule).toContain("width: 100%");
+    expect(pinnedRule).not.toMatch(/max-width:\s*1100px/);
+    const baseRule = css.match(/\n\.composer textarea\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(baseRule).toContain("width: 100%");
+  });
+});

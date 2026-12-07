@@ -19,11 +19,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"path"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/retail-cortex/blitz/pkg/engine/ignore"
 	"github.com/retail-cortex/blitz/pkg/engine/table"
 )
 
@@ -34,30 +34,12 @@ const maxEnrichBytes = 64 * 1024
 // enrichBatch is how many candidates a pass looks at a time.
 const enrichBatch = 20
 
-// generatedDirs and generatedSuffixes mark vendored and generated files,
-// which aren't described.
-var (
-	generatedDirs     = []string{"vendor", "node_modules", "third_party", "dist", "build", "generated", "gen"}
-	generatedSuffixes = []string{".pb.go", "_pb.go", ".pb.ts", "_pb.ts", ".min.js", ".min.css", ".lock", "-lock.json", ".sum"}
-)
-
-// generated reports whether a file is vendored or generated, by its path
-// or its first line's "Code generated … DO NOT EDIT".
+// generated reports whether a file is vendored, cluttered, a trace/log, or
+// generated, by its path or its first line's "Code generated … DO NOT EDIT".
 func generated(ref, head string) bool {
-	for _, seg := range strings.Split(path.Dir(ref), "/") {
-		for _, d := range generatedDirs {
-			if seg == d {
-				return true
-			}
-		}
-	}
-	for _, s := range generatedSuffixes {
-		if strings.HasSuffix(ref, s) {
-			return true
-		}
-	}
-	first, _, _ := strings.Cut(head, "\n")
-	return strings.Contains(first, "Code generated") && strings.Contains(first, "DO NOT EDIT")
+	return ignore.IsCacheOrClutterPath(ref) ||
+		ignore.IsTraceOrLogFile(ref) ||
+		ignore.IsGeneratedOrLockFile(ref, head)
 }
 
 // ErrBadDescription is an Enricher's error for a model reply it can't
@@ -185,6 +167,27 @@ func (x *Index) docText(ctx context.Context, id int64) (string, error) {
 	return b.String(), rows.Err()
 }
 
+// EntityNote is a conceptual entity extracted by an Enricher for the
+// workspace knowledge graph.
+type EntityNote struct {
+	Name string `json:"name"`
+	Kind string `json:"kind"`
+}
+
+// RelationNote is a conceptual relationship between entities extracted by
+// an Enricher for the workspace knowledge graph.
+type RelationNote struct {
+	Source     string `json:"source"`
+	Target     string `json:"target"`
+	Relation   string `json:"relation"`
+	Confidence string `json:"confidence"`
+}
+
+type conceptBlob struct {
+	Entities  []EntityNote   `json:"entities,omitempty"`
+	Relations []RelationNote `json:"relations,omitempty"`
+}
+
 // setAbout records a document's description as of hash (empty: done
 // without one).
 func (x *Index) setAbout(id int64, hash string, d Description) error {
@@ -204,7 +207,13 @@ func (x *Index) setAbout(id int64, hash string, d Description) error {
 			colText = append(colText, c.Name+": "+c.Intent)
 		}
 	}
-	if _, err := tx.Exec(`UPDATE docs SET summary = ?, tags = ?, columns = ?, meta_hash = ? WHERE id = ?`, d.Summary, joined, string(cols), hash, id); err != nil {
+	var concepts []byte
+	if len(d.Entities) > 0 || len(d.Relations) > 0 {
+		if concepts, err = json.Marshal(conceptBlob{Entities: d.Entities, Relations: d.Relations}); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`UPDATE docs SET summary = ?, tags = ?, columns = ?, concepts = ?, meta_hash = ? WHERE id = ?`, d.Summary, joined, string(cols), string(concepts), hash, id); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM about WHERE rowid = ?`, id); err != nil {
@@ -231,6 +240,24 @@ func (x *Index) Columns(ctx context.Context, source, ref string) ([]ColumnNote, 
 	}
 	var cols []ColumnNote
 	return cols, json.Unmarshal([]byte(raw), &cols)
+}
+
+// Concepts is what a model said a document's conceptual entities and
+// relationships are (none: not described, or none extracted).
+func (x *Index) Concepts(ctx context.Context, source, ref string) ([]EntityNote, []RelationNote, error) {
+	var raw string
+	err := x.db.QueryRowContext(ctx, `SELECT concepts FROM docs WHERE source = ? AND ref = ?`, source, ref).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && raw == "") {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	var blob conceptBlob
+	if err := json.Unmarshal([]byte(raw), &blob); err != nil {
+		return nil, nil, err
+	}
+	return blob.Entities, blob.Relations, nil
 }
 
 // aboutMatch is the documents whose summary or tags match, as their first

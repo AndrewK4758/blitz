@@ -146,6 +146,7 @@ beforeEach(() => {
         undo: (r) => (rec(`undo ${r.sessionId} ${r.force}`), { restored: [] }),
         getSearchStatus: () => ({ status: { enabled: true, items: { files: 12, documents: 2 }, scanning: true, unreadable: 1 } }),
         reindex: () => (rec("reindex"), {}),
+        queryGraph: (r) => (rec(`graph ${r.operation} ${r.query} ${r.target} ${r.communityId}`), { operation: r.operation, summary: "12 nodes", text: "Graph: 12 nodes" }),
       });
       service(FileService, {
         writeFile: (r) => (rec(`write ${r.path} ${r.text}`), { version: "1" }),
@@ -486,5 +487,22 @@ describe("/tiers", () => {
     expect(statusOf("/w").tiers?.enabled).toBe(true);
     await exec("/tiers off");
     expect(statusOf("/w").tiers?.enabled).toBe(false);
+  });
+});
+
+describe("/graph", () => {
+  it("queries the workspace knowledge graph", async () => {
+    const ov = await exec("/graph");
+    expect(ov.calls).toContain("graph overview   0");
+    expect(ov.said).toContain("Graph: 12 nodes");
+
+    const q = await exec("/graph QueryGraph");
+    expect(q.calls).toContain("graph query QueryGraph  0");
+
+    const p = await exec("/graph path Auth Handler");
+    expect(p.calls).toContain("graph path Auth Handler 0");
+
+    const c = await exec("/graph community 3");
+    expect(c.calls).toContain("graph community   3");
   });
 });

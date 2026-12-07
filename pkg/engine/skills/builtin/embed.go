@@ -18,7 +18,8 @@ package builtin
 
 import "embed"
 
-// FS holds the built-in skills, a folder with a SKILL.md each.
+// FS holds the built-in skills, a folder with a SKILL.md and optional
+// references/*.md files each.
 //
-//go:embed */SKILL.md
+//go:embed */SKILL.md */references/*.md
 var FS embed.FS

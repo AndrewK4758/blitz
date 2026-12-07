@@ -244,3 +244,32 @@ func TestScriptPathStaysInsideTheSkill(t *testing.T) {
 	_, err = os.Stat(filepath.Join(out, "SKILL.md"))
 	require.NoError(t, err, "CopyTo")
 }
+
+func TestBuiltinScriptValidation(t *testing.T) {
+	doc := `---
+name: audit
+scripts:
+  - name: ok
+    language: builtin
+    entry_point: go.audit
+  - name: missing-ep
+    language: builtin
+  - name: with-inline
+    language: builtin
+    entry_point: go.audit
+    inline_code: "x"
+  - name: with-rel
+    language: builtin
+    entry_point: go.audit
+    relative_path: scripts/a.py
+---
+`
+	s, err := ParseSkillMD([]byte(doc), "")
+	require.NoError(t, err)
+	assert.Equal(t, LanguageBuiltin, s.Scripts[0].Language)
+	all := strings.Join(s.Problems, "\n")
+	assert.NotContains(t, all, `script "ok"`)
+	assert.Contains(t, all, `script "missing-ep": builtin scripts need an entry_point`)
+	assert.Contains(t, all, `script "with-inline": builtin scripts must not set inline_code, storage_uri or relative_path`)
+	assert.Contains(t, all, `script "with-rel": builtin scripts must not set inline_code, storage_uri or relative_path`)
+}

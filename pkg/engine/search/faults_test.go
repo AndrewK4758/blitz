@@ -150,6 +150,7 @@ func TestClosedIndex(t *testing.T) {
 		"text":       func() error { _, err := x.docText(ctx, 1); return err },
 		"about":      func() error { return x.setAbout(1, "h", Description{Summary: "s", Tags: []string{"t"}}) },
 		"columns":    func() error { _, err := x.Columns(ctx, "files", "a.md"); return err },
+		"concepts":   func() error { _, _, err := x.Concepts(ctx, "files", "a.md"); return err },
 		"spend":      func() error { return x.spend("2026-10-03", 1) },
 		"matches":    func() error { _, err := x.aboutMatch(ctx, `"car"`, []string{"files"}, "", 5); return err },
 		"abouts":     func() error { return x.abouts(ctx, []Hit{{Source: "files", Ref: "a.md"}}) },

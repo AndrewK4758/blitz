@@ -54,6 +54,7 @@ go_test(
     deps = [
         "//pkg/config",
         "//pkg/engine",
+        "//pkg/engine/skills",
         "//pkg/enterprise/enterprisetest",
         "//pkg/plugins",
         "//pkg/secrets",

@@ -21,7 +21,6 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
-	"slices"
 )
 
 // nativeSandbox uses bubblewrap (bwrap). It probes once, since bwrap needs
@@ -49,7 +48,7 @@ func nativeSandbox(spec OSSandboxSpec) (sandboxWrapper, error) {
 	if spec.shared != nil {
 		scan = spec.shared.blockedScan(spec) // and between the caller's sandboxes
 	}
-	roots := append(slices.Clone(spec.WritableDirs), spec.ReadOnlyDirs...)
+	roots := spec.scanRoots()
 	return func(ctx context.Context, argv []string) ([]string, error) {
 		files, dirs, err := scan.expandIn(ctx, roots) // a cold scan can take seconds
 		if err != nil {

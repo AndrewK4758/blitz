@@ -32,6 +32,7 @@ import (
 	"github.com/retail-cortex/blitz/pkg/config"
 	"github.com/retail-cortex/blitz/pkg/engine/audit"
 	"github.com/retail-cortex/blitz/pkg/engine/skills"
+	"github.com/retail-cortex/blitz/pkg/engine/tools/skillaudit"
 	"google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/tool"
 	"google.golang.org/adk/v2/tool/functiontool"
@@ -144,6 +145,10 @@ func (s *SkillScripts) Run(ctx context.Context, in RunSkillScriptInput) (out Run
 	if !verdict.Allowed {
 		return fail("skills.policy doesn't allow this script: %s", strings.Join(verdict.Reasons, "; "))
 	}
+	out.Tier = ev.Tier.String()
+	if sc.Language == skills.LanguageBuiltin {
+		return s.runBuiltin(ctx, ev, verdict, skill, sc, in.Args)
+	}
 	ts := sc.Language.Node() // TypeScript and JavaScript run with node
 	// Shell, cmd and PowerShell scripts run with the system's shells: no
 	// packages, no entry point (SK-105, SK-106).
@@ -151,7 +156,6 @@ func (s *SkillScripts) Run(ctx context.Context, in RunSkillScriptInput) (out Run
 	if sc.Language != skills.LanguagePython && !ts && !shell {
 		return fail("%s scripts aren't supported", sc.Language)
 	}
-	out.Tier = ev.Tier.String()
 
 	box, err := s.Box()
 	if err != nil {
@@ -183,21 +187,8 @@ func (s *SkillScripts) Run(ctx context.Context, in RunSkillScriptInput) (out Run
 	// Approval by tier: 3 asks every time and can't be remembered. Scripts
 	// not reviewed with this content (new, changed, a registry's) are
 	// asked about each time, whatever the tier (SK-108).
-	detail := fmt.Sprintf("Run %s from skill %s (%s)%s", sc.Name, skill.Name, ev.Tier, argsNote(in.Args))
-	switch {
-	case ev.NeedsReview:
-		if err := s.hooks.Approve(ctx, api.ApprovalRequest{Tool: "run_skill_script", Kind: api.ActionCommand, MustAsk: true,
-			Detail: detail + ": its scripts are new or changed since they were reviewed (trust them in Studio › Resources › Skills)"}); err != nil {
-			return fail("%v", err)
-		}
-	case ev.Bypass:
-		s.audit(detail, "bypass")
-	case ev.Tier >= skills.Tier3MandatoryApproval:
-		if err := s.hooks.Approve(ctx, api.ApprovalRequest{Tool: "run_skill_script", Kind: api.ActionCommand, Detail: detail}); err != nil {
-			return fail("%v", err)
-		}
-	default:
-		s.audit(detail, "auto-"+strings.ToLower(ev.Tier.String()))
+	if err := s.approveRun(ctx, ev, skill, sc, in.Args); err != nil {
+		return fail("%v", err)
 	}
 
 	interp := python
@@ -361,6 +352,64 @@ func (s *SkillScripts) keepWorkspaceChanges(ctx context.Context, cp *wsCopy, ski
 
 func (s *SkillScripts) audit(detail, decision string) {
 	s.hooks.Audit().Log(audit.Entry{Kind: audit.KindApproval, Tool: "run_skill_script", Detail: detail, Decision: decision})
+}
+
+func (s *SkillScripts) approveRun(ctx context.Context, ev skills.Evaluation, skill *skills.Skill, sc skills.ScriptDefinition, args []string) error {
+	detail := fmt.Sprintf("Run %s from skill %s (%s)%s", sc.Name, skill.Name, ev.Tier, argsNote(args))
+	switch {
+	case ev.NeedsReview:
+		return s.hooks.Approve(ctx, api.ApprovalRequest{Tool: "run_skill_script", Kind: api.ActionCommand, MustAsk: true,
+			Detail: detail + ": its scripts are new or changed since they were reviewed (trust them in Studio › Resources › Skills)"})
+	case ev.Bypass:
+		s.audit(detail, "bypass")
+	case ev.Tier >= skills.Tier3MandatoryApproval:
+		return s.hooks.Approve(ctx, api.ApprovalRequest{Tool: "run_skill_script", Kind: api.ActionCommand, Detail: detail})
+	default:
+		s.audit(detail, "auto-"+strings.ToLower(ev.Tier.String()))
+	}
+	return nil
+}
+
+type wsReaderAdapter struct {
+	ws *Workspace
+}
+
+func (a wsReaderAdapter) Walk(root string, fn func(relPath string, isDir bool) error) error {
+	return a.ws.Walk(root, func(e WalkEntry) error {
+		return fn(filepath.ToSlash(e.Path), e.Entry.IsDir())
+	})
+}
+
+func (a wsReaderAdapter) ReadFileLimit(relPath string, limit int64) ([]byte, error) {
+	return a.ws.ReadFileLimit(relPath, limit)
+}
+
+func (s *SkillScripts) runBuiltin(ctx context.Context, ev skills.Evaluation, verdict skills.ScriptVerdict, skill *skills.Skill, sc skills.ScriptDefinition, args []string) RunSkillScriptOutput {
+	out := RunSkillScriptOutput{
+		Sandbox: "builtin",
+		Tier:    ev.Tier.String(),
+	}
+	if err := s.approveRun(ctx, ev, skill, sc, args); err != nil {
+		out.Error = err.Error()
+		return out
+	}
+	timeout := verdict.TimeoutSeconds
+	if timeout <= 0 {
+		timeout = 30
+	}
+	runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+	defer cancel()
+
+	stdout, code, err := skillaudit.Run(runCtx, wsReaderAdapter{s.ws}, sc.EntryPoint, args)
+	out.Stdout = stdout
+	out.ExitCode = code
+	if err != nil {
+		out.Error = err.Error()
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+			out.TimedOut = true
+		}
+	}
+	return out
 }
 
 // materializeScript returns the script's host path and the directory to

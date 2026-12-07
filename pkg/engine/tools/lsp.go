@@ -110,7 +110,7 @@ func (p *lspProcess) Stop() {
 
 // LSPInput is what the lsp tool takes.
 type LSPInput struct {
-	Operation string `json:"operation" jsonschema:"definition, references, hover, symbols (in the workspace, by query) or diagnostics (of a file)"`
+	Operation string `json:"operation" jsonschema:"definition, references, hover, symbols (in the workspace, by query), outline (file AST/symbol tree) or diagnostics (of a file)"`
 	Path      string `json:"path" jsonschema:"The file: for symbols, any file of the language to ask"`
 	Line      int    `json:"line,omitempty" jsonschema:"1-based line (definition, references, hover)"`
 	Column    int    `json:"column,omitempty" jsonschema:"1-based column, in characters, on the symbol (definition, references, hover)"`
@@ -122,6 +122,7 @@ type LSPOutput struct {
 	Locations   []lsp.Location   `json:"locations,omitempty"`
 	Hover       string           `json:"hover,omitempty"`
 	Symbols     []lsp.Symbol     `json:"symbols,omitempty"`
+	Outline     any              `json:"outline,omitempty"`
 	Diagnostics []lsp.Diagnostic `json:"diagnostics,omitempty"`
 	Note        string           `json:"note,omitempty"`
 	Error       string           `json:"error,omitempty"`
@@ -133,7 +134,7 @@ func NewLSPTool(ws *Workspace, m *lsp.Manager) (tool.Tool, error) {
 	return functiontool.New(
 		functiontool.Config{
 			Name:        "lsp",
-			Description: "Code intelligence from the language's server (gopls, typescript-language-server, pyright, rust-analyzer…): a symbol's definition, its references, hover documentation, workspace symbols by name, or a file's diagnostics. Positions are 1-based lines and columns, as read_file shows them.",
+			Description: "Code intelligence from the language's server (gopls, typescript-language-server, pyright, rust-analyzer…): a symbol's definition, its references, hover documentation, workspace symbols by name, a file's outline (AST/symbol tree of types, interfaces, functions, methods and line ranges), or a file's diagnostics. Positions are 1-based lines and columns, as read_file shows them.",
 		},
 		func(ctx agent.Context, in LSPInput) (LSPOutput, error) {
 			return runLSP(ctx, ws, m, in), nil
@@ -166,18 +167,24 @@ func runLSP(ctx context.Context, ws *Workspace, m *lsp.Manager, in LSPInput) (ou
 			return fail(errors.New("symbols needs a query"))
 		}
 		out.Symbols, err = m.Symbols(ctx, path, in.Query)
+	case "outline":
+		var outline []lsp.DocumentSymbol
+		outline, err = m.DocumentSymbols(ctx, path)
+		if err == nil && outline != nil {
+			out.Outline = outline
+		}
 	case "diagnostics":
 		out.Diagnostics, err = m.Diagnostics(ctx, path, 10*time.Second)
 		if err == nil && len(out.Diagnostics) == 0 {
 			out.Note = "No problems reported."
 		}
 	default:
-		return fail(fmt.Errorf("operation %q: definition, references, hover, symbols or diagnostics", in.Operation))
+		return fail(fmt.Errorf("operation %q: definition, references, hover, symbols, outline or diagnostics", in.Operation))
 	}
 	if err != nil {
 		return fail(err)
 	}
-	if out.Locations == nil && out.Hover == "" && out.Symbols == nil && out.Diagnostics == nil && out.Note == "" {
+	if out.Locations == nil && out.Hover == "" && out.Symbols == nil && out.Outline == nil && out.Diagnostics == nil && out.Note == "" {
 		out.Note = "Nothing found."
 	}
 	return out

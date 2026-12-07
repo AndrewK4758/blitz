@@ -60,7 +60,7 @@ A **personality** changes how the agent you talk to sounds: warm, direct, a pati
 | Agent | For |
 |---|---|
 | `blitz` | Everything to start with: code, documents, research and data; makes small changes itself and hands larger ones to the specialists |
-| `coder` | Code changes: reads, changes, runs and verifies code, with the skills for the workspace's languages (`go`, `python`, `python-uv`, `react`, `playwright`) |
+| `coder` | Code changes: reads, changes, runs and verifies code, with the skills for the workspace's languages (`go`, `python`, `python-uv`, `typescript`, `react`, `sql`, `playwright`) |
 | `qa` | Tests: test-driven development, regression suites, edge cases |
 | `web-retriever` | Documentation and web research, extracting structured data |
 | `planning-agent` | Breaking a large task into steps, roadmaps and checks; can delegate |
@@ -148,7 +148,7 @@ These are the names to list in an agent's `tools`. Some exist only when their fe
 | `read_file`, `list_files`, `glob`, `grep` | Reading and searching the workspace |
 | `search_workspace` | Ranked search over its files, PDFs, notebooks, past chats and notes ([search](search.md)) |
 | `create_file`, `replace_in_file` (`edit`), `delete_snippet`, `apply_patch`, `delete_file`, `notebook_edit` | Changing it; `apply_patch` takes a unified diff or `*** Begin Patch`, atomically, across files; `notebook_edit` a Jupyter cell |
-| `lsp` | Code intelligence from the language's server: definitions, references, hover, symbols, diagnostics (when one is set up) |
+| `lsp` | Code intelligence from the language's server: definitions, references, hover, symbols, file outlines (AST trees), diagnostics (when one is set up) |
 | `run_shell_command`, `manage_background_process` | Commands, in the OS sandbox |
 | `web_fetch`, `web_search`, `browser` | The web, a search provider, a real browser ([search](search.md)) |
 | `view_image`, `view_document`, `view_media` | An image, a PDF, or a recording or video, as far as the model takes them ([attachments](images.md)) |

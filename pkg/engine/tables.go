@@ -121,8 +121,10 @@ func (w *Workspace) ReadTable(ctx context.Context, q TableQuery) (TablePage, err
 		return TablePage{}, err
 	}
 	intents := map[string]string{}
-	if st := w.searchNow(); st != nil {
-		if notes, err := st.index.Columns(ctx, "files", slash); err == nil {
+	if st, release := w.acquireSearch(); st != nil {
+		notes, err := st.index.Columns(ctx, "files", slash)
+		release()
+		if err == nil {
 			for _, c := range notes {
 				intents[c.Name] = c.Intent
 			}

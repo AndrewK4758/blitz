@@ -104,6 +104,8 @@ func TestPrimaryAgentsHaveWorkflowTools(t *testing.T) {
 func TestPlanGateRefusesWrites(t *testing.T) {
 	assert.NotNil(t, planRefusal(&runState{}, true, "create_file", nil), "create_file allowed while planning")
 	assert.Nil(t, planRefusal(&runState{}, true, "todo", nil), "todo refused while planning")
+	assert.Nil(t, planRefusal(&runState{}, true, "graph_workspace", nil), "graph_workspace refused while planning")
+	assert.True(t, PlanAllows("graph_workspace"))
 	assert.Nil(t, planRefusal(&runState{}, false, "create_file", nil), "create_file refused outside plan mode")
 	// The blitz tool's commands that read or open run while planning; those
 	// that change don't (spec_060 DRV-70).

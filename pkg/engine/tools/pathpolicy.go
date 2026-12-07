@@ -138,6 +138,26 @@ func (m *PathMatcher) Patterns() []string {
 	return out
 }
 
+// absoluteGlobs expands m's patterns into slash-separated absolute globs
+// without "**" and reports whether any pattern (bare-name, relative, or
+// containing "**") requires walking the scan roots.
+func (m *PathMatcher) absoluteGlobs() (globs []string, needsWalk bool) {
+	for _, raw := range m.Patterns() {
+		p := strings.TrimSuffix(filepath.ToSlash(config.ExpandHome(strings.TrimSpace(raw))), "/")
+		for _, ep := range textutil.ExpandBraces(p) {
+			if !strings.HasPrefix(ep, "/") || strings.Contains(ep, "**") {
+				needsWalk = true
+				continue
+			}
+			globs = append(globs, ep)
+			if canon := canonicalGlobPrefix(ep); canon != ep {
+				globs = append(globs, canon)
+			}
+		}
+	}
+	return globs, needsWalk
+}
+
 // globToRegex converts a slash-separated glob to an unanchored regex body
 // (see textutil.GlobToRegex).
 func globToRegex(glob string) string { return textutil.GlobToRegex(glob) }

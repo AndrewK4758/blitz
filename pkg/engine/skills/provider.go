@@ -55,6 +55,11 @@ type Provider struct {
 
 // NewProvider initializes the skills provider with embedded built-in skills.
 func NewProvider() (*Provider, error) {
+	return NewProviderFromFS(builtin.FS)
+}
+
+// NewProviderFromFS initializes the skills provider with built-in skills from fsys.
+func NewProviderFromFS(fsys fs.FS) (*Provider, error) {
 	p := &Provider{
 		skills:   make(map[string]*Skill),
 		builtin:  make(map[string]bool),
@@ -62,7 +67,7 @@ func NewProvider() (*Provider, error) {
 		lockedBy: make(map[string]string),
 	}
 
-	if err := p.loadEmbeddedSkills(); err != nil {
+	if err := p.loadBuiltins(fsys); err != nil {
 		return nil, fmt.Errorf("failed to load embedded skills: %w", err)
 	}
 

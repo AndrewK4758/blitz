@@ -80,7 +80,7 @@ type Allowed func(source, ref string) bool
 
 // schemaVersion changes when the tables do; an index of another version
 // is rebuilt.
-const schemaVersion = "4"
+const schemaVersion = "5"
 
 const schema = `
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -98,6 +98,7 @@ CREATE TABLE IF NOT EXISTS docs(
 	meta_hash TEXT NOT NULL DEFAULT '',
 	hidden INTEGER NOT NULL DEFAULT 0,
 	columns TEXT NOT NULL DEFAULT '',
+	concepts TEXT NOT NULL DEFAULT '',
 	UNIQUE(source, ref)
 );
 CREATE TABLE IF NOT EXISTS chunks(
@@ -139,6 +140,10 @@ type Description struct {
 	Tags    []string
 	// Columns are a table's columns and what each holds.
 	Columns []ColumnNote
+	// Entities and Relations are optional conceptual entities and
+	// relationships extracted from non-code, non-table documents.
+	Entities  []EntityNote
+	Relations []RelationNote
 }
 
 // ColumnNote is a table column and what it holds ("water temperature in
@@ -158,6 +163,12 @@ func WithEnricher(e Enricher, perDay int, paused func() bool) Option {
 // scan, into vectors kept beside the index.
 func WithEmbedder(e Embedder) Option { return func(x *Index) { x.embedder = e } }
 
+// WithPostScan runs fn inside Scan after indexing, embedding, and enrichment
+// complete and before Scan marks itself finished.
+func WithPostScan(fn func(context.Context)) Option {
+	return func(x *Index) { x.postScan = fn }
+}
+
 // Index is one workspace's search index.
 type Index struct {
 	db      *sql.DB
@@ -171,6 +182,7 @@ type Index struct {
 	enricher     Enricher
 	enrichPerDay int
 	paused       func() bool
+	postScan     func(context.Context)
 
 	scanMu sync.Mutex // one scan at a time
 
@@ -207,10 +219,14 @@ func Open(dir string, sources []Source, allowed Allowed, opts ...Option) (*Index
 		return nil, err
 	}
 	path := filepath.Join(dir, "index.db")
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)")
+	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=cache_size(-4000)&_pragma=mmap_size(0)&_pragma=temp_store(FILE)"
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
+	db.SetMaxOpenConns(2)
+	db.SetMaxIdleConns(1)
+	db.SetConnMaxIdleTime(2 * time.Minute)
 	x := &Index{db: db, sources: sources, allowed: allowed}
 	for _, o := range opts {
 		o(x)

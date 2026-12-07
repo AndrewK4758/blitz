@@ -744,6 +744,53 @@ func TestProcessesOverTheAPI(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+// WatchProcesses delivers newly started and stopped background processes
+// immediately via ProcessManager change notifications without waiting for the
+// periodic polling ticker.
+func TestWatchProcessesPushesImmediately(t *testing.T) {
+	start := call("run_shell_command", map[string]any{"command": "sleep 30", "background": true})
+	c, _ := serveEvery(t, func(cfg *config.Config) { cfg.Blitz.AutoApprove, cfg.Blitz.PermissionMode = false, "default" }, start, text("started"))
+	w := c.workspaces
+	ctx := context.Background()
+	dir := t.TempDir()
+
+	defer func(every time.Duration) { watchProcessesEvery = every }(watchProcessesEvery)
+	watchProcessesEvery = 30 * time.Second
+
+	watchCtx, stopWatch := context.WithCancel(ctx)
+	defer stopWatch()
+	watch, err := w.WatchProcesses(watchCtx, connect.NewRequest(&pb.WatchProcessesRequest{Workspace: ""}))
+	require.NoError(t, err)
+	require.True(t, watch.Receive(), "%v", watch.Err())
+	assert.Empty(t, watch.Msg().Processes)
+
+	// Start a background process via an agent turn; WatchProcesses must push it
+	// immediately without waiting for the 30s ticker.
+	_ = approveAll(t, c, dir, "start it")
+	done := make(chan bool, 1)
+	go func() { done <- watch.Receive() }()
+	var pid int32
+	select {
+	case ok := <-done:
+		require.True(t, ok, "%v", watch.Err())
+		require.Len(t, watch.Msg().Processes, 1)
+		pid = watch.Msg().Processes[0].Process.Id
+	case <-time.After(5 * time.Second):
+		t.Fatal("WatchProcesses did not push started process immediately")
+	}
+
+	_, err = w.KillProcess(ctx, connect.NewRequest(&pb.KillProcessRequest{Workspace: dir, Id: pid, AnySession: true}))
+	require.NoError(t, err)
+	go func() { done <- watch.Receive() }()
+	select {
+	case ok := <-done:
+		require.True(t, ok, "%v", watch.Err())
+		assert.Empty(t, watch.Msg().Processes)
+	case <-time.After(5 * time.Second):
+		t.Fatal("WatchProcesses did not push stopped process immediately")
+	}
+}
+
 // searxng is a SearXNG instance answering every search with one page.
 func searxng(t *testing.T) string {
 	t.Helper()
