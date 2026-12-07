@@ -18,6 +18,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -256,4 +257,249 @@ func TestExternalGraphCommunityFiltering(t *testing.T) {
 	}
 	assert.Equal(t, keptCIDs, gotCIDs)
 	assert.Equal(t, len(keptCIDs), idx2.Stats().Communities)
+}
+
+func TestExternalGraphHelperAndLifecycleEdgeCases(t *testing.T) {
+	// roots.go helpers across POSIX, Windows case-folding, empty/slash inputs, and fallbacks.
+	assert.Equal(t, "", cleanExtRoot(""))
+	assert.Equal(t, "", cleanExtRoot("/"))
+	assert.Equal(t, "C:/Ext/Dir", cleanExtRoot(`  C:\Ext\Dir\  `))
+
+	assert.False(t, matchExtPrefix("/a/b", ""))
+	assert.True(t, matchExtPrefix("c:/ext/dir", "C:/Ext/Dir"))
+	assert.True(t, matchExtPrefix("c:/ext/dir/sub/f.go", "C:/Ext/Dir"))
+	assert.False(t, matchExtPrefix("c:/ext/dir-other/f.go", "C:/Ext/Dir"))
+	assert.True(t, inAnyExtRoot("/ext/ro/a.go", []string{"/ext/ro"}))
+	assert.False(t, inAnyExtRoot("/other/a.go", []string{"/ext/ro"}))
+
+	rScope, sName, ok := splitScopedSymTarget("not-a-sym")
+	assert.False(t, ok)
+	assert.Empty(t, rScope)
+	assert.Empty(t, sName)
+	rScope, sName, ok = splitScopedSymTarget("sym:ext:/ext/ro::Serve")
+	assert.True(t, ok)
+	assert.Equal(t, "/ext/ro", rScope)
+	assert.Equal(t, "Serve", sName)
+	rScope, sName, ok = splitScopedSymTarget("sym:Serve")
+	assert.True(t, ok)
+	assert.Empty(t, rScope)
+	assert.Equal(t, "Serve", sName)
+
+	assert.Equal(t, "", extRootFromID("no_colon"))
+	assert.Equal(t, "", extRootFromID("sym:Serve"))
+	assert.Equal(t, "", extRootFromID("sym:ext:missing_sep"))
+	assert.Equal(t, "/ext/ro", extRootFromID("sym:ext:/ext/ro::Serve"))
+
+	assert.Equal(t, "sub/a.go", docRelPath(DocInput{RootDir: "/ext/ro", Ref: "/ext/ro/sub/a.go"}, nil))
+	assert.Equal(t, "sub/b.go", docRelPath(DocInput{Ref: "/ext/rw/sub/b.go"}, []string{"/ext/rw"}))
+
+	// snapshot.go lifecycle: ReleaseMemory, EvictIfIdle (disabled / fresh / expired), and Close.
+	dir := t.TempDir()
+	ws1 := t.TempDir()
+	idx, err := Open(dir, nil, WithWorkspaceDir(ws1), WithIdleTTL(0))
+	require.NoError(t, err)
+	require.NoError(t, idx.Sync(context.Background(), []DocInput{
+		{Source: "files", Ref: "a.go", Hash: "h1", Text: "package a\nfunc Alpha() {}\n"},
+	}))
+	_ = idx.Stats()
+	assert.True(t, idx.isSnapLoaded())
+	assert.False(t, idx.EvictIfIdle())
+	idx.ReleaseMemory()
+	assert.False(t, idx.isSnapLoaded())
+
+	_ = idx.Stats()
+	assert.True(t, idx.isSnapLoaded())
+	idx.idleTTL = 10 * time.Second
+	assert.False(t, idx.EvictIfIdle())
+	idx.lastUsed.Store(time.Now().Add(-time.Minute).UnixNano())
+	assert.True(t, idx.EvictIfIdle())
+	assert.False(t, idx.isSnapLoaded())
+
+	// Cancelled context aborts Sync cleanly.
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	assert.ErrorIs(t, idx.Sync(cctx, []DocInput{{Source: "files", Ref: "b.go", Hash: "h2", Text: "package a"}}), context.Canceled)
+	require.NoError(t, idx.Close())
+	// ensureSnap on closed index stays empty safely.
+	assert.Empty(t, idx.ensureSnap().nodes)
+
+	// Reopening without matching workspace_dir triggers clean schema rebuild, and backfills empty workspace_dir.
+	ws2 := t.TempDir()
+	idx2, err := Open(dir, nil, WithWorkspaceDir(ws2))
+	require.NoError(t, err)
+	assert.Zero(t, idx2.Stats().Docs)
+	_, _ = idx2.db.Exec(`DELETE FROM meta WHERE key = 'workspace_dir'`)
+	require.NoError(t, idx2.Close())
+	idx3, err := Open(dir, nil, WithWorkspaceDir(ws2))
+	require.NoError(t, err)
+	require.NoError(t, idx3.Close())
+}
+
+func TestExternalGraphConfigLangSnapshotAndStore(t *testing.T) {
+	ctx := context.Background()
+
+	// Config extraction: malformed/edge TOML & YAML, arrays, non-alnum section keys, nil YAML node.
+	nBadTOML, eBadTOML := ExtractDoc(DocInput{Source: "files", Ref: "bad.toml", Text: "not = [valid"})
+	assert.Len(t, nBadTOML, 1)
+	assert.Empty(t, eBadTOML)
+
+	nTOML, eTOML := ExtractDoc(DocInput{
+		Source:  "files",
+		Ref:     "/ext/ro/sub/cfg.toml",
+		RootDir: "/ext/ro",
+		RelPath: "sub/cfg.toml",
+		Text:    "\"!!!\" = [\"../guide.md\", \"FIL-01\"]\n[nested]\nref = \"guide.md\"\n",
+	})
+	assert.NotEmpty(t, nTOML)
+	assert.NotEmpty(t, eTOML)
+
+	nBadYAML, _ := ExtractDoc(DocInput{Source: "files", Ref: "bad.yaml", Text: "a: [unclosed"})
+	assert.Len(t, nBadYAML, 1)
+
+	nListYAML, eListYAML := ExtractDoc(DocInput{
+		Source:  "files",
+		Ref:     "/ext/ro/sub/list.yml",
+		RootDir: "/ext/ro",
+		RelPath: "sub/list.yml",
+		Text:    "- \"../guide.md\"\n- \"FIL-02\"\n",
+	})
+	assert.NotEmpty(t, nListYAML)
+	assert.NotEmpty(t, eListYAML)
+
+	nKeyYAML, _ := ExtractDoc(DocInput{
+		Source:  "files",
+		Ref:     "/ext/ro/sub/symkey.yaml",
+		RootDir: "/ext/ro",
+		RelPath: "sub/symkey.yaml",
+		Text:    "\"!!!\": \"guide.md\"\n",
+	})
+	assert.NotEmpty(t, nKeyYAML)
+	walkYAMLNode(DocInput{}, "file:x", "", nil, nil, nil, nil, nil, nil)
+
+	// Go RangeStmt locals + Proto external workspace ref resolution & escape rejection.
+	nGo, _ := ExtractDoc(DocInput{
+		Source:  "files",
+		Ref:     "/ext/ro/loop.go",
+		RootDir: "/ext/ro",
+		RelPath: "loop.go",
+		Text:    "package main\nfunc helper() {}\nfunc run(items []string) {\n\tfor k, v := range items {\n\t\t_ = k\n\t\t_ = v\n\t\thelper()\n\t}\n}\n",
+	})
+	assert.NotEmpty(t, nGo)
+
+	nProto, eProto := ExtractDoc(DocInput{
+		Source:  "files",
+		Ref:     "/ext/ro/api/svc.proto",
+		RootDir: "/ext/ro",
+		RelPath: "api/svc.proto",
+		Text:    "syntax = \"proto3\";\npackage acme.v1;\nimport \"common.proto\";\nimport \"../../outside.proto\";\nservice Echo {\n  rpc Ping (Req) returns (Resp);\n}\n",
+	})
+	assert.NotEmpty(t, nProto)
+	assert.Contains(t, eProto, Edge{
+		SourceID:   "file:/ext/ro/api/svc.proto",
+		TargetID:   "file:/ext/ro/common.proto",
+		Relation:   RelImports,
+		Confidence: ConfExtracted,
+		Weight:     1.0,
+		DocRef:     "/ext/ro/api/svc.proto",
+	})
+	for _, ed := range eProto {
+		assert.NotContains(t, ed.TargetID, "outside.proto")
+	}
+
+	// Direct resolveTargetID resolution branches (same-dir, qualified pkg.Sym, scoped, path:<rel>).
+	existing := map[string]Node{"sym:Known": {ID: "sym:Known"}}
+	symByLabel := map[string]string{
+		"pkg/a.Local":         "sym:pkg/a.Local",
+		"pkg/a.InDir":         "sym:pkg/a.InDir",
+		"/ext/ro\x00ScopedFn": "sym:ext:/ext/ro::ScopedFn",
+		"UniqueSym":           "sym:UniqueSym",
+	}
+	fileByRef := map[string]string{
+		"ui/app.ts":       "file:ui/app.ts",
+		"ui/comp.tsx":     "file:ui/comp.tsx",
+		"ui/mod/index.ts": "file:ui/mod/index.ts",
+	}
+	assert.Equal(t, "sym:Known", resolveTargetID("sym:Known", "pkg/a/f.go", existing, symByLabel, fileByRef))
+	assert.Equal(t, "sym:pkg/a.Local", resolveTargetID("sym:Local", "pkg/a/f.go", existing, symByLabel, fileByRef))
+	assert.Equal(t, "sym:pkg/a.InDir", resolveTargetID("sym:other.InDir", "pkg/a/f.go", existing, symByLabel, fileByRef))
+	assert.Equal(t, "sym:other.Miss", resolveTargetID("sym:other.Miss", "pkg/a/f.go", existing, symByLabel, fileByRef))
+	assert.Equal(t, "sym:ext:/ext/ro::ScopedFn", resolveTargetID("sym:ext:/ext/ro::ScopedFn", "root.go", existing, symByLabel, fileByRef))
+	assert.Equal(t, "sym:UniqueSym", resolveTargetID("sym:UniqueSym", "root.go", existing, symByLabel, fileByRef))
+	assert.Equal(t, "file:ui/app.ts", resolveTargetID("path:ui/app", "ui/entry.ts", existing, symByLabel, fileByRef))
+	assert.Equal(t, "file:ui/comp.tsx", resolveTargetID("path:ui/comp", "ui/entry.ts", existing, symByLabel, fileByRef))
+	assert.Equal(t, "file:ui/mod/index.ts", resolveTargetID("path:ui/mod", "ui/entry.ts", existing, symByLabel, fileByRef))
+	assert.Equal(t, "path:ui/missing", resolveTargetID("path:ui/missing", "ui/entry.ts", existing, symByLabel, fileByRef))
+
+	// Persistence, PutDoc overwrite, DropDoc, SearchNodes substring fallback, loadSnapshot(false),
+	// overloaded symCount > 1, and purgeRemovedExternalRoots removedIDs cleanup.
+	dir := t.TempDir()
+	extDir := "/ext/live"
+	idx, err := Open(dir, nil, WithExternalRoots([]string{extDir}))
+	require.NoError(t, err)
+
+	require.NoError(t, idx.PutDoc(ctx, DocInput{
+		Source:  "files",
+		Ref:     "main.go",
+		RelPath: "main.go",
+		Text:    "package main\nfunc Alpha() {}\nfunc Beta() { Alpha() }\n",
+		Hash:    "h1",
+	}))
+	// Overwrite same doc.
+	require.NoError(t, idx.PutDoc(ctx, DocInput{
+		Source:  "files",
+		Ref:     "main.go",
+		RelPath: "main.go",
+		Text:    "package main\nfunc Alpha() {}\nfunc Beta() { Alpha() }\nfunc Gamma() { Beta() }\n",
+		Hash:    "h2",
+	}))
+	require.NoError(t, idx.PutDoc(ctx, DocInput{
+		Source:  "files",
+		Ref:     "temp.go",
+		RelPath: "temp.go",
+		Text:    "package main\nfunc Ephemeral() {}\n",
+		Hash:    "h3",
+	}))
+	require.NoError(t, idx.DropDoc(ctx, "files", "temp.go"))
+
+	// Trigger clustering & community persistence, then verify Community / Communities / SearchNodes.
+	st := idx.Stats()
+	assert.NotZero(t, st.Nodes)
+	comms := idx.Communities(10)
+	if len(comms) > 0 {
+		c, mems, ok := idx.Community(comms[0].ID)
+		assert.True(t, ok)
+		assert.Equal(t, comms[0].ID, c.ID)
+		assert.NotEmpty(t, mems)
+	}
+	hits, err := idx.SearchNodes(ctx, "amm", 5)
+	require.NoError(t, err)
+	assert.NotEmpty(t, hits)
+
+	// Insert overloaded symbol rows + legacy scoped node with empty ref + referencing edge before reopen.
+	_, err = idx.db.Exec(`INSERT INTO nodes(id, label, kind, source, ref, line, end_line, community, degree) VALUES
+		('sym:dup1', 'DupName', 'function', 'files', 'main.go', 1, 1, -1, 0),
+		('sym:dup2', 'DupName', 'function', 'files', 'main.go', 2, 2, -1, 0),
+		('pkg:ext:/old-ext::p', 'oldpkg', 'package', 'files', '', 0, 0, -1, 0)`)
+	require.NoError(t, err)
+	_, err = idx.db.Exec(`INSERT INTO edges(doc_source, doc_ref, src_id, tgt_id, relation, confidence, weight) VALUES
+		('files', 'main.go', 'file:main.go', 'pkg:ext:/old-ext::p', 'imports', 'extracted', 1.0)`)
+	require.NoError(t, err)
+	require.NoError(t, idx.Close())
+
+	// Reopening with extDir removed purges removedIDs + loads persisted communities via loadSnapshot(false).
+	idxReopened, err := Open(dir, nil, WithExternalRoots(nil))
+	require.NoError(t, err)
+	defer idxReopened.Close()
+
+	var cnt int
+	require.NoError(t, idxReopened.db.QueryRow(`SELECT COUNT(*) FROM nodes WHERE id = 'pkg:ext:/old-ext::p'`).Scan(&cnt))
+	assert.Zero(t, cnt)
+	_ = idxReopened.Stats()
+	_ = idxReopened.Communities(5)
+	idxReopened.mu.RLock()
+	snap := idxReopened.snap
+	idxReopened.mu.RUnlock()
+	require.NotNil(t, snap)
+	assert.Contains(t, snap.nodes, "sym:dup1")
+	assert.Contains(t, snap.nodes, "sym:dup2")
 }

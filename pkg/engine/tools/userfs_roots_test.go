@@ -17,6 +17,7 @@ package tools
 import (
 	"context"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -271,5 +272,112 @@ func TestUserFS_ExternalRootsAndNestedRO(t *testing.T) {
 		assert.Error(t, err)
 		assert.Error(t, ws.UserWriteFile(ctx, extRWReal, []byte("x"), nil))
 		assert.Error(t, ws.UserRemove(ctx, extRWReal))
+	})
+
+	t.Run("UserRootDir UserIsRoot UserOpen and edge guards across roots", func(t *testing.T) {
+		assert.Equal(t, "", ws.UserRootDir("primary.txt"))
+		assert.Equal(t, filepath.ToSlash(extROReal), ws.UserRootDir(filepath.Join(extROReal, "ro.txt")))
+		assert.Equal(t, "", ws.UserRootDir("/unconfigured/nope.txt"))
+
+		assert.True(t, ws.UserIsRoot(""))
+		assert.True(t, ws.UserIsRoot("."))
+		assert.True(t, ws.UserIsRoot(extROReal))
+		assert.True(t, ws.UserIsRoot("vendor-ro"))
+		assert.False(t, ws.UserIsRoot("vendor-ro/dep.txt"))
+		assert.False(t, ws.UserIsRoot(filepath.Join(extROReal, "ro.txt")))
+
+		_, err := ws.UserOpen("/unconfigured/missing.txt")
+		assert.Error(t, err)
+
+		// Symlink copy inside writable root + copy error cases (exists, self, root header, outside).
+		require.NoError(t, os.Symlink("ro.txt", filepath.Join(extROReal, "sub", "sym-ro.txt")))
+		require.NoError(t, ws.UserCopy(ctx, filepath.Join(extROReal, "sub"), filepath.Join(extRWReal, "with-sym")))
+		linkTarget, lerr := os.Readlink(filepath.Join(extRWReal, "with-sym", "sym-ro.txt"))
+		require.NoError(t, lerr)
+		assert.Equal(t, "ro.txt", linkTarget)
+
+		assert.ErrorIs(t, ws.UserCopy(ctx, "primary.txt", filepath.Join(extRWReal, "rw.txt")), fs.ErrExist)
+		assert.Error(t, ws.UserCopy(ctx, extROReal, filepath.Join(extRWReal, "copy-root")))
+		assert.Error(t, ws.UserCopy(ctx, "primary.txt", extRWReal))
+		assert.Error(t, ws.UserCopy(ctx, filepath.Join(extRWReal, "with-sym"), filepath.Join(extRWReal, "with-sym", "inside")))
+
+		// Rename error cases: root header, missing source, existing target, invalid path.
+		assert.Error(t, ws.UserRename(ctx, extRWReal, filepath.Join(extRWReal, "renamed")))
+		assert.Error(t, ws.UserRename(ctx, filepath.Join(extRWReal, "missing.txt"), filepath.Join(extRWReal, "x.txt")))
+		assert.ErrorIs(t, ws.UserRename(ctx, filepath.Join(extRWReal, "with-sym", "data.csv"), filepath.Join(extRWReal, "rw.txt")), fs.ErrExist)
+
+		// Upload on root header refused.
+		_, err = ws.UserCreateUpload(extRWReal)
+		assert.Error(t, err)
+
+		// Upload finish/append/discard edge guards and mode preservation on overwrite.
+		assert.Error(t, ws.UserFinishUpload(ctx, filepath.Join(extRWReal, ".upload"), ".", true))
+		assert.Error(t, ws.UserFinishUpload(ctx, filepath.Join(outside, "fake.tmp"), filepath.Join(extRWReal, "target.txt"), true))
+
+		privFile := filepath.Join(extRWReal, "secret-mode.txt")
+		require.NoError(t, os.WriteFile(privFile, []byte("old"), 0o600))
+		tmpPriv, err := ws.UserCreateUpload(privFile)
+		require.NoError(t, err)
+		require.NoError(t, ws.UserAppend(tmpPriv, []byte("new-data")))
+		require.NoError(t, ws.UserFinishUpload(ctx, tmpPriv, privFile, true))
+		info, err := os.Stat(privFile)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+
+		// Folder target refusal for upload.
+		tmpDirTgt, err := ws.UserCreateUpload(filepath.Join(extRWReal, "rw-sub-file.txt"))
+		require.NoError(t, err)
+		require.NoError(t, os.MkdirAll(filepath.Join(extRWReal, "dir-target"), 0o755))
+		assert.Error(t, ws.UserFinishUpload(ctx, tmpDirTgt, filepath.Join(extRWReal, "dir-target"), true))
+		ws.UserDiscardUpload(tmpDirTgt)
+
+		// Cross-root tmp upload refused.
+		primaryTmp, err := ws.UserCreateUpload("primary-up.txt")
+		require.NoError(t, err)
+		assert.ErrorIs(t, ws.UserFinishUpload(ctx, primaryTmp, filepath.Join(extRWReal, "cross.txt"), true), ErrCrossRootMove)
+		ws.UserDiscardUpload(primaryTmp)
+
+		// Append error on missing/outside temp path & discard on external temp file.
+		assert.Error(t, ws.UserAppend(filepath.Join(outside, "nope.tmp"), []byte("x")))
+		discTmp, err := ws.UserCreateUpload(filepath.Join(extRWReal, "discard.txt"))
+		require.NoError(t, err)
+		ws.UserDiscardUpload(discTmp)
+		assert.NoFileExists(t, discTmp)
+
+		// UserTrash on "." refused, plus invalid UserCopy / UserRename bounds.
+		_, err = ws.UserTrash(ctx, ".")
+		assert.Error(t, err)
+		assert.Error(t, ws.UserCopy(ctx, filepath.Join(outside, "secret.txt"), filepath.Join(extRWReal, "nope.txt")))
+		assert.Error(t, ws.UserRename(ctx, filepath.Join(extRWReal, "secret-mode.txt"), filepath.Join(outside, "out.txt")))
+
+		// Symlink inside RW root pointing to RO root or .git metadata is refused on write.
+		symToRO := filepath.Join(extRWReal, "link-to-ro.txt")
+		require.NoError(t, os.Symlink(filepath.Join(extROReal, "ro.txt"), symToRO))
+		assert.True(t, ws.UserIsReadOnly(symToRO))
+		assert.ErrorIs(t, ws.UserWriteFile(ctx, symToRO, []byte("x"), nil), ErrReadOnlyPath)
+
+		require.NoError(t, os.MkdirAll(filepath.Join(extRWReal, ".git"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(extRWReal, ".git", "config"), []byte("[core]\n"), 0o644))
+		symToGit := filepath.Join(extRWReal, "link-to-git")
+		require.NoError(t, os.Symlink(filepath.Join(extRWReal, ".git", "config"), symToGit))
+		assert.ErrorIs(t, ws.UserWriteFile(ctx, symToGit, []byte("x"), nil), ErrGitDir)
+
+		// userAbsLoc error guards: missing parent dir and escaping dir symlink.
+		_, err = ws.UserTrash(ctx, filepath.Join(extRWReal, "no-such-parent", "file.txt"))
+		assert.Error(t, err)
+		require.NoError(t, os.Symlink(outside, filepath.Join(extRWReal, "out-dir-link")))
+		extLoc, ok := ws.locate(extRWReal)
+		require.True(t, ok)
+		extLoc.rel = filepath.Join("out-dir-link", "secret.txt")
+		_, err = ws.userAbsLoc(extLoc)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "outside the workspace")
+
+		// Upload conflict with replace=false returns fs.ErrExist.
+		confTmp, err := ws.UserCreateUpload(privFile)
+		require.NoError(t, err)
+		require.NoError(t, ws.UserAppend(confTmp, []byte("dup")))
+		assert.ErrorIs(t, ws.UserFinishUpload(ctx, confTmp, privFile, false), fs.ErrExist)
+		ws.UserDiscardUpload(confTmp)
 	})
 }

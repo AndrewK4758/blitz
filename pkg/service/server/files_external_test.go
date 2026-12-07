@@ -15,7 +15,10 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"image"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -186,4 +189,70 @@ func TestFileServiceExternalRootsMetadataAndTools(t *testing.T) {
 		}
 		return false
 	}, 10*time.Second, 50*time.Millisecond)
+
+	// 7. FindFiles includes external paths; RenderDocx works on external Markdown;
+	// GitFileAction and GetFileHistory remain primary-only.
+	found, err := files.FindFiles(ctx, connect.NewRequest(&pb.FindFilesRequest{
+		Workspace: wsDir,
+		Query:     "notes.md",
+	}))
+	require.NoError(t, err)
+	assert.Contains(t, found.Msg.Paths, extROSlash+"/docs/notes.md")
+
+	ctxCanceled, cancelCanceled := context.WithCancel(ctx)
+	cancelCanceled()
+	_, err = files.FindFiles(ctxCanceled, connect.NewRequest(&pb.FindFilesRequest{
+		Workspace: wsDir,
+		Query:     "notes.md",
+	}))
+	assert.Error(t, err)
+
+	var diagPNG bytes.Buffer
+	require.NoError(t, png.Encode(&diagPNG, image.NewGray(image.Rect(0, 0, 2, 2))))
+	rendered, err := files.RenderDocx(ctx, connect.NewRequest(&pb.RenderDocxRequest{
+		Workspace: wsDir,
+		Path:      extROSlash + "/docs/notes.md",
+		Markdown:  "# Notes\n\n```mermaid\ngraph TD; A-->B\n```\n",
+		Diagrams: []*pb.DocxDiagram{{
+			Source: "graph TD; A-->B",
+			Png:    diagPNG.Bytes(),
+			Width:  100,
+			Height: 80,
+		}},
+	}))
+	require.NoError(t, err)
+	assert.NotEmpty(t, rendered.Msg.Data)
+
+	require.NoError(t, os.WriteFile(filepath.Join(extRO, "docs", "data.csv"), []byte("name,score\nalice,10\nbob,20\n"), 0o644))
+	table, err := files.ReadTable(ctx, connect.NewRequest(&pb.ReadTableRequest{
+		Workspace: wsDir,
+		Path:      extROSlash + "/docs/data.csv",
+		Filters: []*pb.ColumnFilter{{
+			Column: 0,
+			Expr:   "alice",
+		}},
+	}))
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), table.Msg.Matched)
+	assert.Equal(t, int32(2), table.Msg.Total)
+
+	_, err = files.GitFileAction(ctx, connect.NewRequest(&pb.GitFileActionRequest{
+		Workspace: wsDir,
+		Path:      extROSlash + "/docs/notes.md",
+		Action:    pb.GitAction_GIT_ACTION_UNSPECIFIED,
+	}))
+	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+
+	_, err = files.GitFileAction(ctx, connect.NewRequest(&pb.GitFileActionRequest{
+		Workspace: wsDir,
+		Path:      extROSlash + "/docs/notes.md",
+		Action:    pb.GitAction_GIT_ACTION_STAGE,
+	}))
+	assert.Error(t, err)
+
+	_, err = files.GetFileHistory(ctx, connect.NewRequest(&pb.GetFileHistoryRequest{
+		Workspace: wsDir,
+		Path:      extROSlash + "/docs/notes.md",
+	}))
+	assert.Error(t, err)
 }

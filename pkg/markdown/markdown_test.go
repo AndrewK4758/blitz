@@ -177,3 +177,37 @@ func TestMathLongLines(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, strings.Join(lines, "\n"), block.Source)
 }
+
+func TestLocalPathEdgeCases(t *testing.T) {
+	// Primary relative doc rejects Windows drive path without a Windows rootDir.
+	p, ok := LocalPathInRoot(`C:\ext\img.png`, "docs/a.md", "")
+	assert.False(t, ok)
+	assert.Empty(t, p)
+
+	// Rooted doc matches case-folded Windows drive roots and rejects exact root or escaping paths.
+	p, ok = LocalPathInRoot(`c:/ext/assets/logo.png`, "C:/Ext/docs/a.md", "C:/Ext")
+	assert.True(t, ok)
+	assert.Equal(t, "C:/Ext/assets/logo.png", p)
+
+	p, ok = LocalPathInRoot("C:/Ext", "C:/Ext/docs/a.md", "C:/Ext")
+	assert.False(t, ok)
+	assert.Empty(t, p)
+
+	p, ok = LocalPathInRoot("/ext/ro", "/ext/ro/docs/a.md", "/ext/ro")
+	assert.False(t, ok)
+	assert.Empty(t, p)
+
+	p, ok = LocalPathInRoot("/ext/ro/img.png", "/ext/ro/docs/a.md", "/ext/ro")
+	assert.True(t, ok)
+	assert.Equal(t, "/ext/ro/img.png", p)
+
+	// Relative dot or root-boundary escape inside rootDir returns false.
+	p, ok = LocalPathInRoot(".", "/ext/ro/a.md", "/ext/ro")
+	assert.False(t, ok)
+	assert.Empty(t, p)
+
+	// Document not under provided rootDir returns false.
+	p, ok = LocalPathInRoot("img.png", "/other/a.md", "/ext/ro")
+	assert.False(t, ok)
+	assert.Empty(t, p)
+}

@@ -206,4 +206,53 @@ func TestExternalRootsFileServiceAndCallers(t *testing.T) {
 		assert.NotContains(t, got, "bad-link.txt")
 		assert.NotContains(t, got, `<folder path=".">`)
 	})
+
+	t.Run("DeleteFile and StatFiles", func(t *testing.T) {
+		assert.ErrorIs(t, w.DeleteFile(ctx, extROSlash+"/readme.md"), tools.ErrReadOnlyPath)
+		assert.Error(t, w.DeleteFile(ctx, "/unconfigured/missing.txt"))
+
+		delTarget := filepath.Join(extRWReal, "delete-me.txt")
+		require.NoError(t, os.WriteFile(delTarget, []byte("bye"), 0o644))
+		require.NoError(t, w.DeleteFile(ctx, filepath.ToSlash(delTarget)))
+		assert.NoFileExists(t, delTarget)
+
+		stats := w.StatFiles([]string{
+			extROSlash + "/readme.md",
+			extRWSlash + "/missing.txt",
+			"/unconfigured/missing.txt",
+		})
+		assert.NotEmpty(t, stats[extROSlash+"/readme.md"])
+		assert.Contains(t, stats, extRWSlash+"/missing.txt")
+		assert.Equal(t, "", stats[extRWSlash+"/missing.txt"])
+		assert.NotContains(t, stats, "/unconfigured/missing.txt")
+	})
+}
+
+func TestExternalRootsListFilesCappedAndUnreadable(t *testing.T) {
+	ctx := context.Background()
+	capExt := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(capExt, "e1.txt"), []byte("1"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(capExt, "e2.txt"), []byte("2"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(capExt, "e3.txt"), []byte("3"), 0o644))
+	wCap, _ := openTestWith(t, func(c *config.Config) {
+		c.Search.Enabled = false
+		c.Sandbox.AllowedPaths = []string{capExt}
+		write(t, c.Tools.WorkspaceDir, "local.txt", "ok\n")
+	})
+
+	prev := maxWalked
+	maxWalked = 2
+	t.Cleanup(func() { maxWalked = prev })
+	capped, truncated, err := wCap.listFilesCapped(ctx, false)
+	require.NoError(t, err)
+	assert.True(t, truncated)
+	assert.LessOrEqual(t, len(capped), 2)
+
+	// Unreadable/removed external root logs warning without failing primary listing.
+	maxWalked = prev
+	require.NoError(t, os.RemoveAll(capExt))
+	listed, truncMissing, err := wCap.listFilesCapped(ctx, false)
+	require.NoError(t, err)
+	assert.False(t, truncMissing)
+	assert.Contains(t, listed, "local.txt")
 }

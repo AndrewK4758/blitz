@@ -353,3 +353,58 @@ func TestWatchFoldersClosedWorkspaceTeardown(t *testing.T) {
 	}
 	require.Eventually(t, func() bool { return watchStreams.Load() == 0 }, 2*time.Second, 10*time.Millisecond)
 }
+
+func TestWatchFoldersEdgeCases(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "sub"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "sub", "f1"), nil, 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "sub", "f2"), nil, 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "regular"), nil, 0o644))
+
+	// realWatchDir rejects missing paths, regular files, paths outside matchRoot, and symlinked intermediate dirs.
+	_, ok := realWatchDir(root, filepath.Join(root, "missing"))
+	assert.False(t, ok)
+	_, ok = realWatchDir(root, filepath.Join(root, "regular"))
+	assert.False(t, ok)
+	_, ok = realWatchDir(root, t.TempDir())
+	assert.False(t, ok)
+	_, ok = realWatchDir(filepath.Join(root, "no-such-root"), root)
+	assert.False(t, ok)
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "sub", "leaf"), 0o755))
+	require.NoError(t, os.Symlink(filepath.Join(root, "sub"), filepath.Join(root, "sublink")))
+	_, ok = realWatchDir(root, filepath.Join(root, "sublink"))
+	assert.False(t, ok)
+	_, ok = realWatchDir(root, filepath.Join(root, "sublink", "leaf"))
+	assert.False(t, ok)
+
+	// addWatchesMulti enforces watchMaxEntries when kqueueWatches is active.
+	me, kq := watchMaxEntries, kqueueWatches
+	watchMaxEntries, kqueueWatches = 1, true
+	defer func() { watchMaxEntries, kqueueWatches = me, kq }()
+	watcher, err := fsnotify.NewWatcher()
+	require.NoError(t, err)
+	defer watcher.Close()
+	watched, _, polling := addWatchesWithMap(watcher, root, nil, []string{"sub"})
+	assert.True(t, polling)
+	assert.Empty(t, watched)
+
+	// watchFoldersMulti returns send error when global stream cap is exceeded.
+	watchStreams.Add(watchMaxStreams)
+	sendErr := errors.New("send failed")
+	err = watchFoldersMulti(context.Background(), root, nil, []string{""}, func(FolderChanges) error {
+		return sendErr
+	})
+	watchStreams.Add(-watchMaxStreams)
+	assert.ErrorIs(t, err, sendErr)
+
+	// Chmod inside watched directory is ignored while subsequent file creation still notifies.
+	chmodDir := t.TempDir()
+	chmodFile := filepath.Join(chmodDir, "item.txt")
+	require.NoError(t, os.WriteFile(chmodFile, []byte("a"), 0o644))
+	w := startWatch(t, chmodDir, "")
+	require.NoError(t, os.Chmod(chmodFile, 0o600))
+	time.Sleep(30 * time.Millisecond)
+	require.NoError(t, os.WriteFile(filepath.Join(chmodDir, "after.txt"), []byte("b"), 0o644))
+	require.Eventually(t, func() bool { return slices.Contains(w.changed(), "") }, 2*time.Second, 10*time.Millisecond)
+	require.NoError(t, w.stop())
+}

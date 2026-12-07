@@ -103,4 +103,32 @@ func TestSearchExternalRootsEnrichFolderAndOpenPurge(t *testing.T) {
 	if col != nil {
 		assert.Equal(t, 1, col.Count(), filepath.Join(dir, "vectors"))
 	}
+
+	// Edge cases for search root normalization and prefix helpers.
+	assert.Equal(t, "", cleanExtRoot(""))
+	assert.Equal(t, "", cleanExtRoot("/"))
+	assert.Equal(t, "C:/Ext", cleanExtRoot(` C:\Ext\ `))
+	assert.True(t, isAbsExtRef(`\\server\share\file.txt`))
+	assert.True(t, isAbsExtRef(`C:\ext\file.txt`))
+	assert.False(t, isAbsExtRef("rel/file.txt"))
+	assert.True(t, matchExtPrefix("c:/ext/docs", "C:/Ext/Docs"))
+	assert.False(t, matchExtPrefix("c:/ext/docs-extra", "C:/Ext/Docs"))
+	assert.Equal(t, "", idx3.normalizeFolder("/"))
+
+	// Open with active embedder after external roots were removed triggers index.go dropStale on openVectors.
+	dirEmb := t.TempDir()
+	idxEmb1, err := Open(dirEmb, []Source{src}, nil, WithExternalRoots([]string{extRoot}), WithEmbedder(emb))
+	require.NoError(t, err)
+	require.NoError(t, idxEmb1.Scan(ctx))
+	require.Greater(t, idxEmb1.Status().Embedded, 0)
+	require.NoError(t, idxEmb1.Close())
+
+	idxEmb2, err := Open(dirEmb, []Source{src2}, nil, WithExternalRoots(nil), WithEmbedder(emb))
+	require.NoError(t, err)
+	defer idxEmb2.Close()
+	assert.Equal(t, 1, idxEmb2.Status().Items["files"])
+	col2 := idxEmb2.vectors.GetCollection("files", nil)
+	if col2 != nil {
+		assert.Equal(t, 1, col2.Count())
+	}
 }
