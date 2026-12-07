@@ -350,11 +350,32 @@ func (h configService) SaveConfigFile(ctx context.Context, r req[pb.SaveConfigFi
 	if err != nil {
 		return nil, err
 	}
+	before := map[string][]config.ExternalDirState{}
+	for _, w := range h.s.openWorkspacesForScope(dir) {
+		if snap, err := config.SnapshotExternalDirs(h.s.configDir, w.Dir()); err == nil {
+			before[w.Dir()] = snap
+		}
+	}
 	path, warnings, err := config.WriteSettingsFile(h.s.configDir, dir, r.Msg.Text)
 	if err != nil {
 		return nil, invalid(err)
 	}
-	return ok(&pb.SaveConfigFileResponse{Change: h.changed(ctx, dir, path), Warnings: warnings})
+	var busyProblems []string
+	for wsDir, prev := range before {
+		after, err := config.SnapshotExternalDirs(h.s.configDir, wsDir)
+		if err == nil && config.ExternalDirsEqual(prev, after) {
+			continue
+		}
+		if cerr := h.s.closeWorkspace(wsDir); cerr != nil {
+			busyProblems = append(busyProblems, fmt.Sprintf("%s: external directory changes require reopening the workspace when idle (%v)", wsDir, cerr))
+		}
+	}
+	change := h.changed(ctx, dir, path)
+	if len(busyProblems) > 0 {
+		change.Problems = append(change.Problems, busyProblems...)
+		slices.Sort(change.Problems)
+	}
+	return ok(&pb.SaveConfigFileResponse{Change: change, Warnings: warnings})
 }
 
 func (h configService) CheckConfigFile(_ context.Context, r req[pb.CheckConfigFileRequest]) (*connect.Response[pb.CheckConfigFileResponse], error) {

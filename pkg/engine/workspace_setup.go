@@ -205,6 +205,15 @@ func (w *Workspace) instructions() string {
 	}
 	s += w.styleText()
 	s += harnessFolders(w.Dir())
+	if ext := w.ExternalRoots(); len(ext) > 0 {
+		states := make([]config.ExternalDirState, len(ext))
+		for i, r := range ext {
+			states[i] = config.ExternalDirState{Dir: r.Dir, Writable: r.Writable}
+		}
+		if block := config.FormatExternalDirsInstructions(states); block != "" {
+			s += "\n\n" + block
+		}
+	}
 	if p := strings.TrimSpace(w.appendPrompt); p != "" {
 		s += "\n\n" + p
 	}

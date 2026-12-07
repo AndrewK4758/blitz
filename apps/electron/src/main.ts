@@ -74,6 +74,7 @@ import {
   previewStep,
   addressURL,
   within,
+  resolveDialogDir,
   previewURL,
   printCheckScript,
   printLoadScript,
@@ -594,7 +595,20 @@ ipcMain.handle("blitz:call", async (e, method: unknown, args: unknown) => {
   const a = Array.isArray(args) ? args : [];
   switch (method) {
     case "ChooseWorkspace": {
-      const r = await dialog.showOpenDialog(win, { title: text(a, 0), properties: ["openDirectory", "createDirectory"] });
+      const defaultPath = await resolveDialogDir(
+        text(a, 1),
+        homedir(),
+        async (p) => {
+          try {
+            return (await stat(p)).isDirectory() ? "dir" : "file";
+          } catch {
+            return "none";
+          }
+        },
+        path.dirname,
+        path.join,
+      );
+      const r = await dialog.showOpenDialog(win, { title: text(a, 0), defaultPath, properties: ["openDirectory", "createDirectory"] });
       return r.canceled ? "" : (r.filePaths[0] ?? "");
     }
     case "ChooseFile": {

@@ -123,14 +123,45 @@ func OpenWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 	}
 	// Additional roots are relative to the workspace.
 	base := w.roots[0].dir
+	roSeen := map[string]bool{}
+	roCanon := make([]string, 0, len(opts.ReadOnlyPaths))
+	for _, d := range opts.ReadOnlyPaths {
+		real, err := canonicalDir(resolveIn(base, d))
+		if err != nil {
+			w.Close()
+			return nil, fmt.Errorf("sandbox root %q: %w", d, err)
+		}
+		key := real
+		if caseInsensitiveFS {
+			key = strings.ToLower(key)
+		}
+		if roSeen[key] {
+			continue
+		}
+		roSeen[key] = true
+		roCanon = append(roCanon, real)
+	}
 	for _, d := range opts.AllowedPaths {
-		if err := add(resolveIn(base, d), true); err != nil {
+		real, err := canonicalDir(resolveIn(base, d))
+		if err != nil {
+			w.Close()
+			return nil, fmt.Errorf("sandbox root %q: %w", d, err)
+		}
+		key := real
+		if caseInsensitiveFS {
+			key = strings.ToLower(key)
+		}
+		// Explicit read-only entries win over read-write on overlap.
+		if roSeen[key] {
+			continue
+		}
+		if err := add(real, true); err != nil {
 			w.Close()
 			return nil, err
 		}
 	}
-	for _, d := range opts.ReadOnlyPaths {
-		if err := add(resolveIn(base, d), false); err != nil {
+	for _, real := range roCanon {
+		if err := add(real, false); err != nil {
 			w.Close()
 			return nil, err
 		}
@@ -174,6 +205,25 @@ func (w *Workspace) WritableDirs() []string {
 		if r.writable {
 			out = append(out, r.dir)
 		}
+	}
+	return out
+}
+
+// ExternalRoot describes an additional root mounted beside the primary workspace.
+type ExternalRoot struct {
+	Dir      string
+	Writable bool
+}
+
+// ExternalRoots returns the configured external roots (excluding the primary
+// workspace at roots[0]) in mount order along with their writable mode.
+func (w *Workspace) ExternalRoots() []ExternalRoot {
+	if w == nil || len(w.roots) <= 1 {
+		return nil
+	}
+	out := make([]ExternalRoot, 0, len(w.roots)-1)
+	for _, r := range w.roots[1:] {
+		out = append(out, ExternalRoot{Dir: r.dir, Writable: r.writable})
 	}
 	return out
 }
@@ -299,7 +349,7 @@ func (w *Workspace) check(loc location, write bool) error {
 	if pat, blocked := w.blocked.Match(loc.abs()); blocked {
 		return fmt.Errorf("%w (%s): %s", ErrBlockedPath, pat, w.display(loc.abs()))
 	}
-	if write && loc.root.writable && isGitControl(loc.rel) {
+	if write && loc.root.writable && isGitControlPath(loc.abs(), w.WritableDirs()) {
 		return fmt.Errorf("%w: %s", ErrGitControl, w.display(loc.abs()))
 	}
 	// A hidden file may be written (made), never read.
@@ -321,7 +371,7 @@ func (w *Workspace) check(loc location, write bool) error {
 			if target, ok := w.locate(real); ok && !target.root.writable {
 				return fmt.Errorf("%w (via symlink): %s", ErrReadOnlyPath, w.display(loc.abs()))
 			}
-			if target, ok := w.locate(real); ok && target.root.writable && isGitControl(target.rel) {
+			if target, ok := w.locate(real); ok && target.root.writable && isGitControlPath(real, w.WritableDirs()) {
 				return fmt.Errorf("%w (via symlink): %s", ErrGitControl, w.display(loc.abs()))
 			}
 		}

@@ -42,6 +42,7 @@ import {
   isExternal,
   isLocalHost,
   isWindowMethod,
+  resolveDialogDir,
   keepLine,
   linkArgs,
   maxConsoleLines,
@@ -741,5 +742,25 @@ describe("within", () => {
     ["/Users/r/Downloads/notes.md", "/Users/r/Projects/app", true, false],
   ])("%s in %s (fold case %s): %s", (p, root, fold, want) => {
     expect(within(p, root, path.posix, fold)).toBe(want);
+  });
+});
+
+describe("resolveDialogDir", () => {
+  const statMock = async (p: string): Promise<"dir" | "file" | "none"> => {
+    if (p === "/home/me" || p === "/home/me/sub" || p === "/opt/repo") return "dir";
+    if (p === "/home/me/file.txt") return "file";
+    return "none";
+  };
+
+  it("returns undefined for empty or missing paths", async () => {
+    expect(await resolveDialogDir("   ", "/home/me", statMock, path.posix.dirname, path.posix.join)).toBeUndefined();
+    expect(await resolveDialogDir("/no/such/path", "/home/me", statMock, path.posix.dirname, path.posix.join)).toBeUndefined();
+  });
+
+  it("expands tilde and resolves existing directories or parent of files", async () => {
+    expect(await resolveDialogDir("~", "/home/me", statMock, path.posix.dirname, path.posix.join)).toBe("/home/me");
+    expect(await resolveDialogDir("~/sub", "/home/me", statMock, path.posix.dirname, path.posix.join)).toBe("/home/me/sub");
+    expect(await resolveDialogDir("/opt/repo", "/home/me", statMock, path.posix.dirname, path.posix.join)).toBe("/opt/repo");
+    expect(await resolveDialogDir("~/file.txt", "/home/me", statMock, path.posix.dirname, path.posix.join)).toBe("/home/me");
   });
 });

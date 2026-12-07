@@ -103,6 +103,20 @@ func (s *blockedScan) expand() (files, dirs []string) {
 	return files, dirs
 }
 
+// LimitWarning reports the active blocked-path scan limit warning without
+// mutating limitNote's once-per-turn delivery state.
+func (s *blockedScan) LimitWarning() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.limited == "" {
+		return ""
+	}
+	return formatBlockedLimit(s.limited, s.limitDir)
+}
+
 // limitNote is what a turn is told, once a scan stopped at its limit, or
 // "" (security review engine-tools-1#7: only the log said so).
 func (s *blockedScan) limitNote() string {
@@ -112,11 +126,15 @@ func (s *blockedScan) limitNote() string {
 		return ""
 	}
 	s.told = true
+	return formatBlockedLimit(s.limited, s.limitDir)
+}
+
+func formatBlockedLimit(limited, limitDir string) string {
 	at := ""
-	if s.limitDir != "" {
-		at = " at " + s.limitDir
+	if limitDir != "" {
+		at = " at " + limitDir
 	}
-	if s.limited == "depth" {
+	if limited == "depth" {
 		return fmt.Sprintf("The workspace has folders deeper than the sandbox looks through for blocked ones (%d folders deep%s): blocked files past that (a .env, a key) aren't hidden from commands. Open a smaller folder as the workspace to have them all hidden.", blockedScanMaxDepth, at)
 	}
 	return fmt.Sprintf("The workspace has more files than the sandbox looks through for blocked ones (%d entries%s): blocked files past that (a .env, a key) aren't hidden from commands. Open a smaller folder as the workspace to have them all hidden.", blockedScanMaxEntries, at)

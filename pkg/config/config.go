@@ -867,10 +867,12 @@ func (p PermissionsConfig) Merge(ws PermissionsConfig) PermissionsConfig {
 // only: its file tools don't read them, and commands use them freely.
 type SandboxConfig struct {
 	// AllowedPaths are directories outside the workspace the file tools may
-	// read and write.
+	// read and write. Workspace settings add to global AllowedPaths except
+	// where ReadOnlyPaths claims the same canonical directory.
 	AllowedPaths []string `toml:"allowed_paths"`
 	// ReadOnlyPaths are directories outside the workspace the file tools may
-	// read.
+	// read. Workspace settings add to global ReadOnlyPaths and take
+	// precedence over AllowedPaths on canonical overlap.
 	ReadOnlyPaths []string `toml:"read_only_paths"`
 	// BlockedPaths (globs) are never read or written, by file tools or, in the
 	// OS sandbox, by commands: the secret stores by default.

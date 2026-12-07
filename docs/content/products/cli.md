@@ -118,6 +118,7 @@ Decisions are `once`, `session`, `always` or `deny`; a question is answered with
 | `blitz license [full\|third-party]` | The NOTICE, the Apache License, or the notices of the software Blitz includes |
 | `blitz config set-auth <provider> <api_key\|adc\|oauth>` | How a provider signs in: an API key, Google Cloud ADC, or OAuth ([providers](../guide/providers.md)) |
 | `blitz config permissions [allow\|ask\|deny\|remove <rule>]`, `… check <rule> [sample]`, `… defaults on\|off\|inherit` | The saved [permission rules](../guide/safety.md) (`--workspace` for the workspace's own): list, change, test a rule against a command or path, or turn the built-in read-only rules off |
+| `blitz config external-dirs [list [--json]\|add <path> [--mode ro\|rw]\|set-mode <path> <ro\|rw>\|remove <path>]` | Lists, adds, toggles read-only/read-write mode on, and removes external sandbox directories for the workspace (`-d`, else the current directory) |
 | `blitz auth status\|login <provider>\|logout <provider>` | Sign in to or out of Google, Anthropic, AWS or Azure with its own tool ([providers](../guide/providers.md)) |
 | `blitz trust [dir]` | Show a workspace's project settings and trust or decline them |
 | `blitz sessions export <id> [-o file]` | A session as Markdown, or Word for a `.docx` name, without opening the workspace |

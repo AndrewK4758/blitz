@@ -87,4 +87,18 @@ describe("the fake service", () => {
     ctl.abort();
     expect(got.slice(1).some((m) => (m as { tasks: unknown[] }).tasks.length === 0)).toBe(true);
   });
+
+  it("manages workspace external directories and returns sandbox warnings", async () => {
+    const sb = await workspaces.getSandbox({ workspace: "/w" });
+    expect(sb.warnings).toEqual([]);
+    const before = await workspaces.listExternalDirs({ workspace: "/w" });
+    expect(before.dirs.length).toBeGreaterThanOrEqual(1);
+    const added = await workspaces.addExternalDir({ workspace: "/w", path: "/opt/extra", mode: 1 });
+    expect(added.reopened).toBe(true);
+    expect(added.dirs.some((d) => d.path === "/opt/extra")).toBe(true);
+    const updated = await workspaces.updateExternalDir({ workspace: "/w", path: "/opt/extra", mode: 2 });
+    expect(updated.dirs.find((d) => d.path === "/opt/extra")?.mode).toBe(2);
+    const removed = await workspaces.removeExternalDir({ workspace: "/w", path: "/opt/extra" });
+    expect(removed.dirs.some((d) => d.path === "/opt/extra")).toBe(false);
+  });
 });

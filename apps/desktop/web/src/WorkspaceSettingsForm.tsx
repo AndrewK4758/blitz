@@ -50,6 +50,7 @@ import { ModelInput, useModelCatalog } from "./ModelInput";
 import { agencies, efforts, modes } from "./options";
 import { PermissionSettings } from "./PermissionSettings";
 import { LanguageServers } from "./LanguageServers";
+import { ExternalDirSettings } from "./ExternalDirSettings";
 import { SearchSettings } from "./SearchSettings";
 import { ProviderSettings } from "./ProviderSettings";
 import { useApp } from "./state";
@@ -589,6 +590,10 @@ export function WorkspaceSettingsForm({
               <Button small icon={mdiFileCogOutline} onClick={onSettingsFile}>
                 {t("desktop.rs.file_edit")}
               </Button>
+            </Section>
+
+            <Section id="external-dirs" icon={mdiFolderOutline} title={t("desktop.settings.external_dirs")} scope={t("desktop.rs.scope.workspace")} summary={t("desktop.rs.external_dirs_summary")}>
+              <ExternalDirSettings dir={dir} />
             </Section>
 
             <Section id="language-servers" icon={mdiCodeBraces} title={t("desktop.lsp.title")} scope={t("desktop.rs.scope.workspace")}>

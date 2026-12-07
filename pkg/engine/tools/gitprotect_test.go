@@ -18,6 +18,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/retail-cortex/blitz/pkg/api"
@@ -224,4 +225,160 @@ func TestGitControlFilesMadeToBind(t *testing.T) {
 	gitControlFiles([]string{dir})
 	b, _ = os.ReadFile(filepath.Join(git, "info", "attributes"))
 	assert.Equal(t, "*.go diff=golang\n", string(b), "the person's own kept")
+}
+
+func TestWorktreeGitControlProtectionAndNonMutation(t *testing.T) {
+	mainRepo := t.TempDir()
+	mainGit := filepath.Join(mainRepo, ".git")
+	wtGitDir := filepath.Join(mainGit, "worktrees", "wt1")
+	require.NoError(t, os.MkdirAll(wtGitDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(mainGit, "config"), []byte("[core]\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(wtGitDir, "config"), []byte("[core]\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(wtGitDir, "config.worktree"), []byte("[extensions]\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(wtGitDir, "commondir"), []byte("../..\n"), 0o644))
+
+	wtRoot := t.TempDir()
+	wtPointer := filepath.Join(wtRoot, ".git")
+	require.NoError(t, os.WriteFile(wtPointer, []byte("gitdir: "+wtGitDir+"\n"), 0o644))
+
+	// Case 1: standalone worktree WITHOUT mainRepo in writable -> only .git pointer protected;
+	// ensureGitControl must NOT mutate unmounted mainRepo parent.
+	standaloneFiles := gitControlFiles([]string{wtRoot})
+	assert.Contains(t, standaloneFiles, wtPointer)
+	assert.NotContains(t, standaloneFiles, filepath.Join(wtGitDir, "config"))
+	assert.NoDirExists(t, filepath.Join(wtGitDir, "hooks"), "must not create hooks in unmounted parent gitdir")
+	assert.NoFileExists(t, filepath.Join(wtGitDir, "info", "attributes"), "must not create info/attributes in unmounted parent gitdir")
+	assert.NoDirExists(t, filepath.Join(mainGit, "hooks"), "must not create hooks in unmounted parent commondir")
+
+	standaloneSBPL := gitControlSBPL([]string{wtRoot})
+	assert.Contains(t, standaloneSBPL, wtPointer)
+	assert.NotContains(t, standaloneSBPL, filepath.Join(wtGitDir, "config"))
+
+	// Case 2: BOTH worktree and mainRepo mounted in writable -> Go tools, bwrap, and SBPL protect all targets.
+	ws, err := OpenWorkspace(WorkspaceOptions{
+		Dir:          wtRoot,
+		AllowedPaths: []string{mainRepo},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { ws.Close() })
+
+	for _, target := range []string{
+		wtPointer,
+		filepath.Join(wtGitDir, "config"),
+		filepath.Join(wtGitDir, "config.worktree"),
+		filepath.Join(wtGitDir, "hooks", "pre-commit"),
+		filepath.Join(wtGitDir, "info", "attributes"),
+		filepath.Join(mainGit, "config"),
+		filepath.Join(mainGit, "hooks", "post-checkout"),
+		filepath.Join(mainGit, "info", "attributes"),
+	} {
+		t.Run("go_writable_refused/"+filepath.Base(target), func(t *testing.T) {
+			_, err := ws.WritablePath(target)
+			assert.ErrorIs(t, err, ErrGitControl, target)
+		})
+	}
+
+	bothFiles := gitControlFiles(ws.WritableDirs())
+	for _, want := range []string{
+		wtPointer,
+		filepath.Join(wtGitDir, "config"),
+		filepath.Join(wtGitDir, "config.worktree"),
+		filepath.Join(wtGitDir, "hooks"),
+		filepath.Join(wtGitDir, "info", "attributes"),
+		filepath.Join(mainGit, "config"),
+		filepath.Join(mainGit, "hooks"),
+		filepath.Join(mainGit, "info", "attributes"),
+	} {
+		assert.Contains(t, bothFiles, want, "bwrap control bind missing %s", want)
+	}
+
+	bothSBPL := gitControlSBPL(ws.WritableDirs())
+	for _, want := range []string{
+		filepath.ToSlash(wtPointer),
+		filepath.ToSlash(filepath.Join(wtGitDir, "config")),
+		filepath.ToSlash(filepath.Join(wtGitDir, "config.worktree")),
+		filepath.ToSlash(filepath.Join(wtGitDir, "hooks")),
+		filepath.ToSlash(filepath.Join(wtGitDir, "info", "attributes")),
+		filepath.ToSlash(filepath.Join(mainGit, "config")),
+		filepath.ToSlash(filepath.Join(mainGit, "info", "attributes")),
+	} {
+		assert.Contains(t, bothSBPL, want, "Seatbelt SBPL missing %s", want)
+	}
+}
+
+func TestOpenWorkspaceExternalRootsAndROWinsDedup(t *testing.T) {
+	wsDir := t.TempDir()
+	rwDir := t.TempDir()
+	overlapDir := t.TempDir()
+
+	ws, err := OpenWorkspace(WorkspaceOptions{
+		Dir:           wsDir,
+		AllowedPaths:  []string{rwDir, overlapDir},
+		ReadOnlyPaths: []string{overlapDir},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { ws.Close() })
+
+	realRW, _ := filepath.EvalSymlinks(rwDir)
+	realOverlap, _ := filepath.EvalSymlinks(overlapDir)
+	assert.Equal(t, []ExternalRoot{
+		{Dir: realRW, Writable: true},
+		{Dir: realOverlap, Writable: false},
+	}, ws.ExternalRoots())
+}
+
+func TestBlockedScanLimitWarningNonDestructive(t *testing.T) {
+	scan := newBlockedScan(OSSandboxSpec{})
+	assert.Empty(t, scan.LimitWarning())
+
+	scan.limited = "entries"
+	scan.limitDir = "/big/tree"
+	w1 := scan.LimitWarning()
+	assert.Contains(t, w1, "50000 entries at /big/tree")
+	assert.False(t, scan.told, "LimitWarning must not consume turn limitNote")
+
+	assert.Equal(t, w1, scan.limitNote())
+	assert.Empty(t, scan.limitNote(), "limitNote stays one-shot per turn")
+	assert.Equal(t, w1, scan.LimitWarning(), "LimitWarning still surfaces for UI after turn notice fires")
+}
+
+func TestWorktreeGitEdgeCases(t *testing.T) {
+	realTmp := func() string {
+		d, err := filepath.EvalSymlinks(t.TempDir())
+		require.NoError(t, err)
+		return d
+	}
+	_, ok := resolveWorktreeGit("")
+	assert.False(t, ok)
+	assert.False(t, isGitControlPath("", []string{"/tmp"}))
+	assert.False(t, isGitControlPath("/tmp/x", nil))
+	assert.False(t, pathInAnyWritable("", []string{"/tmp"}))
+	assert.False(t, isGitDirControlRel("objects/pack", true))
+
+	parent := realTmp()
+	wt := filepath.Join(parent, "wt")
+	mainGit := filepath.Join(parent, "main", ".git")
+	wtGit := filepath.Join(mainGit, "worktrees", "wt")
+	require.NoError(t, os.MkdirAll(wt, 0o755))
+	require.NoError(t, os.MkdirAll(wtGit, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(wtGit, "commondir"), []byte("../.."), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: ../main/.git/worktrees/wt\n"), 0o644))
+
+	resolved, ok := resolveWorktreeGit(wt)
+	require.True(t, ok)
+	assert.Equal(t, wtGit, resolved.gitDir)
+	assert.Equal(t, mainGit, resolved.commonDir)
+
+	// Pointer without gitdir line or oversized file still protects the .git file itself.
+	noGitdir := realTmp()
+	require.NoError(t, os.WriteFile(filepath.Join(noGitdir, ".git"), []byte("not a gitdir pointer\n"), 0o644))
+	p1, ok := resolveWorktreeGit(noGitdir)
+	require.True(t, ok)
+	assert.Empty(t, p1.gitDir)
+
+	bigFile := realTmp()
+	require.NoError(t, os.WriteFile(filepath.Join(bigFile, ".git"), []byte(strings.Repeat("x", 5000)), 0o644))
+	p2, ok := resolveWorktreeGit(bigFile)
+	require.True(t, ok)
+	assert.Empty(t, p2.gitDir)
 }

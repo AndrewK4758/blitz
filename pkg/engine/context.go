@@ -214,6 +214,23 @@ func (w *Workspace) SetLocale(ctx context.Context, input string) (api.LocaleChan
 // SandboxSummary describes the sandbox commands run in, one line each.
 func (w *Workspace) SandboxSummary() []string { return w.tools.SandboxSummary() }
 
+// SandboxWarnings returns active sandbox scan-limit or boundary warnings.
+func (w *Workspace) SandboxWarnings() []string {
+	if w == nil || w.tools == nil {
+		return nil
+	}
+	return w.tools.SandboxWarnings()
+}
+
+// ExternalRoots returns configured external workspace roots (excluding the
+// primary workspace root) and their read-write flags.
+func (w *Workspace) ExternalRoots() []tools.ExternalRoot {
+	if w == nil || w.tools == nil || w.tools.Workspace() == nil {
+		return nil
+	}
+	return w.tools.Workspace().ExternalRoots()
+}
+
 // LoadImage reads an image from the workspace for a prompt.
 func (w *Workspace) LoadImage(path string) (*images.Image, error) { return w.tools.LoadImage(path) }
 

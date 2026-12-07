@@ -189,7 +189,7 @@ func Run(ctx context.Context, o Options) error {
 		}
 		slog.Info("workspace opened", "workspace", dir)
 		return w, nil
-	}, server.WithScheduler(server.SchedulerConfig{Store: store, Runs: runs, MaxConcurrent: cfg.Workers.Policy.MaxConcurrent}), server.WithVersion(o.Version), server.WithConfigDir(o.Config), server.WithLogDir(logDir(cfg)), server.WithShutdown(stop), server.WithUse(use))
+	}, server.WithScheduler(server.SchedulerConfig{Store: store, Runs: runs, MaxConcurrent: cfg.Workers.Policy.MaxConcurrent}), server.WithVersion(o.Version), server.WithConfigDir(o.Config), server.WithCLIAddDirs(o.Run.AddDirs), server.WithLogDir(logDir(cfg)), server.WithShutdown(stop), server.WithUse(use))
 	defer s.Close()
 	go server.RetryPings(ctx, use, pingRetry)
 

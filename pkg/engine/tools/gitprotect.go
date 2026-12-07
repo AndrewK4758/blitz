@@ -15,6 +15,7 @@
 package tools
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -49,6 +50,165 @@ func isGitControl(rel string) bool {
 	return gitControl.MatchString(filepath.ToSlash(rel))
 }
 
+type worktreeGitPaths struct {
+	gitFile   string
+	gitDir    string
+	commonDir string
+}
+
+// resolveWorktreeGit resolves worktree pointer metadata when root/.git is a
+// regular gitdir pointer file rather than a directory.
+func resolveWorktreeGit(root string) (worktreeGitPaths, bool) {
+	if root == "" {
+		return worktreeGitPaths{}, false
+	}
+	rootCanon := root
+	if r, err := filepath.EvalSymlinks(root); err == nil {
+		rootCanon = r
+	}
+	gitPath := filepath.Join(rootCanon, ".git")
+	info, err := os.Lstat(gitPath)
+	if err != nil || info.IsDir() || !info.Mode().IsRegular() {
+		return worktreeGitPaths{}, false
+	}
+	data, err := readSmallText(gitPath, 4096)
+	if err != nil {
+		return worktreeGitPaths{gitFile: gitPath}, true
+	}
+	var rawGitDir string
+	for line := range strings.SplitSeq(data, "\n") {
+		line = strings.TrimSpace(line)
+		if rest, ok := strings.CutPrefix(line, "gitdir:"); ok {
+			rawGitDir = strings.TrimSpace(rest)
+			break
+		}
+	}
+	out := worktreeGitPaths{gitFile: gitPath}
+	if rawGitDir == "" {
+		return out, true
+	}
+	gd := rawGitDir
+	if !filepath.IsAbs(gd) {
+		gd = filepath.Join(rootCanon, gd)
+	}
+	gd = filepath.Clean(gd)
+	if real, err := filepath.EvalSymlinks(gd); err == nil {
+		gd = filepath.Clean(real)
+	}
+	out.gitDir = gd
+	if commonRaw, err := readSmallText(filepath.Join(gd, "commondir"), 4096); err == nil {
+		cd := strings.TrimSpace(commonRaw)
+		if cd != "" {
+			if !filepath.IsAbs(cd) {
+				cd = filepath.Join(gd, cd)
+			}
+			cd = filepath.Clean(cd)
+			if real, err := filepath.EvalSymlinks(cd); err == nil {
+				cd = filepath.Clean(real)
+			}
+			out.commonDir = cd
+		}
+	}
+	return out, true
+}
+
+func readSmallText(path string, maxBytes int64) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() || info.Size() > maxBytes {
+		return "", errors.New("not a small regular file")
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+func isGitDirControlRel(rel string, includeWorktreeConfig bool) bool {
+	s := filepath.ToSlash(rel)
+	if caseInsensitiveFS {
+		s = strings.ToLower(s)
+	}
+	switch {
+	case s == "config", s == "hooks", strings.HasPrefix(s, "hooks/"), s == "info/attributes":
+		return true
+	case includeWorktreeConfig && s == "config.worktree":
+		return true
+	}
+	return false
+}
+
+func pathInAnyWritable(abs string, writable []string) bool {
+	if abs == "" {
+		return false
+	}
+	target := abs
+	if r, err := resolveExistingPrefix(target); err == nil {
+		target = r
+	}
+	for _, w := range writable {
+		if _, ok := relUnderDir(w, target); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func relUnderDir(root, abs string) (string, bool) {
+	rRoot := root
+	if r, err := filepath.EvalSymlinks(root); err == nil {
+		rRoot = r
+	}
+	rAbs := abs
+	if r, err := resolveExistingPrefix(abs); err == nil {
+		rAbs = r
+	}
+	if caseInsensitiveFS {
+		rRoot = strings.ToLower(filepath.Clean(rRoot))
+		rAbs = strings.ToLower(filepath.Clean(rAbs))
+	} else {
+		rRoot = filepath.Clean(rRoot)
+		rAbs = filepath.Clean(rAbs)
+	}
+	rel, err := filepath.Rel(rRoot, rAbs)
+	if err != nil || escapesRoot(rel) {
+		return "", false
+	}
+	return filepath.ToSlash(rel), true
+}
+
+// isGitControlPath reports whether abs is a protected git control target under
+// any writable root, covering standard .git directories, worktree .git pointer
+// files, and in-writable-root worktree gitdir/commondir targets (SH-23b).
+func isGitControlPath(abs string, writable []string) bool {
+	if abs == "" || len(writable) == 0 {
+		return false
+	}
+	for _, w := range writable {
+		if rel, ok := relUnderDir(w, abs); ok && isGitControl(rel) {
+			return true
+		}
+		wt, ok := resolveWorktreeGit(w)
+		if !ok {
+			continue
+		}
+		if rel, ok := relUnderDir(wt.gitFile, abs); ok && rel == "." {
+			return true
+		}
+		if wt.gitDir != "" && pathInAnyWritable(wt.gitDir, writable) {
+			if rel, ok := relUnderDir(wt.gitDir, abs); ok && isGitDirControlRel(rel, true) {
+				return true
+			}
+		}
+		if wt.commonDir != "" && pathInAnyWritable(wt.commonDir, writable) {
+			if rel, ok := relUnderDir(wt.commonDir, abs); ok && isGitDirControlRel(rel, false) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // gitControlSBPL is the macOS profile's rule keeping commands from
 // writing those files under the writable dirs: last among the write
 // rules, so it wins over them. Seatbelt matches its regexes without case
@@ -61,37 +221,79 @@ func gitControlSBPL(writable []string) string {
 	sb.WriteString("(deny file-write*\n")
 	for _, d := range writable {
 		fmt.Fprintf(&sb, "  (regex #\"^%s/%s\")\n", regexp.QuoteMeta(filepath.ToSlash(d)), gitControlPattern)
+		wt, ok := resolveWorktreeGit(d)
+		if !ok {
+			continue
+		}
+		fmt.Fprintf(&sb, "  (literal %s)\n", sbplString(filepath.ToSlash(wt.gitFile)))
+		if wt.gitDir != "" && pathInAnyWritable(wt.gitDir, writable) {
+			gd := filepath.ToSlash(wt.gitDir)
+			fmt.Fprintf(&sb, "  (literal %s)\n", sbplString(gd+"/config"))
+			fmt.Fprintf(&sb, "  (literal %s)\n", sbplString(gd+"/config.worktree"))
+			fmt.Fprintf(&sb, "  (literal %s)\n", sbplString(gd+"/hooks"))
+			fmt.Fprintf(&sb, "  (regex #\"^%s/hooks/\")\n", regexp.QuoteMeta(gd))
+			fmt.Fprintf(&sb, "  (literal %s)\n", sbplString(gd+"/info/attributes"))
+		}
+		if wt.commonDir != "" && pathInAnyWritable(wt.commonDir, writable) {
+			cd := filepath.ToSlash(wt.commonDir)
+			fmt.Fprintf(&sb, "  (literal %s)\n", sbplString(cd+"/config"))
+			fmt.Fprintf(&sb, "  (literal %s)\n", sbplString(cd+"/hooks"))
+			fmt.Fprintf(&sb, "  (regex #\"^%s/hooks/\")\n", regexp.QuoteMeta(cd))
+			fmt.Fprintf(&sb, "  (literal %s)\n", sbplString(cd+"/info/attributes"))
+		}
 	}
 	sb.WriteString(")\n")
 	return sb.String()
 }
 
 // gitControlFiles are the files and folders bubblewrap binds read-only
-// under the writable dirs: each repository's at the top of one (and its
-// submodules'). A bind needs its target, so a repository without hooks/
-// or info/attributes gets an empty one first, made by Blitz outside the
-// sandbox: otherwise a command could make one git would run (an empty
-// attributes file is as none, an empty hooks folder runs nothing).
-// config.worktree is read only when the config, bound already, says so.
+// under the writable dirs: each repository's at the top of one, its
+// submodules', and any git worktree pointer file plus in-writable-root
+// gitdir/commondir control files. A bind needs its target, so a repository
+// inside writable roots without hooks/ or info/attributes gets an empty
+// one first, made by Blitz outside the sandbox (never mutating unmounted
+// parent repositories outside writable).
 func gitControlFiles(writable []string) []string {
 	var out []string
+	seen := map[string]bool{}
+	addExisting := func(p string) {
+		if seen[p] {
+			return
+		}
+		if _, err := os.Lstat(p); err == nil {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	appendGitControlDir := func(g string, rels ...string) {
+		ensureGitControl(g)
+		for _, rel := range rels {
+			addExisting(filepath.Join(g, rel))
+		}
+	}
+
 	for _, d := range writable {
 		gitDir := filepath.Join(d, ".git")
-		if info, err := os.Stat(gitDir); err != nil || !info.IsDir() {
+		if info, err := os.Stat(gitDir); err == nil && info.IsDir() {
+			dirs := []string{gitDir}
+			if mods, _ := filepath.Glob(filepath.Join(gitDir, "modules", "*")); len(mods) > 0 {
+				dirs = append(dirs, mods...)
+			}
+			for _, g := range dirs {
+				appendGitControlDir(g, "config", "config.worktree", "hooks", filepath.Join("info", "attributes"))
+			}
 			continue
 		}
-		dirs := []string{gitDir}
-		if mods, _ := filepath.Glob(filepath.Join(gitDir, "modules", "*")); len(mods) > 0 {
-			dirs = append(dirs, mods...)
+		wt, ok := resolveWorktreeGit(d)
+		if !ok {
+			continue
 		}
-		for _, g := range dirs {
-			ensureGitControl(g)
-			for _, rel := range []string{"config", "config.worktree", "hooks", filepath.Join("info", "attributes")} {
-				p := filepath.Join(g, rel)
-				if _, err := os.Lstat(p); err == nil {
-					out = append(out, p)
-				}
-			}
+		addExisting(wt.gitFile)
+		if wt.gitDir != "" && pathInAnyWritable(wt.gitDir, writable) {
+			appendGitControlDir(wt.gitDir, "config", "config.worktree", "hooks", filepath.Join("info", "attributes"))
+		}
+		if wt.commonDir != "" && pathInAnyWritable(wt.commonDir, writable) {
+			appendGitControlDir(wt.commonDir, "config", "hooks", filepath.Join("info", "attributes"))
 		}
 	}
 	return out

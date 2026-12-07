@@ -105,17 +105,20 @@ func overlay(cfg *Config, prefixDir, workspace string) error {
 	}
 	path := filepath.Join(dir, ".env.toml")
 	// A list the workspace sets would replace the global one: its
-	// permission rules add to the global rules instead.
+	// permission rules and external sandbox paths add to the global ones
+	// instead (with read_only_paths winning over allowed_paths on overlap).
 	// Its MCP servers add to the global ones in the same way. Which
 	// organization Blitz connects to isn't a workspace's to say.
-	global, globalMCP, enterprise := cfg.Permissions, cfg.MCP, cfg.Enterprise
+	global, globalMCP, globalSandbox, enterprise := cfg.Permissions, cfg.MCP, cfg.Sandbox, cfg.Enterprise
 	cfg.Permissions, cfg.MCP = PermissionsConfig{}, MCPConfig{}
+	cfg.Sandbox.AllowedPaths, cfg.Sandbox.ReadOnlyPaths = nil, nil
 	defer func() { cfg.Enterprise = enterprise }()
 	md, err := decodeSettings(path, cfg)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 	case err != nil:
 		cfg.Permissions, cfg.MCP = global, globalMCP
+		cfg.Sandbox.AllowedPaths, cfg.Sandbox.ReadOnlyPaths = globalSandbox.AllowedPaths, globalSandbox.ReadOnlyPaths
 		return fmt.Errorf("the workspace's settings: %w", err)
 	default:
 		cfg.Warnings = append(cfg.Warnings, unknownSettings(path, md)...)
@@ -125,6 +128,11 @@ func overlay(cfg *Config, prefixDir, workspace string) error {
 	}
 	cfg.Permissions = global.Merge(cfg.Permissions)
 	cfg.MCP.Servers = mergeMCP(globalMCP.Servers, cfg.MCP.Servers, cfg.MCP.Off)
+	cfg.Sandbox.AllowedPaths, cfg.Sandbox.ReadOnlyPaths = MergeSandboxPaths(
+		workspace,
+		globalSandbox.AllowedPaths, globalSandbox.ReadOnlyPaths,
+		cfg.Sandbox.AllowedPaths, cfg.Sandbox.ReadOnlyPaths,
+	)
 	return nil
 }
 

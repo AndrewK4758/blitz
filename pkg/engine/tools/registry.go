@@ -741,6 +741,18 @@ func (r *Registry) SandboxSummary() []string {
 	return lines
 }
 
+// SandboxWarnings returns active warnings surfaced by the shell sandbox (for
+// example, Linux blocked-path scan truncation caps once tripped).
+func (r *Registry) SandboxWarnings() []string {
+	if r == nil || r.exec == nil || r.exec.Sandbox == nil {
+		return nil
+	}
+	if w := r.exec.Sandbox.LimitWarning(); w != "" {
+		return []string{w}
+	}
+	return nil
+}
+
 // ShellSandbox returns the OS sandbox used for commands.
 func (r *Registry) ShellSandbox() *OSSandbox { return r.exec.Sandbox }
 

@@ -17,7 +17,7 @@
 import { timestampFromDate } from "@bufbuild/protobuf/wkt";
 import { Code, ConnectError, type ServiceImpl } from "@connectrpc/connect";
 import { ErrorInfoSchema } from "../gen/blitz/v1/turn_pb";
-import { WorkspaceService } from "../gen/blitz/v1/workspace_pb";
+import { ExternalDirMode, ExternalDirScope, WorkspaceService, type ExternalDir } from "../gen/blitz/v1/workspace_pb";
 import { personalityCheck, sessionSetting, setModelSetting, type ModelSettings } from "./fakeChecks";
 import { fakeAccepted, fakeModeNote, fakeModelInfo, fakeModelSettings, fakePersonality, fakePersonalityOf, searchSettingsOf } from "./fakeConfigData";
 import { fakeHealthHandlers } from "./fakeHealth";
@@ -33,12 +33,52 @@ let fakeLogDays = ["2026-09-28", "2026-09-27"];
 
 /** Returns the fake ConnectRPC handler implementation for WorkspaceService. */
 export function fakeWorkspaceService(): ServiceImpl<typeof WorkspaceService> {
+  const externalDirs = new Map<string, Pick<ExternalDir, "path" | "mode" | "scope" | "active">[]>();
+  const extDirsFor = (workspace: string) => {
+    let list = externalDirs.get(workspace);
+    if (!list) {
+      list = [{ path: "/opt/shared-docs", mode: ExternalDirMode.READ_ONLY, scope: ExternalDirScope.GLOBAL, active: true }];
+      externalDirs.set(workspace, list);
+    }
+    return list;
+  };
   const impl: Partial<ServiceImpl<typeof WorkspaceService>> = {
     ...fakeWorkspaceGitHandlers(),
     ...fakeWorkspaceStudioHandlers(),
     ...fakeHealthHandlers(),
     ...fakePicturesAndSpecsHandlers(),
-    getSandbox: () => ({ summary: ["Shell commands: sandboxed (sandbox-exec)", "Network: allowed for listed hosts", "Writable: the workspace and the temp folder"] }),
+    getSandbox: () => ({ summary: ["Shell commands: sandboxed (sandbox-exec)", "Network: allowed for listed hosts", "Writable: the workspace and the temp folder"], warnings: [] }),
+    listExternalDirs: ({ workspace }) => ({ dirs: extDirsFor(workspace), needsReopen: false, sandboxWarnings: [] }),
+    addExternalDir: ({ workspace, path, mode }) => {
+      const clean = path.trim();
+      if (!clean || clean === workspace) throw fakeInvalid("invalid external directory", "INVALID_EXTERNAL_DIR");
+      if (clean === "/" || clean.endsWith("/.ssh")) throw fakeInvalid("directory blocked by sandbox policy", "BLOCKED_EXTERNAL_DIR");
+      const list = extDirsFor(workspace);
+      if (list.some((d) => d.path === clean)) {
+        throw new ConnectError("external directory already exists", Code.AlreadyExists);
+      }
+      const next = [...list, { path: clean, mode: mode || ExternalDirMode.READ_ONLY, scope: ExternalDirScope.WORKSPACE, active: true }];
+      externalDirs.set(workspace, next);
+      return { dirs: next, reopened: true, needsReopen: false };
+    },
+    updateExternalDir: ({ workspace, path, mode }) => {
+      const list = extDirsFor(workspace);
+      const found = list.find((d) => d.path === path);
+      if (!found) throw new ConnectError("external directory not found", Code.NotFound);
+      if (found.scope === ExternalDirScope.GLOBAL) throw new ConnectError("global entry is read-only", Code.FailedPrecondition);
+      const next = list.map((d) => (d.path === path ? { ...d, mode } : d));
+      externalDirs.set(workspace, next);
+      return { dirs: next, reopened: true, needsReopen: false };
+    },
+    removeExternalDir: ({ workspace, path }) => {
+      const list = extDirsFor(workspace);
+      const found = list.find((d) => d.path === path);
+      if (!found) throw new ConnectError("external directory not found", Code.NotFound);
+      if (found.scope === ExternalDirScope.GLOBAL) throw new ConnectError("global entry is read-only", Code.FailedPrecondition);
+      const next = list.filter((d) => d.path !== path);
+      externalDirs.set(workspace, next);
+      return { dirs: next, reopened: true, needsReopen: false };
+    },
     pinModel: ({ agent, ref }) => ({ agent, model: ref }),
     unpinModel: ({ agent, workspace }) => ({ agent, model: state(workspace).settings.model }),
     reloadMemory: () => ({ paths: ["/home/me/blitz/AGENTS.md", "/home/me/blitz/.agents/AGENTS.md"], files: ["AGENTS.md"] }),

@@ -51,25 +51,26 @@ type Opener func(ctx context.Context, dir string) (*engine.Workspace, error)
 // Server holds the open workspaces and serves the API.
 type Server struct {
 	// use counts the front ends' use (WithUse; spec_054_active_installs).
-	use       *pings.Recorder
-	open      Opener
-	version   string      // reported by GetServiceInfo
-	configDir string      // the settings directory (--config; \"\" for ~/.blitz)
-	started   time.Time   // when New ran
-	program   os.FileInfo // the executable as it was then (nil if unknown)
-	settings  string      // the global settings as they were then (config.RestartStamp)
-	logDir    string      // where the diagnostic log is written ("": off)
-	shutdown  func()      // stops the service, for Shutdown (nil: it can't)
-	sched     *scheduler  // nil: workers aren't run
-	broker    *broker
-	runs      runs           // background runs
-	turns     liveTurns      // turns with an ID, which outlive their streams
-	evals     evalRuns       // eval runs going on
-	models    modelLists     // providers' models, for ListModels
-	act       activity       // requests served, for IdleFor
-	signins   signin.Runner  // providers' sign-ins, one per provider at a time
-	ent       enterpriseConn // the organization's service (spec_053_enterprise)
-	upkeep    upkeep         // health checks and reflections going
+	use        *pings.Recorder
+	open       Opener
+	version    string      // reported by GetServiceInfo
+	configDir  string      // the settings directory (--config; \"\" for ~/.blitz)
+	cliAddDirs []string    // launch-time --add-dir overrides (ephemeral read-write)
+	started    time.Time   // when New ran
+	program    os.FileInfo // the executable as it was then (nil if unknown)
+	settings   string      // the global settings as they were then (config.RestartStamp)
+	logDir     string      // where the diagnostic log is written ("": off)
+	shutdown   func()      // stops the service, for Shutdown (nil: it can't)
+	sched      *scheduler  // nil: workers aren't run
+	broker     *broker
+	runs       runs           // background runs
+	turns      liveTurns      // turns with an ID, which outlive their streams
+	evals      evalRuns       // eval runs going on
+	models     modelLists     // providers' models, for ListModels
+	act        activity       // requests served, for IdleFor
+	signins    signin.Runner  // providers' sign-ins, one per provider at a time
+	ent        enterpriseConn // the organization's service (spec_053_enterprise)
+	upkeep     upkeep         // health checks and reflections going
 
 	voice        voices // the open voice conversations
 	mu           sync.Mutex
@@ -296,6 +297,70 @@ func (s *Server) openDirs() []string {
 		out = append(out, dir)
 	}
 	slices.Sort(out)
+	return out
+}
+
+type callerContextKey struct{}
+
+// WithCaller returns a child context carrying an authenticated caller identity
+// for service-level audit logging.
+func WithCaller(ctx context.Context, caller string) context.Context {
+	return context.WithValue(ctx, callerContextKey{}, strings.TrimSpace(caller))
+}
+
+// callerFromContext returns the authenticated caller identity, or "local"
+// for direct local socket connections.
+func callerFromContext(ctx context.Context) string {
+	if ctx != nil {
+		if caller, ok := ctx.Value(callerContextKey{}).(string); ok && strings.TrimSpace(caller) != "" {
+			return strings.TrimSpace(caller)
+		}
+	}
+	return "local"
+}
+
+// WithCLIAddDirs records launch-time --add-dir roots supplied to blitzd so
+// WorkspaceService.ListExternalDirs can surface ephemeral CLI roots without
+// persisting them into settings files.
+func WithCLIAddDirs(dirs []string) Option {
+	return func(s *Server) {
+		s.cliAddDirs = slices.Clone(dirs)
+	}
+}
+
+// lookupOpenWorkspace returns the already-open workspace matching dir without
+// opening a closed workspace.
+func (s *Server) lookupOpenWorkspace(dir string) (*workspace, bool) {
+	key, err := canonical(dir)
+	if err != nil {
+		return nil, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	w, ok := s.workspaces[key]
+	return w, ok
+}
+
+// openWorkspacesForScope returns open workspaces affected by a config write in
+// scope dir (all open workspaces when dir == "", else only the matching root).
+func (s *Server) openWorkspacesForScope(dir string) []*workspace {
+	key := ""
+	if dir != "" {
+		c, err := canonical(dir)
+		if err != nil {
+			key = filepath.Clean(dir)
+		} else {
+			key = c
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []*workspace
+	for d, w := range s.workspaces {
+		if dir == "" || d == key {
+			out = append(out, w)
+		}
+	}
 	return out
 }
 

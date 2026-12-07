@@ -56,6 +56,9 @@ type OSSandboxSpec struct {
 	// one after another (a skill script box, one per run): the platform
 	// is probed once, and bubblewrap's blocked-path scan is reused.
 	shared *sharedSandbox
+	// setLimitWarning lets a platform wrapper register a read-only callback
+	// exposing tripped scan caps without altering nativeSandbox signatures.
+	setLimitWarning func(func() string)
 }
 
 // scanRoots returns the directories to walk for blocked-path discovery.
@@ -87,11 +90,12 @@ func (s *sharedSandbox) blockedScan(spec OSSandboxSpec) *blockedScan {
 // OSSandbox wraps command argv so they run under the platform sandbox
 // (.agents/specs/001 OVER-02; .agents/specs/003 SEC-01, SEC-02).
 type OSSandbox struct {
-	mode   ShellSandboxMode
-	active bool
-	reason string // why it is inactive
-	wrapFn sandboxWrapper
-	spec   OSSandboxSpec
+	mode         ShellSandboxMode
+	active       bool
+	reason       string // why it is inactive
+	wrapFn       sandboxWrapper
+	limitWarning func() string
+	spec         OSSandboxSpec
 }
 
 // sandboxWrapper rewrites a command's argv to run it sandboxed. Getting
@@ -126,6 +130,10 @@ func NewOSSandbox(spec OSSandboxSpec) (*OSSandbox, error) {
 		s.reason = "disabled by configuration"
 		return s, nil
 	}
+	var limitFn func() string
+	if spec.setLimitWarning == nil {
+		spec.setLimitWarning = func(fn func() string) { limitFn = fn }
+	}
 	wrap, err := platformSandbox(spec)
 	if err != nil {
 		if spec.Mode == SandboxRequired {
@@ -134,8 +142,17 @@ func NewOSSandbox(spec OSSandboxSpec) (*OSSandbox, error) {
 		s.reason = err.Error()
 		return s, nil
 	}
-	s.active, s.wrapFn = true, wrap
+	s.active, s.wrapFn, s.limitWarning = true, wrap, limitFn
 	return s, nil
+}
+
+// LimitWarning returns the active OS sandbox scan-limit warning when a scan cap
+// has been tripped during execution, or "" otherwise.
+func (s *OSSandbox) LimitWarning() string {
+	if s == nil || s.limitWarning == nil {
+		return ""
+	}
+	return s.limitWarning()
 }
 
 // Active reports whether shell commands run sandboxed.

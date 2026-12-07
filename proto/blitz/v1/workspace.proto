@@ -55,6 +55,21 @@ service WorkspaceService {
   rpc CloseWorkspace(CloseWorkspaceRequest) returns (CloseWorkspaceResponse);
   // Describes the sandbox commands run in, one line each.
   rpc GetSandbox(GetSandboxRequest) returns (GetSandboxResponse);
+  // Lists configured external directories, active CLI roots, and any sandbox
+  // limit warnings for a workspace (INVALID_WORKSPACE).
+  rpc ListExternalDirs(ListExternalDirsRequest) returns (ListExternalDirsResponse);
+  // Validates and persists an external directory to a workspace's settings,
+  // reopening an idle open workspace when possible (INVALID_EXTERNAL_DIR,
+  // BLOCKED_EXTERNAL_DIR, EXTERNAL_DIR_EXISTS).
+  rpc AddExternalDir(AddExternalDirRequest) returns (AddExternalDirResponse);
+  // Changes the access mode of an existing workspace-scoped external
+  // directory, reopening an idle open workspace when possible
+  // (INVALID_EXTERNAL_DIR, EXTERNAL_DIR_NOT_FOUND, EXTERNAL_DIR_GLOBAL_READONLY).
+  rpc UpdateExternalDir(UpdateExternalDirRequest) returns (UpdateExternalDirResponse);
+  // Removes a workspace-scoped external directory, reopening an idle open
+  // workspace when possible (INVALID_EXTERNAL_DIR, EXTERNAL_DIR_NOT_FOUND,
+  // EXTERNAL_DIR_GLOBAL_READONLY).
+  rpc RemoveExternalDir(RemoveExternalDirRequest) returns (RemoveExternalDirResponse);
 
   // Returns every agent and which is active.
   rpc ListAgents(ListAgentsRequest) returns (ListAgentsResponse);
@@ -748,6 +763,85 @@ message GetSandboxRequest {
 // Response message for WorkspaceService.GetSandbox.
 message GetSandboxResponse {
   repeated string summary = 1;
+  repeated string warnings = 2;
+}
+
+// ExternalDirMode identifies how an external directory is exposed to the
+// workspace's tools and OS sandbox.
+enum ExternalDirMode {
+  EXTERNAL_DIR_MODE_UNSPECIFIED = 0;
+  EXTERNAL_DIR_MODE_READ_ONLY = 1;
+  EXTERNAL_DIR_MODE_READ_WRITE = 2;
+}
+
+// ExternalDirScope identifies where an external directory entry comes from.
+enum ExternalDirScope {
+  EXTERNAL_DIR_SCOPE_UNSPECIFIED = 0;
+  EXTERNAL_DIR_SCOPE_WORKSPACE = 1;
+  EXTERNAL_DIR_SCOPE_GLOBAL = 2;
+  EXTERNAL_DIR_SCOPE_CLI = 3;
+}
+
+// ExternalDir is a configured or runtime external directory attached to a
+// workspace.
+message ExternalDir {
+  string path = 1;
+  ExternalDirMode mode = 2;
+  ExternalDirScope scope = 3;
+  bool active = 4;
+}
+
+// Request message for WorkspaceService.ListExternalDirs.
+message ListExternalDirsRequest {
+  string workspace = 1;
+}
+
+// Response message for WorkspaceService.ListExternalDirs.
+message ListExternalDirsResponse {
+  repeated ExternalDir dirs = 1;
+  bool needs_reopen = 2;
+  repeated string sandbox_warnings = 3;
+}
+
+// Request message for WorkspaceService.AddExternalDir.
+message AddExternalDirRequest {
+  string workspace = 1;
+  string path = 2;
+  ExternalDirMode mode = 3;
+}
+
+// Response message for WorkspaceService.AddExternalDir.
+message AddExternalDirResponse {
+  repeated ExternalDir dirs = 1;
+  bool reopened = 2;
+  bool needs_reopen = 3;
+}
+
+// Request message for WorkspaceService.UpdateExternalDir.
+message UpdateExternalDirRequest {
+  string workspace = 1;
+  string path = 2;
+  ExternalDirMode mode = 3;
+}
+
+// Response message for WorkspaceService.UpdateExternalDir.
+message UpdateExternalDirResponse {
+  repeated ExternalDir dirs = 1;
+  bool reopened = 2;
+  bool needs_reopen = 3;
+}
+
+// Request message for WorkspaceService.RemoveExternalDir.
+message RemoveExternalDirRequest {
+  string workspace = 1;
+  string path = 2;
+}
+
+// Response message for WorkspaceService.RemoveExternalDir.
+message RemoveExternalDirResponse {
+  repeated ExternalDir dirs = 1;
+  bool reopened = 2;
+  bool needs_reopen = 3;
 }
 
 // AgentInfo describes an agent.

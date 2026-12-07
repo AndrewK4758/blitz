@@ -73,6 +73,7 @@ func newConfigCommand(g *globalFlags) *cobra.Command {
 	cmd.AddCommand(configValueCommands(g)...)
 	cmd.AddCommand(keyCommands(g)...)
 	cmd.AddCommand(permissionsCommand(g))
+	cmd.AddCommand(externalDirsCommand(g))
 	return cmd
 }
 

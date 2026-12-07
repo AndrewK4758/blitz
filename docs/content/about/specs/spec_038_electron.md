@@ -55,7 +55,7 @@ This spec began as a trial of Electron beside the Wails app: Chromium on macOS, 
 
 - **EL-20** `window.blitzElectron` has `methods` (the calls below), `nativeGlass`, `call(method, ...args)`, `pathsOf(files)` (EL-15) and `on(event, f)` for `menu:about`, `menu:settings`, `deeplink:open` and `notification:open`. The main process answers only calls from the page's own origin, and only these:
 - **EL-20a** *2026-11-05 (scan N26-apps-other spec gaps).* `on(event, f)` also delivers `preview:state` (EL-100), `tasks:open` (EL-110), `agentbrowser:message` and `agentbrowser:closed` (EL-17).
-  - `ChooseWorkspace(title)`: the system's folder picker (it can make a folder); `""` when cancelled.
+  - `ChooseWorkspace(title[, defaultPath])`: the system's folder picker (it can make a folder); when `defaultPath` is given, `resolveDialogDir` expands `~`, opens at that directory (or its parent if it names a file), and falls back when missing; `""` when cancelled.
   - `Notify(title, body, dir)`: a system notification; a click brings the window back and sends `notification:open` with `dir`.
   - `OpenURL(url)`: web and mail links only, in the system's browser; anything else is an error.
   - `PrintPDF(html, pageSize)`: the page (whole HTML, pictures inline) printed to PDF in a hidden window with its scripts off, on A4 or Letter paper with 15 mm margins, once it has loaded and its fonts and pictures are ready to draw (at most 10 s more: DSK-93a); the bytes as base64 (DSK-93a). A minute at most.
