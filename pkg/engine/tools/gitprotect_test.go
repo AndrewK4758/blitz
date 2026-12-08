@@ -228,7 +228,8 @@ func TestGitControlFilesMadeToBind(t *testing.T) {
 }
 
 func TestWorktreeGitControlProtectionAndNonMutation(t *testing.T) {
-	mainRepo := t.TempDir()
+	mainRepo, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
 	mainGit := filepath.Join(mainRepo, ".git")
 	wtGitDir := filepath.Join(mainGit, "worktrees", "wt1")
 	require.NoError(t, os.MkdirAll(wtGitDir, 0o755))
@@ -237,7 +238,8 @@ func TestWorktreeGitControlProtectionAndNonMutation(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(wtGitDir, "config.worktree"), []byte("[extensions]\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(wtGitDir, "commondir"), []byte("../..\n"), 0o644))
 
-	wtRoot := t.TempDir()
+	wtRoot, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
 	wtPointer := filepath.Join(wtRoot, ".git")
 	require.NoError(t, os.WriteFile(wtPointer, []byte("gitdir: "+wtGitDir+"\n"), 0o644))
 
@@ -251,8 +253,23 @@ func TestWorktreeGitControlProtectionAndNonMutation(t *testing.T) {
 	assert.NoDirExists(t, filepath.Join(mainGit, "hooks"), "must not create hooks in unmounted parent commondir")
 
 	standaloneSBPL := gitControlSBPL([]string{wtRoot})
-	assert.Contains(t, standaloneSBPL, wtPointer)
-	assert.NotContains(t, standaloneSBPL, filepath.Join(wtGitDir, "config"))
+	assert.Contains(t, standaloneSBPL, sbplString(filepath.ToSlash(wtPointer)))
+	assert.NotContains(t, standaloneSBPL, sbplString(filepath.ToSlash(filepath.Join(wtGitDir, "config"))))
+
+	// Case 1b: symlinked worktree root resolves to canonical wtPointer without mutating unmounted parent.
+	aliasParent := t.TempDir()
+	wtAlias := filepath.Join(aliasParent, "wt-link")
+	require.NoError(t, os.Symlink(wtRoot, wtAlias))
+	aliasFiles := gitControlFiles([]string{wtAlias})
+	assert.Contains(t, aliasFiles, wtPointer)
+	assert.NotContains(t, aliasFiles, filepath.Join(wtGitDir, "config"))
+	assert.NoDirExists(t, filepath.Join(wtGitDir, "hooks"), "must not create hooks in unmounted parent gitdir via alias")
+	assert.NoFileExists(t, filepath.Join(wtGitDir, "info", "attributes"), "must not create info/attributes in unmounted parent gitdir via alias")
+	assert.NoDirExists(t, filepath.Join(mainGit, "hooks"), "must not create hooks in unmounted parent commondir via alias")
+
+	aliasSBPL := gitControlSBPL([]string{wtAlias})
+	assert.Contains(t, aliasSBPL, sbplString(filepath.ToSlash(wtPointer)))
+	assert.NotContains(t, aliasSBPL, sbplString(filepath.ToSlash(filepath.Join(wtGitDir, "config"))))
 
 	// Case 2: BOTH worktree and mainRepo mounted in writable -> Go tools, bwrap, and SBPL protect all targets.
 	ws, err := OpenWorkspace(WorkspaceOptions{
@@ -302,7 +319,7 @@ func TestWorktreeGitControlProtectionAndNonMutation(t *testing.T) {
 		filepath.ToSlash(filepath.Join(mainGit, "config")),
 		filepath.ToSlash(filepath.Join(mainGit, "info", "attributes")),
 	} {
-		assert.Contains(t, bothSBPL, want, "Seatbelt SBPL missing %s", want)
+		assert.Contains(t, bothSBPL, sbplString(want), "Seatbelt SBPL missing %s", want)
 	}
 }
 

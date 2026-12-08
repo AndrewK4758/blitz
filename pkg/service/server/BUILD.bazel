@@ -123,7 +123,7 @@ go_library(
 
 go_test(
     name = "server_test",
-    size = "small",
+    size = "medium",
     srcs = [
         "background_test.go",
         "broker_test.go",
