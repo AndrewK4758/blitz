@@ -185,3 +185,16 @@ func TestLimitedWorkerRun(t *testing.T) {
 	assert.Equal(t, pb.RunStatus_RUN_STATUS_LIMITED, run.Status, "run %v", run)
 	assert.Equal(t, "RUN_LIMITED", run.Error.GetReason())
 }
+
+// A run that has ended isn't listed as running, though it's still in live
+// while its watchers hear so (the run log already has its record).
+func TestLiveRunsLeavesOutEndedRuns(t *testing.T) {
+	sc := &scheduler{live: map[string]*liveRun{
+		"a": {run: api.Run{ID: "a", Workspace: "/w", Worker: "slow", Status: api.RunRunning}},
+		"b": {run: api.Run{ID: "b", Workspace: "/w", Worker: "slow", Status: api.RunStopped}},
+	}}
+	runs := sc.liveRuns("", "")
+	require.Len(t, runs, 1)
+	assert.Equal(t, "a", runs[0].ID)
+	assert.Empty(t, sc.liveRuns("/w", "other"))
+}

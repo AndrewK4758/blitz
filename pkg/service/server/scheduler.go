@@ -419,6 +419,11 @@ func (sc *scheduler) liveRuns(dir, name string) []api.Run {
 		lr.mu.Lock()
 		r := lr.run
 		lr.mu.Unlock()
+		// A run that has ended stays in live a moment while its watchers
+		// hear so; its record is already in the run log.
+		if r.Status != api.RunRunning {
+			continue
+		}
 		if (dir == "" || r.Workspace == dir) && (name == "" || r.Worker == name) {
 			out = append(out, r)
 		}
