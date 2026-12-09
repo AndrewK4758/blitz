@@ -17,10 +17,12 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -54,6 +56,7 @@ func readAuditEntries(t *testing.T, path string) []audit.Entry {
 func TestExternalDirsServiceLifecycleAndAudit(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("MODENV_PREFIX", "")
 
 	ws := t.TempDir()
@@ -68,10 +71,10 @@ func TestExternalDirsServiceLifecycleAndAudit(t *testing.T) {
 	globalTOML := strings.Join([]string{
 		"[audit]",
 		"enabled = true",
-		"dir = " + `"` + auditDir + `"`,
+		"dir = " + strconv.Quote(auditDir),
 		"",
 		"[sandbox]",
-		"read_only_paths = [" + `"` + globalExt + `"` + "]",
+		"read_only_paths = [" + strconv.Quote(globalExt) + "]",
 	}, "\n") + "\n"
 	require.NoError(t, os.WriteFile(filepath.Join(globalCfg, ".env.toml"), []byte(globalTOML), 0o600))
 
@@ -229,7 +232,7 @@ func TestExternalDirsBusyReopenAndSaveConfigFile(t *testing.T) {
 			// SaveConfigFile mutating sandbox.read_only_paths also reports busy problem instead of tearing down active turn.
 			saveRes, serr := c.config.SaveConfigFile(ctx, connect.NewRequest(&pb.SaveConfigFileRequest{
 				Workspace: ws,
-				Text:      "[sandbox]\nread_only_paths = [\"" + ext + "\", \"" + ext2 + "\"]\n",
+				Text:      fmt.Sprintf("[sandbox]\nread_only_paths = [%s, %s]\n", strconv.Quote(ext), strconv.Quote(ext2)),
 			}))
 			require.NoError(t, serr)
 			require.NotEmpty(t, saveRes.Msg.Change.Problems)
@@ -271,17 +274,18 @@ func TestExternalDirsBusyReopenAndSaveConfigFile(t *testing.T) {
 
 func TestExternalDirAuditWithCaller(t *testing.T) {
 	_, s := serve(t, nil, genai.NewContentFromText("ok", genai.RoleModel))
-	home := os.Getenv("HOME")
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
 	auditDir := filepath.Join(t.TempDir(), "audit")
 	require.NoError(t, os.MkdirAll(filepath.Join(home, ".blitz"), 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(home, ".blitz", ".env.toml"), []byte("[audit]\nenabled = true\ndir = \""+auditDir+"\"\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(home, ".blitz", ".env.toml"), []byte(fmt.Sprintf("[audit]\nenabled = true\ndir = %s\n", strconv.Quote(auditDir))), 0o600))
 
 	ws := t.TempDir()
 	ext := t.TempDir()
 	h := workspaceService{s: s}
 
 	ctx := WithCaller(context.Background(), "principal-99")
-	_, err := h.AddExternalDir(ctx, connect.NewRequest(&pb.AddExternalDirRequest{
+	_, err = h.AddExternalDir(ctx, connect.NewRequest(&pb.AddExternalDirRequest{
 		Workspace: ws,
 		Path:      ext,
 		Mode:      pb.ExternalDirMode_EXTERNAL_DIR_MODE_READ_ONLY,

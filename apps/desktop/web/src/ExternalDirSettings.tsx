@@ -115,8 +115,10 @@ export function resolveBrowseStartPath(workspaceDir: string, typedPath: string):
   const trimmed = typedPath.trim();
   if (!trimmed) return "";
   if (trimmed.startsWith("/") || trimmed.startsWith("~") || /^[A-Za-z]:[\\/]/.test(trimmed)) return trimmed;
+  const sep = workspaceDir.includes("\\") ? "\\" : "/";
   const base = workspaceDir.replace(/[\\/]+$/, "");
-  return base ? `${base}/${trimmed}` : trimmed;
+  const rel = sep === "\\" ? trimmed.replace(/\//g, "\\") : trimmed;
+  return base ? `${base}${sep}${rel}` : rel;
 }
 
 /** Reports whether the running service predates the WorkspaceService external-dir RPCs. */

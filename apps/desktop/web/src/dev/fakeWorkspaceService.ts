@@ -51,8 +51,12 @@ export function fakeWorkspaceService(): ServiceImpl<typeof WorkspaceService> {
     listExternalDirs: ({ workspace }) => ({ dirs: extDirsFor(workspace), needsReopen: false, sandboxWarnings: [] }),
     addExternalDir: ({ workspace, path, mode }) => {
       const clean = path.trim();
+      const slash = clean.replace(/\\/g, "/");
+      const trimmedSlash = slash.replace(/\/+$/, "");
       if (!clean || clean === workspace) throw fakeInvalid("invalid external directory", "INVALID_EXTERNAL_DIR");
-      if (clean === "/" || clean.endsWith("/.ssh")) throw fakeInvalid("directory blocked by sandbox policy", "BLOCKED_EXTERNAL_DIR");
+      const isRoot = slash === "/" || trimmedSlash === "" || /^[A-Za-z]:\/?$/.test(slash);
+      const isSensitive = trimmedSlash === "~" || /(?:^|\/)\.(?:ssh|gnupg|aws|blitz)$/i.test(trimmedSlash);
+      if (isRoot || isSensitive) throw fakeInvalid("directory blocked by sandbox policy", "BLOCKED_EXTERNAL_DIR");
       const list = extDirsFor(workspace);
       if (list.some((d) => d.path === clean)) {
         throw new ConnectError("external directory already exists", Code.AlreadyExists);

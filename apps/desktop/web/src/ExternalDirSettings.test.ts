@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import path from "node:path";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { describe, expect, it } from "vitest";
 import {
@@ -59,31 +60,30 @@ describe("ExternalDirSettings helpers", () => {
   });
 
   it("stages pending additions, removes accepted rows, and retains red failed rows for retry", () => {
+    const extData = path.posix.join("/opt", "data");
+    const extShared = path.posix.join("/opt", "shared");
+    const sshPath = path.posix.join("/home", "user", ".ssh");
     let list = stageExternalDir([], "   ", ExternalDirMode.READ_ONLY);
     expect(list).toEqual([]);
 
-    list = stageExternalDir(list, " /opt/data ", ExternalDirMode.READ_ONLY);
-    list = stageExternalDir(list, "/home/user/.ssh", ExternalDirMode.READ_WRITE);
+    list = stageExternalDir(list, ` ${extData} `, ExternalDirMode.READ_ONLY);
+    list = stageExternalDir(list, sshPath, ExternalDirMode.READ_WRITE);
     expect(list).toHaveLength(2);
     expect(hasSubmittableExternalDirs(list)).toBe(true);
 
-    const addedPaths = collectAddedExternalDirPaths([{ path: "/opt/shared" }], [{ path: "/opt/shared" }, { path: "/opt/data" }], "/opt/data");
-    expect(addedPaths).toEqual(["/opt/data"]);
-    expect(collectAddedExternalDirPaths([{ path: "/opt/shared" }], [{ path: "/opt/shared" }], " /opt/data ")).toEqual(["/opt/data"]);
+    expect(collectAddedExternalDirPaths([{ path: extShared }], [{ path: extShared }, { path: extData }], extData)).toEqual([extData]);
+    expect(collectAddedExternalDirPaths([{ path: extShared }], [{ path: extShared }], ` ${extData} `)).toEqual([extData]);
 
-    list = removePendingExternalDir(list, "/opt/data");
-    list = markPendingExternalDirError(list, "/home/user/.ssh", "blocked by policy");
-    expect(list).toHaveLength(1);
-    expect(list[0].status).toBe("error");
-    expect(list[0].error).toBe("blocked by policy");
+    list = removePendingExternalDir(list, extData);
+    list = markPendingExternalDirError(list, sshPath, "blocked by policy");
+    expect(list[0]).toMatchObject({ status: "error", error: "blocked by policy" });
     expect(pendingExternalDirStatusKey(list[0].status)).toBe("desktop.extdirs.status_failed");
 
-    list = updatePendingExternalDirMode(list, "/home/user/.ssh", ExternalDirMode.READ_ONLY);
-    expect(list[0].status).toBe("pending");
-    expect(list[0].error).toBe("");
+    list = updatePendingExternalDirMode(list, sshPath, ExternalDirMode.READ_ONLY);
+    expect(list[0]).toMatchObject({ status: "pending", error: "" });
     expect(pendingExternalDirStatusKey(list[0].status)).toBe("desktop.extdirs.status_pending");
 
-    list = removePendingExternalDir(list, "/home/user/.ssh");
+    list = removePendingExternalDir(list, sshPath);
     expect(hasSubmittableExternalDirs(list)).toBe(false);
   });
 
@@ -95,9 +95,13 @@ describe("ExternalDirSettings helpers", () => {
   });
 
   it("resolves browse starting paths from absolute, tilde, or relative input", () => {
-    expect(resolveBrowseStartPath("/ws", "   ")).toBe("");
-    expect(resolveBrowseStartPath("/ws", " /opt/ext ")).toBe("/opt/ext");
-    expect(resolveBrowseStartPath("/ws", "~/projects")).toBe("~/projects");
-    expect(resolveBrowseStartPath("/ws/", "libs/shared")).toBe("/ws/libs/shared");
+    const wsPosix = path.posix.join("/ws");
+    const wsWin = path.win32.join("C:\\", "ws") + "\\";
+    const extPosix = path.posix.join("/opt", "ext");
+    expect(resolveBrowseStartPath(wsPosix, "   ")).toBe("");
+    expect(resolveBrowseStartPath(wsPosix, ` ${extPosix} `)).toBe(extPosix);
+    expect(resolveBrowseStartPath(wsPosix, "~/projects")).toBe("~/projects");
+    expect(resolveBrowseStartPath(`${wsPosix}/`, "libs/shared")).toBe(path.posix.join(wsPosix, "libs", "shared"));
+    expect(resolveBrowseStartPath(wsWin, "libs/shared")).toBe(path.win32.join("C:\\", "ws", "libs", "shared"));
   });
 });

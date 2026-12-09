@@ -144,13 +144,13 @@ func TestEveryHandlerRefusesARelativeWorkspace(t *testing.T) {
 		"GetSandbox":       func() error { return unary(w.GetSandbox, &pb.GetSandboxRequest{Workspace: ws}) },
 		"ListExternalDirs": func() error { return unary(w.ListExternalDirs, &pb.ListExternalDirsRequest{Workspace: ws}) },
 		"AddExternalDir": func() error {
-			return unary(w.AddExternalDir, &pb.AddExternalDirRequest{Workspace: ws, Path: "/tmp", Mode: pb.ExternalDirMode_EXTERNAL_DIR_MODE_READ_ONLY})
+			return unary(w.AddExternalDir, &pb.AddExternalDirRequest{Workspace: ws, Path: os.TempDir(), Mode: pb.ExternalDirMode_EXTERNAL_DIR_MODE_READ_ONLY})
 		},
 		"UpdateExternalDir": func() error {
-			return unary(w.UpdateExternalDir, &pb.UpdateExternalDirRequest{Workspace: ws, Path: "/tmp", Mode: pb.ExternalDirMode_EXTERNAL_DIR_MODE_READ_WRITE})
+			return unary(w.UpdateExternalDir, &pb.UpdateExternalDirRequest{Workspace: ws, Path: os.TempDir(), Mode: pb.ExternalDirMode_EXTERNAL_DIR_MODE_READ_WRITE})
 		},
 		"RemoveExternalDir": func() error {
-			return unary(w.RemoveExternalDir, &pb.RemoveExternalDirRequest{Workspace: ws, Path: "/tmp"})
+			return unary(w.RemoveExternalDir, &pb.RemoveExternalDirRequest{Workspace: ws, Path: os.TempDir()})
 		},
 		"SetAgent":             func() error { return unary(w.SetAgent, &pb.SetAgentRequest{Workspace: ws}) },
 		"GetModel":             func() error { return unary(w.GetModel, &pb.GetModelRequest{Workspace: ws}) },

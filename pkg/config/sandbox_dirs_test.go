@@ -36,6 +36,7 @@ func TestValidateExternalDir(t *testing.T) {
 	isolateConfigEnv(t)
 	home := evalDir(t, t.TempDir())
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	cfgDir := filepath.Join(home, ".blitz")
 	require.NoError(t, os.MkdirAll(cfgDir, 0o700))
 
@@ -62,6 +63,7 @@ func TestValidateExternalDir(t *testing.T) {
 	xdgBlitz := filepath.Join(home, "xdg-run", "blitz")
 	require.NoError(t, os.MkdirAll(xdgBlitz, 0o700))
 
+	fsRoot := filepath.VolumeName(ws) + string(filepath.Separator)
 	tests := []struct {
 		name    string
 		rawPath string
@@ -76,7 +78,7 @@ func TestValidateExternalDir(t *testing.T) {
 		{name: "primary workspace rejected", rawPath: ws, mode: ModeReadOnly, wantErr: ErrInvalidExternalDir},
 		{name: "missing path rejected", rawPath: filepath.Join(home, "does-not-exist"), mode: ModeReadOnly, wantErr: ErrInvalidExternalDir},
 		{name: "regular file rejected", rawPath: extFile, mode: ModeReadOnly, wantErr: ErrInvalidExternalDir},
-		{name: "root rejected", rawPath: "/", mode: ModeReadOnly, wantErr: ErrBlockedExternalDir},
+		{name: "root rejected", rawPath: fsRoot, mode: ModeReadOnly, wantErr: ErrBlockedExternalDir},
 		{name: "home rejected", rawPath: "~", mode: ModeReadOnly, wantErr: ErrBlockedExternalDir},
 		{name: "ssh rejected", rawPath: "~/.ssh", mode: ModeReadOnly, wantErr: ErrBlockedExternalDir},
 		{name: "symlink to ssh rejected after EvalSymlinks", rawPath: linkToSSH, mode: ModeReadOnly, wantErr: ErrBlockedExternalDir},
@@ -176,7 +178,9 @@ func TestExternalDirCRUDLifecycle(t *testing.T) {
 
 func TestProjectNeverFromProjectSandboxPaths(t *testing.T) {
 	ws := projectWorkspace(t, map[string]string{
-		".blitz/settings.toml": "[sandbox]\nallowed_paths = [\"/etc\"]\nread_only_paths = [\"/usr\"]\n",
+		".blitz/settings.toml": fmt.Sprintf("[sandbox]\nallowed_paths = %s\nread_only_paths = %s\n",
+			tomlList([]string{filepath.Join(evalDir(t, t.TempDir()), "a")}),
+			tomlList([]string{filepath.Join(evalDir(t, t.TempDir()), "b")})),
 	})
 	isolateConfigEnv(t)
 	cfgDir := evalDir(t, t.TempDir())
@@ -197,18 +201,23 @@ func TestProjectNeverFromProjectSandboxPaths(t *testing.T) {
 
 func TestFormatExternalDirsInstructionsAndEquality(t *testing.T) {
 	assert.Empty(t, FormatExternalDirsInstructions(nil))
+	base := t.TempDir()
+	rwDir := filepath.Join(base, "rw")
+	roDir := filepath.Join(base, "ro")
 	xml := FormatExternalDirsInstructions([]ExternalDirState{
-		{Dir: "/shared/rw", Writable: true},
-		{Dir: "/shared/ro", Writable: false},
+		{Dir: rwDir, Writable: true},
+		{Dir: roDir, Writable: false},
 	})
 	assert.Contains(t, xml, `<external-directories>`)
-	assert.Contains(t, xml, `<directory path="/shared/rw" mode="rw" />`)
-	assert.Contains(t, xml, `<directory path="/shared/ro" mode="ro" />`)
+	assert.Contains(t, xml, fmt.Sprintf(`<directory path=%q mode="rw" />`, rwDir))
+	assert.Contains(t, xml, fmt.Sprintf(`<directory path=%q mode="ro" />`, roDir))
 
-	a := []ExternalDirState{{Dir: "/b", Writable: false}, {Dir: "/a", Writable: true}}
-	b := []ExternalDirState{{Dir: "/a", Writable: true}, {Dir: "/b", Writable: false}}
+	dirA := filepath.Join(base, "a")
+	dirB := filepath.Join(base, "b")
+	a := []ExternalDirState{{Dir: dirB, Writable: false}, {Dir: dirA, Writable: true}}
+	b := []ExternalDirState{{Dir: dirA, Writable: true}, {Dir: dirB, Writable: false}}
 	assert.True(t, ExternalDirsEqual(a, b))
-	c := []ExternalDirState{{Dir: "/a", Writable: false}, {Dir: "/b", Writable: false}}
+	c := []ExternalDirState{{Dir: dirA, Writable: false}, {Dir: dirB, Writable: false}}
 	assert.False(t, ExternalDirsEqual(a, c), "mode difference must not compare equal")
 }
 
@@ -219,11 +228,11 @@ func TestUpdateExternalDirRefusesGlobalROEscalation(t *testing.T) {
 
 	globalToml := filepath.Join(ConfigDir(cfgDir), ".env.toml")
 	require.NoError(t, os.MkdirAll(filepath.Dir(globalToml), 0o700))
-	require.NoError(t, os.WriteFile(globalToml, []byte("[sandbox]\nread_only_paths = [\""+shared+"\"]\n"), 0o600))
+	require.NoError(t, os.WriteFile(globalToml, []byte("[sandbox]\nread_only_paths = "+tomlList([]string{shared})+"\n"), 0o600))
 
 	wsToml := filepath.Join(WorkspaceSettingsDir(cfgDir, ws), ".env.toml")
 	require.NoError(t, os.MkdirAll(filepath.Dir(wsToml), 0o700))
-	require.NoError(t, os.WriteFile(wsToml, []byte("[sandbox]\nread_only_paths = [\""+shared+"\"]\n"), 0o600))
+	require.NoError(t, os.WriteFile(wsToml, []byte("[sandbox]\nread_only_paths = "+tomlList([]string{shared})+"\n"), 0o600))
 
 	_, _, err := UpdateExternalDir(cfgDir, ws, shared, ModeReadWrite)
 	require.Error(t, err)
@@ -234,6 +243,7 @@ func TestExternalDirValidationAndCRUDErrorPaths(t *testing.T) {
 	isolateConfigEnv(t)
 	home := evalDir(t, t.TempDir())
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	prefix := evalDir(t, t.TempDir())
 	cfgRoot := ConfigDir(prefix)
 	require.NoError(t, os.MkdirAll(filepath.Join(cfgRoot, "nested"), 0o700))
@@ -249,7 +259,7 @@ func TestExternalDirValidationAndCRUDErrorPaths(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidExternalDir)
 	_, err = ValidateExternalDir(prefix, ws, "   ", ModeReadOnly)
 	require.ErrorIs(t, err, ErrInvalidExternalDir)
-	_, err = ValidateExternalDir(prefix, "relative/ws", ext, ModeReadOnly)
+	_, err = ValidateExternalDir(prefix, filepath.Join("relative", "ws"), ext, ModeReadOnly)
 	require.ErrorIs(t, err, ErrInvalidExternalDir)
 	_, err = ValidateExternalDir(prefix, filepath.Join(home, "missing-ws"), ext, ModeReadOnly)
 	require.ErrorIs(t, err, ErrInvalidExternalDir)
@@ -272,9 +282,9 @@ func TestExternalDirValidationAndCRUDErrorPaths(t *testing.T) {
 	))
 
 	// CRUD error branches and RW -> RO downgrade.
-	_, _, err = AddExternalDir(prefix, "rel/ws", ext, ModeReadOnly)
+	_, _, err = AddExternalDir(prefix, filepath.Join("rel", "ws"), ext, ModeReadOnly)
 	require.ErrorIs(t, err, ErrInvalidExternalDir)
-	_, _, err = UpdateExternalDir(prefix, "rel/ws", ext, ModeReadWrite)
+	_, _, err = UpdateExternalDir(prefix, filepath.Join("rel", "ws"), ext, ModeReadWrite)
 	require.ErrorIs(t, err, ErrInvalidExternalDir)
 	_, _, err = UpdateExternalDir(prefix, ws, filepath.Join(home, "missing-ext"), ModeReadWrite)
 	require.ErrorIs(t, err, ErrInvalidExternalDir)
@@ -282,7 +292,7 @@ func TestExternalDirValidationAndCRUDErrorPaths(t *testing.T) {
 	require.ErrorIs(t, err, ErrExternalDirNotFound)
 	_, _, err = RemoveExternalDir(prefix, ws, "   ")
 	require.ErrorIs(t, err, ErrInvalidExternalDir)
-	_, _, err = RemoveExternalDir(prefix, "rel/ws", ext)
+	_, _, err = RemoveExternalDir(prefix, filepath.Join("rel", "ws"), ext)
 	require.ErrorIs(t, err, ErrInvalidExternalDir)
 
 	_, _, err = AddExternalDir(prefix, ws, ext, ModeReadWrite)

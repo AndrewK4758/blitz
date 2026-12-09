@@ -367,9 +367,10 @@ func TestWorktreeGitEdgeCases(t *testing.T) {
 	}
 	_, ok := resolveWorktreeGit("")
 	assert.False(t, ok)
-	assert.False(t, isGitControlPath("", []string{"/tmp"}))
-	assert.False(t, isGitControlPath("/tmp/x", nil))
-	assert.False(t, pathInAnyWritable("", []string{"/tmp"}))
+	tmpDir := os.TempDir()
+	assert.False(t, isGitControlPath("", []string{tmpDir}))
+	assert.False(t, isGitControlPath(filepath.Join(tmpDir, "x"), nil))
+	assert.False(t, pathInAnyWritable("", []string{tmpDir}))
 	assert.False(t, isGitDirControlRel("objects/pack", true))
 
 	parent := realTmp()

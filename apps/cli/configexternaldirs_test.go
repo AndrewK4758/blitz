@@ -89,10 +89,21 @@ func TestCLIExternalDirsOffline(t *testing.T) {
 	}
 }
 
+func testOSRoot(p string) string {
+	for {
+		parent := filepath.Dir(p)
+		if parent == p {
+			return p
+		}
+		p = parent
+	}
+}
+
 func TestCLIExternalDirsOnlineService(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	dir, err := os.MkdirTemp("/tmp", "ced")
+	t.Setenv("USERPROFILE", home)
+	dir, err := os.MkdirTemp("", "ced")
 	require.NoError(t, err)
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	sock := filepath.Join(dir, "s.sock")
@@ -132,7 +143,7 @@ func TestCLIExternalDirsOnlineService(t *testing.T) {
 	assert.Contains(t, out, ext)
 
 	for _, args := range [][]string{
-		{"add", "/"},
+		{"add", testOSRoot(ws)},
 		{"set-mode", ext, "ro"},
 		{"remove", ext},
 		{"list"},

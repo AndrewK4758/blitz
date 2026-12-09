@@ -73,7 +73,7 @@ func TestExternalDirsClientHelpersAndRemote(t *testing.T) {
 	// Error mapping & proto enum conversions.
 	_, err = ListExternalDirsHTTP(ctx, http.DefaultClient, baseURL, "")
 	require.NoError(t, err) // empty ws expands to cwd
-	_, err = AddExternalDirHTTP(ctx, http.DefaultClient, baseURL, ws, "/", config.ModeReadOnly)
+	_, err = AddExternalDirHTTP(ctx, http.DefaultClient, baseURL, ws, filepath.VolumeName(ws)+string(filepath.Separator), config.ModeReadOnly)
 	require.ErrorIs(t, err, config.ErrBlockedExternalDir)
 	_, err = UpdateExternalDirHTTP(ctx, http.DefaultClient, baseURL, ws, ext, config.ModeReadOnly)
 	require.ErrorIs(t, err, config.ErrExternalDirNotFound)
