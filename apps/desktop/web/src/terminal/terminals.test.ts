@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { fakeBanner, fakePrompt, fakeTerminals } from "../dev/fakeTerminal";
 import { bundledFont, fontFamily, pathLinks, plainColor, resolvePrintedTries, termColors, termKey, termName } from "./terminals";
@@ -131,13 +132,15 @@ describe("the fake service's terminal", () => {
   });
 
   it("resolves printed paths for external terminal folders while blocking escapes and raw primary /", () => {
+    const extDocs = path.posix.join("/ext", "ro", "docs");
+    const extWin = path.posix.join("C:", "ext", "ro");
     expect(resolvePrintedTries("", "src/a.ts")).toEqual(["src/a.ts"]);
-    expect(resolvePrintedTries("", "/etc/passwd")).toEqual([]);
+    expect(resolvePrintedTries("", path.posix.join("/etc", "passwd"))).toEqual([]);
     expect(resolvePrintedTries("pkg/sub", "../escape.go")).toEqual([]);
-    expect(resolvePrintedTries("/ext/ro/docs", "notes.md")).toEqual(["/ext/ro/docs/notes.md"]);
-    expect(resolvePrintedTries("/ext/ro/docs", "/ext/ro/docs/nested/a.md")).toEqual(["/ext/ro/docs/nested/a.md"]);
-    expect(resolvePrintedTries("/ext/ro/docs", "/etc/passwd")).toEqual([]);
-    expect(resolvePrintedTries("/ext/ro/docs", "../secret.md")).toEqual([]);
-    expect(resolvePrintedTries("C:/ext/ro", "notes.md")).toEqual(["C:/ext/ro/notes.md"]);
+    expect(resolvePrintedTries(extDocs, "notes.md")).toEqual([path.posix.join(extDocs, "notes.md")]);
+    expect(resolvePrintedTries(extDocs, path.posix.join(extDocs, "nested", "a.md"))).toEqual([path.posix.join(extDocs, "nested", "a.md")]);
+    expect(resolvePrintedTries(extDocs, path.posix.join("/etc", "passwd"))).toEqual([]);
+    expect(resolvePrintedTries(extDocs, "../secret.md")).toEqual([]);
+    expect(resolvePrintedTries(extWin, "notes.md")).toEqual([path.posix.join(extWin, "notes.md")]);
   });
 });

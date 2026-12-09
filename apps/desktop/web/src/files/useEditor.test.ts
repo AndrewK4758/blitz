@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import path from "node:path";
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError, createRouterTransport } from "@connectrpc/connect";
 import { Window } from "happy-dom";
@@ -160,14 +161,17 @@ describe("a workspace's editor", () => {
   });
 
   it("enforces readOnly independently of agentRule and guards save/setText/READ_ONLY errors", async () => {
+    const roReadme = path.posix.join("/ext", "ro", "readme.md");
+    const roEnv = path.posix.join("/ext", "ro", ".env");
+    const rwNote = path.posix.join("/ext", "rw", "note.md");
     const files: Record<string, FakeFile> = {
-      "/ext/ro/readme.md": { text: "# Read only\n", version: "v1", readOnly: true, agentRule: "" },
-      "/ext/ro/.env": { text: "SECRET=1\n", version: "v1", readOnly: true, agentRule: "blocked" },
-      "/ext/rw/note.md": { text: "initial\n", version: "v1", readOnly: false, agentRule: "read_only" },
+      [roReadme]: { text: "# Read only\n", version: "v1", readOnly: true, agentRule: "" },
+      [roEnv]: { text: "SECRET=1\n", version: "v1", readOnly: true, agentRule: "blocked" },
+      [rwNote]: { text: "initial\n", version: "v1", readOnly: false, agentRule: "read_only" },
     };
     const f = fakeService(files, {
       onWrite: (p) => {
-        if (p === "/ext/rw/note.md" && files[p].readOnly) {
+        if (p === rwNote && files[p].readOnly) {
           throw new ConnectError("read-only folder", Code.FailedPrecondition, undefined, [
             { desc: ErrorInfoSchema, value: create(ErrorInfoSchema, { reason: "READ_ONLY" }) },
           ]);
@@ -176,54 +180,54 @@ describe("a workspace's editor", () => {
     });
     const ed = mount("/w/notes");
     try {
-      act(() => ed.ref.model!.open("/ext/ro/readme.md"));
-      act(() => ed.ref.model!.open("/ext/ro/.env"));
-      act(() => ed.ref.model!.open("/ext/rw/note.md"));
+      act(() => ed.ref.model!.open(roReadme));
+      act(() => ed.ref.model!.open(roEnv));
+      act(() => ed.ref.model!.open(rwNote));
       await vi.waitFor(() => expect(ed.ref.model!.tabs.every((t) => !t.loading)).toBe(true));
 
-      const roTab = ed.ref.model!.tabs.find((t) => t.path === "/ext/ro/readme.md")!;
-      const blockedRoTab = ed.ref.model!.tabs.find((t) => t.path === "/ext/ro/.env")!;
-      const rwTab = ed.ref.model!.tabs.find((t) => t.path === "/ext/rw/note.md")!;
+      const roTab = ed.ref.model!.tabs.find((t) => t.path === roReadme)!;
+      const blockedRoTab = ed.ref.model!.tabs.find((t) => t.path === roEnv)!;
+      const rwTab = ed.ref.model!.tabs.find((t) => t.path === rwNote)!;
 
       expect(roTab.readOnly).toBe(true);
-      expect(ed.ref.model!.state("/ext/ro/readme.md")?.readOnly).toBe(true);
+      expect(ed.ref.model!.state(roReadme)?.readOnly).toBe(true);
       expect(blockedRoTab.readOnly).toBe(true);
       expect(blockedRoTab.agentRule).toBe("blocked");
-      expect(ed.ref.model!.state("/ext/ro/.env")?.readOnly).toBe(true);
+      expect(ed.ref.model!.state(roEnv)?.readOnly).toBe(true);
       // Agent read_only rule inside a writable root still allows user edits.
       expect(rwTab.readOnly).toBe(false);
-      expect(ed.ref.model!.state("/ext/rw/note.md")?.readOnly).toBe(false);
+      expect(ed.ref.model!.state(rwNote)?.readOnly).toBe(false);
 
       // setText and save on a read-only tab are no-ops.
-      act(() => ed.ref.model!.setText("/ext/ro/readme.md", "tampered"));
-      expect(ed.ref.model!.state("/ext/ro/readme.md")?.doc.toString()).toBe("# Read only\n");
+      act(() => ed.ref.model!.setText(roReadme, "tampered"));
+      expect(ed.ref.model!.state(roReadme)?.doc.toString()).toBe("# Read only\n");
       let saved = true;
       await act(async () => {
-        saved = await ed.ref.model!.save("/ext/ro/readme.md");
+        saved = await ed.ref.model!.save(roReadme);
       });
       expect(saved).toBe(false);
       expect(f.calls.filter((c) => c.startsWith("write "))).toEqual([]);
 
       // Simulate external root becoming RO right before save attempts.
-      act(() => ed.ref.model!.setText("/ext/rw/note.md", "edited before switch\n"));
-      expect(ed.ref.model!.tabs.find((t) => t.path === "/ext/rw/note.md")?.dirty).toBe(true);
-      files["/ext/rw/note.md"].readOnly = true;
+      act(() => ed.ref.model!.setText(rwNote, "edited before switch\n"));
+      expect(ed.ref.model!.tabs.find((t) => t.path === rwNote)?.dirty).toBe(true);
+      files[rwNote].readOnly = true;
       await act(async () => {
-        saved = await ed.ref.model!.save("/ext/rw/note.md");
+        saved = await ed.ref.model!.save(rwNote);
       });
       expect(saved).toBe(false);
-      const updated = ed.ref.model!.tabs.find((t) => t.path === "/ext/rw/note.md")!;
+      const updated = ed.ref.model!.tabs.find((t) => t.path === rwNote)!;
       expect(updated.readOnly).toBe(true);
       expect(updated.error).toBeUndefined(); // editor body is preserved, never overwritten by error
-      expect(ed.ref.model!.state("/ext/rw/note.md")?.readOnly).toBe(true);
+      expect(ed.ref.model!.state(rwNote)?.readOnly).toBe(true);
 
       // refreshMeta updates readOnly transitions and flags removed roots as deleted via check().
-      files["/ext/rw/note.md"].readOnly = false;
-      delete files["/ext/ro/readme.md"];
+      files[rwNote].readOnly = false;
+      delete files[roReadme];
       await act(async () => ed.ref.model!.refreshMeta());
-      expect(ed.ref.model!.tabs.find((t) => t.path === "/ext/rw/note.md")?.readOnly).toBe(false);
-      expect(ed.ref.model!.state("/ext/rw/note.md")?.readOnly).toBe(false);
-      expect(ed.ref.model!.tabs.find((t) => t.path === "/ext/ro/readme.md")?.disk).toBe("deleted");
+      expect(ed.ref.model!.tabs.find((t) => t.path === rwNote)?.readOnly).toBe(false);
+      expect(ed.ref.model!.state(rwNote)?.readOnly).toBe(false);
+      expect(ed.ref.model!.tabs.find((t) => t.path === roReadme)?.disk).toBe("deleted");
     } finally {
       ed.unmount();
     }

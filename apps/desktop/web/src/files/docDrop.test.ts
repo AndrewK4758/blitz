@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { altText, insertMarkdown, spaced, insertsFor, inWorkspace, isImagePath, pastedName, relativeLink, saveFolder } from "./docDrop";
 import { resolveLink } from "./mdlinks";
@@ -35,11 +36,13 @@ describe("relativeLink", () => {
   });
 
   it("round-trips links inside POSIX and Windows external roots", () => {
-    const roots = ["/ext/rw", "C:/ext/rw"];
+    const extPosix = path.posix.join("/ext", "rw");
+    const extWin = path.posix.join("C:", "ext", "rw");
+    const roots = [extPosix, extWin];
     for (const [doc, tgt, want] of [
-      ["/ext/rw/docs/a.md", "/ext/rw/img/pic.png", "../img/pic.png"],
-      ["C:/ext/rw/docs/a.md", "C:/ext/rw/img/my pic.png", "../img/my%20pic.png"],
-      ["/ext/rw/docs/a.md", "C:/ext/rw/img/my pic.png", "C:/ext/rw/img/my%20pic.png"],
+      [path.posix.join(extPosix, "docs", "a.md"), path.posix.join(extPosix, "img", "pic.png"), "../img/pic.png"],
+      [path.posix.join(extWin, "docs", "a.md"), path.posix.join(extWin, "img", "my pic.png"), "../img/my%20pic.png"],
+      [path.posix.join(extPosix, "docs", "a.md"), path.posix.join(extWin, "img", "my pic.png"), `${path.posix.join(extWin, "img", "my%20pic.png")}`],
     ] as const) {
       const link = relativeLink(doc, tgt, roots);
       expect(link).toBe(want);
@@ -95,22 +98,26 @@ describe("inWorkspace", () => {
   ])("%s ∋ %s", (dir, abs, want) => expect(inWorkspace(dir, abs)).toBe(want));
 
   it("recognizes external roots across POSIX and Windows", () => {
-    const roots = ["/ext/rw", "C:/ext/rw"];
-    expect(inWorkspace("/home/me/shop", "/ext/rw/img/a.png", roots)).toBe("/ext/rw/img/a.png");
-    expect(inWorkspace("/home/me/shop", "c:\\ext\\rw\\img\\a.png", roots)).toBe("c:/ext/rw/img/a.png");
-    expect(inWorkspace("/home/me/shop", "/ext/rw-other/a.png", roots)).toBeNull();
+    const extPosix = path.posix.join("/ext", "rw");
+    const ws = path.posix.join("/home", "me", "shop");
+    const roots = [extPosix, path.posix.join("C:", "ext", "rw")];
+    expect(inWorkspace(ws, path.posix.join(extPosix, "img", "a.png"), roots)).toBe(path.posix.join(extPosix, "img", "a.png"));
+    expect(inWorkspace(ws, path.win32.join("c:\\", "ext", "rw", "img", "a.png"), roots)).toBe(path.posix.join("c:", "ext", "rw", "img", "a.png"));
+    expect(inWorkspace(ws, path.posix.join("/ext", "rw-other", "a.png"), roots)).toBeNull();
   });
 });
 
 describe("saving in external roots", () => {
   it("picks the external doc folder or its images subfolder", async () => {
-    const roots = ["/ext/rw"];
+    const extPosix = path.posix.join("/ext", "rw");
+    const extImages = path.posix.join(extPosix, "images");
+    const roots = [extPosix];
     const tree: Record<string, { name: string; folder: boolean }[]> = {
-      "/ext/rw": [{ name: "a.md", folder: false }, { name: "images", folder: true }],
-      "/ext/rw/images": [{ name: "x.png", folder: false }],
+      [extPosix]: [{ name: "a.md", folder: false }, { name: "images", folder: true }],
+      [extImages]: [{ name: "x.png", folder: false }],
     };
-    expect(await saveFolder(async (f) => tree[f] ?? [], "/ext/rw/a.md", roots)).toEqual({
-      folder: "/ext/rw/images",
+    expect(await saveFolder(async (f) => tree[f] ?? [], path.posix.join(extPosix, "a.md"), roots)).toEqual({
+      folder: extImages,
       taken: new Set(["x.png"]),
     });
   });

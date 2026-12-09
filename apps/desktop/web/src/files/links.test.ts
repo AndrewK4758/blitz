@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import path from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createRouterTransport } from "@connectrpc/connect";
 import { Window } from "happy-dom";
@@ -49,7 +50,13 @@ describe("FileLinksProvider external roots", () => {
   });
 
   it("linkifies POSIX and Windows external paths returned by FindFiles", async () => {
-    const knownPaths = ["src/main.ts", "/ext/ro/docs/spec.md", "C:/ext/win/app.go"];
+    const extPosix = path.posix.join("/ext", "ro");
+    const extWinSlash = path.posix.join("C:", "ext", "win");
+    const extWinNative = path.win32.join("C:\\", "ext", "win");
+    const posixSpec = path.posix.join(extPosix, "docs", "spec.md");
+    const winAppSlash = path.posix.join(extWinSlash, "app.go");
+    const winAppNative = path.win32.join(extWinNative, "app.go");
+    const knownPaths = [path.posix.join("src", "main.ts"), posixSpec, winAppSlash];
     setTransport(
       createRouterTransport(({ service }) => {
         service(FileService, {
@@ -66,24 +73,24 @@ describe("FileLinksProvider external roots", () => {
     const host = (globalThis as unknown as { document: Document }).document.createElement("div");
     const root = createRoot(host);
     const externalRoots = [
-      { path: "/ext/ro", readOnly: true },
-      { path: "C:\\ext\\win", readOnly: false },
+      { path: extPosix, readOnly: true },
+      { path: extWinNative, readOnly: false },
     ];
     act(() =>
       root.render(
         createElement(
           FileLinksProvider,
-          { dir: "/ws/app", refresh: 0, externalRoots, children: null },
-          createElement(Probe, { text: "/ext/ro/docs/spec.md:12" }),
-          createElement(Probe, { text: "C:\\ext\\win\\app.go:4" }),
-          createElement(Probe, { text: "/other/unmounted/secret.txt" }),
+          { dir: path.posix.join("/ws", "app"), refresh: 0, externalRoots, children: null },
+          createElement(Probe, { text: `${posixSpec}:12` }),
+          createElement(Probe, { text: `${winAppNative}:4` }),
+          createElement(Probe, { text: path.posix.join("/other", "unmounted", "secret.txt") }),
         ),
       ),
     );
     try {
-      await vi.waitFor(() => expect(seen["/ext/ro/docs/spec.md:12"]).toBe("/ext/ro/docs/spec.md:12"));
-      expect(seen["C:\\ext\\win\\app.go:4"]).toBe("C:/ext/win/app.go:4");
-      expect(seen["/other/unmounted/secret.txt"]).toBeNull();
+      await vi.waitFor(() => expect(seen[`${posixSpec}:12`]).toBe(`${posixSpec}:12`));
+      expect(seen[`${winAppNative}:4`]).toBe(`${winAppSlash}:4`);
+      expect(seen[path.posix.join("/other", "unmounted", "secret.txt")]).toBeNull();
     } finally {
       act(() => root.unmount());
     }

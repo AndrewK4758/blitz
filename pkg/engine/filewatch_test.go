@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -266,7 +267,7 @@ func TestWatchFoldersMultiRoot(t *testing.T) {
 		filepath.ToSlash(filepath.Join(extRW, ".GIT")),
 		filepath.ToSlash(filepath.Join(unconfigured, "sub")),
 		symToken,
-		extRWDocsToken + "/../real",
+		strings.Join([]string{extRWDocsToken, "..", "real"}, "/"),
 	}
 	go func() {
 		w.done <- watchFoldersMulti(ctx, primary, []string{extRO, extRW}, folders, func(c FolderChanges) error {

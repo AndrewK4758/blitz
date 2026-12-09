@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { htmlPicture, isDataImage, pictureSource, pictureURL, setReadPicture } from "./pictures";
 
@@ -49,24 +50,28 @@ describe("pictures", () => {
   });
 
   it("resolves pictures within an external root and blocks parent escapes", async () => {
+    const extPosix = path.posix.join("/ext", "ro");
+    const extWinNative = path.win32.join("C:\\", "ext", "win");
+    const extWinSlash = path.posix.join("C:", "ext", "win");
     const extRoots = [
-      { path: "/ext/ro", readOnly: true },
-      { path: "C:\\ext\\win", readOnly: false },
+      { path: extPosix, readOnly: true },
+      { path: extWinNative, readOnly: false },
     ];
-    expect(pictureSource("../img/diagram.png", "/ext/ro/docs/guide.md", extRoots)).toEqual({
+    const posixGuide = path.posix.join(extPosix, "docs", "guide.md");
+    expect(pictureSource("../img/diagram.png", posixGuide, extRoots)).toEqual({
       kind: "file",
-      path: "/ext/ro/img/diagram.png",
+      path: path.posix.join(extPosix, "img", "diagram.png"),
     });
-    expect(pictureSource("/assets/banner.png", "/ext/ro/docs/guide.md", extRoots)).toEqual({
+    expect(pictureSource("/assets/banner.png", posixGuide, extRoots)).toEqual({
       kind: "file",
-      path: "/ext/ro/assets/banner.png",
+      path: path.posix.join(extPosix, "assets", "banner.png"),
     });
-    expect(pictureSource("../../outside.png", "/ext/ro/docs/guide.md", extRoots)).toEqual({
+    expect(pictureSource("../../outside.png", posixGuide, extRoots)).toEqual({
       kind: "none",
     });
-    expect(pictureSource("pics/shot.png", "C:/ext/win/docs/note.md", extRoots)).toEqual({
+    expect(pictureSource("pics/shot.png", path.posix.join(extWinSlash, "docs", "note.md"), extRoots)).toEqual({
       kind: "file",
-      path: "C:/ext/win/docs/pics/shot.png",
+      path: path.posix.join(extWinSlash, "docs", "pics", "shot.png"),
     });
   });
 

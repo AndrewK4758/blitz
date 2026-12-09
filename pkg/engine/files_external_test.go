@@ -33,6 +33,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func slashJoin(parts ...string) string {
+	return filepath.ToSlash(filepath.Join(parts...))
+}
+
 func TestExternalRootsFileServiceAndCallers(t *testing.T) {
 	baseBuild := t.TempDir()
 	extRO := filepath.Join(baseBuild, "build", "ext-ro")
@@ -89,45 +93,47 @@ func TestExternalRootsFileServiceAndCallers(t *testing.T) {
 		assert.True(t, byName["readme.md"].ReadOnly)
 
 		// Even a blocked hidden file inside RO root carries ReadOnly=true independently of AgentRule.
-		envContent, err := w.ReadFile(filepath.ToSlash(filepath.Join(extROReal, ".env")))
+		envContent, err := w.ReadFile(slashJoin(extROReal, ".env"))
 		require.NoError(t, err)
 		assert.Equal(t, "blocked", envContent.AgentRule)
 		assert.True(t, envContent.ReadOnly)
 	})
 
 	t.Run("RO mutations refused and RW mutations + Upload + Copy succeed", func(t *testing.T) {
-		_, err := w.WriteFile(ctx, extROSlash+"/readme.md", "hack", "")
+		_, err := w.WriteFile(ctx, slashJoin(extROReal, "readme.md"), "hack", "")
 		assert.ErrorIs(t, err, tools.ErrReadOnlyPath)
-		_, err = w.WriteFile(ctx, "vendor-ro/lib.go", "hack", "")
+		_, err = w.WriteFile(ctx, filepath.ToSlash(filepath.Join("vendor-ro", "lib.go")), "hack", "")
 		assert.ErrorIs(t, err, tools.ErrReadOnlyPath)
 
-		rwNote := extRWSlash + "/created.md"
+		rwNote := slashJoin(extRWReal, "created.md")
 		ver, err := w.WriteFile(ctx, rwNote, "hello\n", "")
 		require.NoError(t, err)
 		assert.NotEmpty(t, ver)
-		require.NoError(t, w.CreateFolder(extRWSlash+"/sub"))
-		require.NoError(t, w.RenameFile(ctx, rwNote, extRWSlash+"/sub/renamed.md"))
+		require.NoError(t, w.CreateFolder(slashJoin(extRWReal, "sub")))
+		require.NoError(t, w.RenameFile(ctx, rwNote, slashJoin(extRWReal, "sub", "renamed.md")))
 
-		id, _, err := w.UploadFile(ctx, extRWSlash+"/up.txt", "", []byte("part1-"), false, false)
+		upSlash := slashJoin(extRWReal, "up.txt")
+		id, _, err := w.UploadFile(ctx, upSlash, "", []byte("part1-"), false, false)
 		require.NoError(t, err)
-		_, _, err = w.UploadFile(ctx, extRWSlash+"/up.txt", id, []byte("part2"), true, false)
+		_, _, err = w.UploadFile(ctx, upSlash, id, []byte("part2"), true, false)
 		require.NoError(t, err)
-		gotUp, err := w.ReadFile(extRWSlash + "/up.txt")
+		gotUp, err := w.ReadFile(upSlash)
 		require.NoError(t, err)
 		assert.Equal(t, "part1-part2", gotUp.Text)
 
-		require.NoError(t, w.CopyFile(ctx, extROSlash+"/readme.md", extRWSlash+"/copied-readme.md"))
+		copiedSlash := slashJoin(extRWReal, "copied-readme.md")
+		require.NoError(t, w.CopyFile(ctx, slashJoin(extROReal, "readme.md"), copiedSlash))
 		assert.FileExists(t, filepath.Join(extRWReal, "copied-readme.md"))
-		assert.ErrorIs(t, w.RenameFile(ctx, extRWSlash+"/copied-readme.md", "moved.md"), tools.ErrCrossRootMove)
+		assert.ErrorIs(t, w.RenameFile(ctx, copiedSlash, "moved.md"), tools.ErrCrossRootMove)
 	})
 
 	t.Run("ReadTable, RenderDocx, OpenDocument StateNone, OpenTerminal, and primary-only Git", func(t *testing.T) {
-		page, err := w.ReadTable(ctx, TableQuery{Path: extROSlash + "/data.csv"})
+		page, err := w.ReadTable(ctx, TableQuery{Path: slashJoin(extROReal, "data.csv")})
 		require.NoError(t, err)
 		assert.Equal(t, 1, page.Total)
 
 		// Valid in-root image succeeds in RenderDocx while cross-root / escape images are omitted.
-		docxBytes, err := w.RenderDocx(extROSlash+"/readme.md", "# Hi\n\n![ok](img/a.png) ![root](/img/a.png) ![escape](../../../../etc/passwd) ![cross](../ext-rw/leak.png)\n", nil)
+		docxBytes, err := w.RenderDocx(slashJoin(extROReal, "readme.md"), "# Hi\n\n![ok](img/a.png) ![root](/img/a.png) ![escape](../../../../etc/passwd) ![cross](../ext-rw/leak.png)\n", nil)
 		require.NoError(t, err)
 		zr, err := zip.NewReader(bytes.NewReader(docxBytes), int64(len(docxBytes)))
 		require.NoError(t, err)
@@ -139,7 +145,8 @@ func TestExternalRootsFileServiceAndCallers(t *testing.T) {
 		}
 		assert.Equal(t, []string{"word/media/image1.png", "word/media/image2.png"}, mediaNames)
 
-		info, err := w.OpenDocument(ctx, "tab1", extRWSlash+"/main.go", "package main\n", 1, nil)
+		mainSlash := slashJoin(extRWReal, "main.go")
+		info, err := w.OpenDocument(ctx, "tab1", mainSlash, "package main\n", 1, nil)
 		require.NoError(t, err)
 		assert.Equal(t, lsp.StateNone, info.State)
 
@@ -149,10 +156,10 @@ func TestExternalRootsFileServiceAndCallers(t *testing.T) {
 			w.Terminals().CloseAll()
 		}
 
-		assert.ErrorIs(t, w.GitFileAction(ctx, extRWSlash+"/main.go", GitStage), ErrBadPath)
-		_, _, err = w.History(ctx, extRWSlash+"/main.go", 5, 0)
+		assert.ErrorIs(t, w.GitFileAction(ctx, mainSlash, GitStage), ErrBadPath)
+		_, _, err = w.History(ctx, mainSlash, 5, 0)
 		assert.ErrorIs(t, err, ErrBadPath)
-		_, err = w.ResolveConflict(ctx, extRWSlash+"/main.go", KeepMine)
+		_, err = w.ResolveConflict(ctx, mainSlash, KeepMine)
 		assert.ErrorIs(t, err, ErrBadPath)
 	})
 
@@ -176,15 +183,15 @@ func TestExternalRootsFileServiceAndCallers(t *testing.T) {
 	t.Run("FindPaths enumerates external roots and bounds withFolders", func(t *testing.T) {
 		all, err := w.FindPaths(ctx, "", 200, true)
 		require.NoError(t, err)
-		assert.Contains(t, all, extROSlash+"/readme.md")
+		assert.Contains(t, all, slashJoin(extROReal, "readme.md"))
 		assert.Contains(t, all, extROSlash+"/")
-		assert.Contains(t, all, extRWSlash+"/main.go")
-		assert.NotContains(t, all, extROSlash+"/.env")
-		assert.NotContains(t, all, extRWSlash+"/escape.txt")
-		assert.NotContains(t, all, "/", "withFolders must stop at external root boundary")
-		assert.NotContains(t, all, filepath.ToSlash(baseBuild)+"/", "parent /tmp/.../build/ dir must not leak as folder")
+		assert.Contains(t, all, slashJoin(extRWReal, "main.go"))
+		assert.NotContains(t, all, slashJoin(extROReal, ".env"))
+		assert.NotContains(t, all, slashJoin(extRWReal, "escape.txt"))
+		assert.NotContains(t, all, filepath.ToSlash(filepath.VolumeName(extROReal)+string(filepath.Separator)), "withFolders must stop at external root boundary")
+		assert.NotContains(t, all, filepath.ToSlash(baseBuild)+"/", "parent build dir must not leak as folder")
 		for _, p := range all {
-			assert.False(t, strings.Contains(p, "vendor-ro") && strings.HasPrefix(p, "/"), "nested RO root must not duplicate with abs path: %s", p)
+			assert.False(t, strings.Contains(p, "vendor-ro") && tools.IsAbsExternalPath(p), "nested RO root must not duplicate with abs path: %s", p)
 		}
 	})
 
@@ -197,6 +204,7 @@ func TestExternalRootsFileServiceAndCallers(t *testing.T) {
 
 		wm, _ := openTestWith(t, func(c *config.Config) {
 			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
 			c.Sandbox.AllowedPaths = []string{extHome}
 		})
 		extHomeReal, _ := filepath.EvalSymlinks(extHome)
@@ -208,23 +216,22 @@ func TestExternalRootsFileServiceAndCallers(t *testing.T) {
 	})
 
 	t.Run("DeleteFile and StatFiles", func(t *testing.T) {
-		assert.ErrorIs(t, w.DeleteFile(ctx, extROSlash+"/readme.md"), tools.ErrReadOnlyPath)
-		assert.Error(t, w.DeleteFile(ctx, "/unconfigured/missing.txt"))
+		roReadme := slashJoin(extROReal, "readme.md")
+		rwMissing := slashJoin(extRWReal, "missing.txt")
+		unconfiguredMissing := slashJoin(outside, "missing.txt")
+		assert.ErrorIs(t, w.DeleteFile(ctx, roReadme), tools.ErrReadOnlyPath)
+		assert.Error(t, w.DeleteFile(ctx, unconfiguredMissing))
 
 		delTarget := filepath.Join(extRWReal, "delete-me.txt")
 		require.NoError(t, os.WriteFile(delTarget, []byte("bye"), 0o644))
 		require.NoError(t, w.DeleteFile(ctx, filepath.ToSlash(delTarget)))
 		assert.NoFileExists(t, delTarget)
 
-		stats := w.StatFiles([]string{
-			extROSlash + "/readme.md",
-			extRWSlash + "/missing.txt",
-			"/unconfigured/missing.txt",
-		})
-		assert.NotEmpty(t, stats[extROSlash+"/readme.md"])
-		assert.Contains(t, stats, extRWSlash+"/missing.txt")
-		assert.Equal(t, "", stats[extRWSlash+"/missing.txt"])
-		assert.NotContains(t, stats, "/unconfigured/missing.txt")
+		stats := w.StatFiles([]string{roReadme, rwMissing, unconfiguredMissing})
+		assert.NotEmpty(t, stats[roReadme])
+		assert.Contains(t, stats, rwMissing)
+		assert.Equal(t, "", stats[rwMissing])
+		assert.NotContains(t, stats, unconfiguredMissing)
 	})
 }
 
@@ -274,12 +281,11 @@ func TestExternalRootsWorkspaceTrashROAndNestedExtFindPathsDedup(t *testing.T) {
 	})
 
 	outerReal, _ := filepath.EvalSymlinks(outer)
-	outerSlash := filepath.ToSlash(outerReal)
 
 	// Workspace-trash mode must refuse RO targets with ErrReadOnlyPath without .blitz/trash side effects.
-	_, err := w.TrashFile(ctx, outerSlash+"/outer.md")
+	_, err := w.TrashFile(ctx, slashJoin(outerReal, "outer.md"))
 	assert.ErrorIs(t, err, tools.ErrReadOnlyPath)
-	_, err = w.TrashFile(ctx, "parent/vendor-ro/dep.txt")
+	_, err = w.TrashFile(ctx, filepath.ToSlash(filepath.Join("parent", "vendor-ro", "dep.txt")))
 	assert.ErrorIs(t, err, tools.ErrReadOnlyPath)
 	_, err = w.TrashFile(ctx, "parent")
 	assert.ErrorIs(t, err, tools.ErrReadOnlyPath)
@@ -288,7 +294,7 @@ func TestExternalRootsWorkspaceTrashROAndNestedExtFindPathsDedup(t *testing.T) {
 	// Nested external roots must not duplicate entries in FindPaths.
 	paths, err := w.FindPaths(ctx, "inner.md", 100, false)
 	require.NoError(t, err)
-	innerPath := outerSlash + "/sub-rw/inner.md"
+	innerPath := slashJoin(outerReal, "sub-rw", "inner.md")
 	count := 0
 	for _, p := range paths {
 		if p == innerPath {

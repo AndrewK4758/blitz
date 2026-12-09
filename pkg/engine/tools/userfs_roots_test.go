@@ -83,6 +83,7 @@ func TestAgentRule_ExternalAndNestedROBlocked(t *testing.T) {
 func TestWorkspaceRel_TildeExpansion(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	ext := filepath.Join(home, "ext")
 	require.NoError(t, os.MkdirAll(ext, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(ext, "a.go"), []byte("package ext"), 0o644))
@@ -276,9 +277,10 @@ func TestUserFS_ExternalRootsAndNestedRO(t *testing.T) {
 	})
 
 	t.Run("UserRootDir UserIsRoot UserOpen and edge guards across roots", func(t *testing.T) {
+		unconfiguredMissing := filepath.Join(outside, "missing.txt")
 		assert.Equal(t, "", ws.UserRootDir("primary.txt"))
 		assert.Equal(t, filepath.ToSlash(extROReal), ws.UserRootDir(filepath.Join(extROReal, "ro.txt")))
-		assert.Equal(t, "", ws.UserRootDir("/unconfigured/nope.txt"))
+		assert.Equal(t, "", ws.UserRootDir(filepath.Join(outside, "nope.txt")))
 
 		assert.True(t, ws.UserIsRoot(""))
 		assert.True(t, ws.UserIsRoot("."))
@@ -287,7 +289,7 @@ func TestUserFS_ExternalRootsAndNestedRO(t *testing.T) {
 		assert.False(t, ws.UserIsRoot("vendor-ro/dep.txt"))
 		assert.False(t, ws.UserIsRoot(filepath.Join(extROReal, "ro.txt")))
 
-		_, err := ws.UserOpen("/unconfigured/missing.txt")
+		_, err := ws.UserOpen(unconfiguredMissing)
 		assert.Error(t, err)
 
 		// Symlink copy inside writable root + copy error cases (exists, self, root header, outside).
@@ -363,16 +365,14 @@ func TestUserFS_ExternalRootsAndNestedRO(t *testing.T) {
 		require.NoError(t, os.Symlink(filepath.Join(extRWReal, ".git", "config"), symToGit))
 		assert.ErrorIs(t, ws.UserWriteFile(ctx, symToGit, []byte("x"), nil), ErrGitDir)
 
-		// userAbsLoc error guards: missing parent dir and escaping dir symlink.
+		// Missing parent dir and escaping dir symlink are refused via public UserTrash / UserWriteFile.
 		_, err = ws.UserTrash(ctx, filepath.Join(extRWReal, "no-such-parent", "file.txt"))
 		assert.Error(t, err)
 		require.NoError(t, os.Symlink(outside, filepath.Join(extRWReal, "out-dir-link")))
-		extLoc, ok := ws.locate(extRWReal)
-		require.True(t, ok)
-		extLoc.rel = filepath.Join("out-dir-link", "secret.txt")
-		_, err = ws.userAbsLoc(extLoc)
+		_, err = ws.UserTrash(ctx, filepath.Join(extRWReal, "out-dir-link", "secret.txt"))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "outside the workspace")
+		assert.Error(t, ws.UserWriteFile(ctx, filepath.Join(extRWReal, "out-dir-link", "secret.txt"), []byte("x"), nil))
 
 		// Upload conflict with replace=false returns fs.ErrExist.
 		confTmp, err := ws.UserCreateUpload(privFile)

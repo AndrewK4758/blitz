@@ -33,6 +33,22 @@ function throwPrecondition(reason: string, message: string): never {
   throw err;
 }
 
+function normKey(p: string): string {
+  return isAbsPath(p) ? normalizeSlash(p) : p;
+}
+
+function joinSlash(base: string, name: string): string {
+  const b = isAbsPath(base) ? normalizeSlash(base) : base.replace(/\/+$/, "");
+  if (!b) return name;
+  return b.endsWith("/") ? `${b}${name}` : `${b}/${name}`;
+}
+
+function isUnderSlash(candidate: string, target: string): boolean {
+  const nc = normKey(candidate);
+  const nt = normKey(target);
+  return nc === nt || nc.startsWith(joinSlash(nt, ""));
+}
+
 /** Options configuring a fake FileService instance for tests or ?fake mode. */
 export interface FakeFileServiceOptions {
   externalRoots?: ExternalRootInfo[];
@@ -46,11 +62,12 @@ export function fakeFileService(options: FakeFileServiceOptions = {}): ServiceIm
   };
   return {
     listDir: ({ path, showHidden }) => {
-      const normPath = isAbsPath(path) ? normalizeSlash(path) : path;
+      const normPath = normKey(path);
       const ext = normPath ? extRoots.some((r) => isWithinRoot(normPath, r.path)) : false;
-      const prefix = normPath ? (normPath.endsWith("/") ? normPath : normPath + "/") : "";
+      const prefix = normPath ? joinSlash(normPath, "") : "";
       const seen = new Map<string, boolean>();
-      for (const p of fakeFiles.keys()) {
+      for (const raw of fakeFiles.keys()) {
+        const p = normKey(raw);
         if (!normPath && isAbsPath(p)) continue;
         if (!p.startsWith(prefix)) continue;
         const rest = p.slice(prefix.length);
@@ -58,10 +75,10 @@ export function fakeFileService(options: FakeFileServiceOptions = {}): ServiceIm
         seen.set(name, seen.get(name) || rest.includes("/"));
       }
       const entries = [...seen].map(([name, folder]) => {
-        const p = prefix + name;
+        const p = joinSlash(normPath, name);
         const r = ext ? rootOf(p, extRoots) : null;
         const rel = r ? relInRoot(p, r) : p;
-        const git = ext ? "" : folder ? (Object.keys(fakeGit).some((g) => g.startsWith(p + "/")) ? "changed" : "") : (fakeGit[p] ?? "");
+        const git = ext ? "" : folder ? (Object.keys(fakeGit).some((g) => isUnderSlash(g, p) && g !== p) ? "changed" : "") : (fakeGit[p] ?? "");
         const ro = isReadOnlyRoot(p, extRoots);
         return {
           name,
@@ -125,17 +142,20 @@ export function fakeFileService(options: FakeFileServiceOptions = {}): ServiceIm
       return { path, mime: "image/png", data: png };
     },
     readFile: ({ path }) => {
-      const text = fakeFiles.get(path);
+      const np = normKey(path);
+      const text = fakeFiles.get(path) ?? fakeFiles.get(np);
       if (text === undefined) notFound(path);
       const binary = text.includes("\u0000");
+      const r = isAbsPath(np) ? rootOf(np, extRoots) : null;
+      const rel = r ? relInRoot(np, r) : np;
       return {
         path,
         text: binary ? "" : text,
         version: fakeVersion(text),
         size: BigInt(text.length),
         binary,
-        agentRule: path === ".env" || path.endsWith("/.env") ? "blocked" : "",
-        readOnly: isReadOnlyRoot(path, extRoots),
+        agentRule: rel === ".env" ? "blocked" : "",
+        readOnly: isReadOnlyRoot(np, extRoots),
       };
     },
     writeFile: ({ path, text, version }) => {
@@ -172,17 +192,19 @@ export function fakeFileService(options: FakeFileServiceOptions = {}): ServiceIm
     },
     createFolder: ({ path }) => {
       checkWritable(path);
-      fakeFiles.set(path + "/.keep", "");
+      fakeFiles.set(joinSlash(path, ".keep"), "");
       return {};
     },
     renameFile: ({ from, to }) => {
       checkWritable(from);
       checkWritable(to);
       if (!sameRoot(from, to, extRoots)) throwPrecondition("FAILED_PRECONDITION", "cannot move across workspace roots");
+      const nFrom = normKey(from);
+      const nTo = normKey(to);
       for (const [p, v] of [...fakeFiles]) {
-        if (p === from || p.startsWith(from + "/")) {
+        if (isUnderSlash(p, nFrom)) {
           fakeFiles.delete(p);
-          fakeFiles.set(to + p.slice(from.length), v);
+          fakeFiles.set(nTo + normKey(p).slice(nFrom.length), v);
         }
       }
       return {};
@@ -226,7 +248,7 @@ export function fakeFileService(options: FakeFileServiceOptions = {}): ServiceIm
       checkWritable(path);
       const held = new Map<string, string>();
       for (const [p, v] of [...fakeFiles]) {
-        if (p === path || p.startsWith(path + "/")) {
+        if (isUnderSlash(p, path)) {
           held.set(p, v);
           fakeFiles.delete(p);
         }
@@ -240,15 +262,17 @@ export function fakeFileService(options: FakeFileServiceOptions = {}): ServiceIm
       checkWritable(path);
       const held = fakeTrash.get(restoreId);
       if (!held) throw new ConnectError("it's no longer in the workspace's trash", Code.NotFound);
-      if ([...fakeFiles.keys()].some((p) => p === path || p.startsWith(path + "/"))) throw new ConnectError(`${path}: file already exists`, Code.AlreadyExists);
+      if ([...fakeFiles.keys()].some((p) => isUnderSlash(p, path))) throw new ConnectError(`${path}: file already exists`, Code.AlreadyExists);
       for (const [p, v] of held) fakeFiles.set(p, v);
       fakeTrash.delete(restoreId);
       return {};
     },
     copyFile: ({ from, to }) => {
       checkWritable(to);
-      if ([...fakeFiles.keys()].some((p) => p === to || p.startsWith(to + "/"))) throw new ConnectError(`${to}: file already exists`, Code.AlreadyExists);
-      for (const [p, v] of [...fakeFiles]) if (p === from || p.startsWith(from + "/")) fakeFiles.set(to + p.slice(from.length), v);
+      if ([...fakeFiles.keys()].some((p) => isUnderSlash(p, to))) throw new ConnectError(`${to}: file already exists`, Code.AlreadyExists);
+      const nFrom = normKey(from);
+      const nTo = normKey(to);
+      for (const [p, v] of [...fakeFiles]) if (isUnderSlash(p, nFrom)) fakeFiles.set(nTo + normKey(p).slice(nFrom.length), v);
       return {};
     },
     findFiles: ({ query, folders, limit, extensions }) => {
@@ -271,9 +295,13 @@ export function fakeFileService(options: FakeFileServiceOptions = {}): ServiceIm
         for (const p of [...all]) {
           const extRoot = rootOf(p, extRoots);
           for (let d = parentOf(p, extRoots); d; d = parentOf(d, extRoots)) {
-            if (!all.includes(d + "/")) all.push(d + "/");
+            const folderToken = joinSlash(d, "");
+            if (!all.includes(folderToken)) all.push(folderToken);
           }
-          if (extRoot && !all.includes(extRoot + "/")) all.push(extRoot + "/");
+          if (extRoot) {
+            const rootToken = joinSlash(extRoot, "");
+            if (!all.includes(rootToken)) all.push(rootToken);
+          }
         }
       }
       return { paths: all.filter(match).sort((a, b) => a.length - b.length).slice(0, limit || 50) };

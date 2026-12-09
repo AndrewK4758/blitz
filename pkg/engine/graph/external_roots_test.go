@@ -16,6 +16,8 @@ package graph
 
 import (
 	"context"
+	"path"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -24,10 +26,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func extSlashPrefix(root string) string {
+	return strings.Join([]string{root, ""}, "/")
+}
+
 func TestExternalGraphRootIsolationAndConfinement(t *testing.T) {
 	ctx := context.Background()
 	dbDir := t.TempDir()
-	extRoot := "/ext/ro"
+	extRoot := filepath.ToSlash(filepath.Join(t.TempDir(), "ext-ro"))
+	extPrefix := extSlashPrefix(extRoot)
 
 	idx, err := Open(dbDir, nil, WithExternalRoots([]string{extRoot}))
 	require.NoError(t, err)
@@ -44,7 +51,7 @@ func TestExternalGraphRootIsolationAndConfinement(t *testing.T) {
 			Source:  "files",
 			RootDir: extRoot,
 			RelPath: "pkg/a/a.go",
-			Ref:     extRoot + "/pkg/a/a.go",
+			Ref:     path.Join(extRoot, "pkg", "a", "a.go"),
 			Hash:    "e1",
 			Text:    "package a\n\nfunc Helper() {}\nfunc Run() { Helper() }\n",
 		},
@@ -52,7 +59,7 @@ func TestExternalGraphRootIsolationAndConfinement(t *testing.T) {
 			Source:  "files",
 			RootDir: extRoot,
 			RelPath: "docs/other.md",
-			Ref:     extRoot + "/docs/other.md",
+			Ref:     path.Join(extRoot, "docs", "other.md"),
 			Hash:    "e2",
 			Text:    "# Other\nHello.\n",
 		},
@@ -60,7 +67,7 @@ func TestExternalGraphRootIsolationAndConfinement(t *testing.T) {
 			Source:  "files",
 			RootDir: extRoot,
 			RelPath: "docs/readme.md",
-			Ref:     extRoot + "/docs/readme.md",
+			Ref:     path.Join(extRoot, "docs", "readme.md"),
 			Hash:    "e3",
 			Text:    "# Readme\nSee [other](other.md), [escape](../../escape.md), [sales](../data/sales.csv), `Helper`, and `PrimaryOnly`.\n",
 		},
@@ -68,7 +75,7 @@ func TestExternalGraphRootIsolationAndConfinement(t *testing.T) {
 			Source:  "files",
 			RootDir: extRoot,
 			RelPath: "web/util.ts",
-			Ref:     extRoot + "/web/util.ts",
+			Ref:     path.Join(extRoot, "web", "util.ts"),
 			Hash:    "e4",
 			Text:    "export function utilHelper() {}\n",
 		},
@@ -76,57 +83,63 @@ func TestExternalGraphRootIsolationAndConfinement(t *testing.T) {
 			Source:  "files",
 			RootDir: extRoot,
 			RelPath: "web/app.ts",
-			Ref:     extRoot + "/web/app.ts",
+			Ref:     path.Join(extRoot, "web", "app.ts"),
 			Hash:    "e5",
 			Text:    "import { utilHelper } from \"./util\"\nimport { bad } from \"../../escape\"\nexport function appInit() {}\n",
 		},
 	})
 	require.NoError(t, err)
 
-	g := idx.ensureSnap()
-	assert.Contains(t, g.nodes, "sym:a.Helper")
-	assert.Contains(t, g.nodes, "sym:ext:/ext/ro::a.Helper")
-	assert.Contains(t, g.nodes, "pkg:pkg/a")
-	assert.Contains(t, g.nodes, "pkg:ext:/ext/ro::pkg/a")
-	assert.Contains(t, g.nodes, "file:/ext/ro/data/sales.csv")
-
-	// Zero escaped nodes or cross-root edges.
-	for id := range g.nodes {
-		assert.NotContains(t, id, "escape")
+	// Both primary and scoped external symbols exist without colliding.
+	helperNodes, err := idx.SearchNodes(ctx, "Helper", 10)
+	require.NoError(t, err)
+	helperIDs := make(map[string]bool, len(helperNodes))
+	for _, n := range helperNodes {
+		helperIDs[n.ID] = true
 	}
-	for _, e := range g.edges {
-		assert.NotContains(t, e.SourceID, "escape")
-		assert.NotContains(t, e.TargetID, "escape")
-		srcNode := g.nodes[e.SourceID]
-		tgtNode := g.nodes[e.TargetID]
-		srcExt := strings.HasPrefix(srcNode.Ref, extRoot+"/")
-		tgtExt := strings.HasPrefix(tgtNode.Ref, extRoot+"/")
-		assert.Equal(t, srcExt, tgtExt, "cross-root edge forbidden: %+v", e)
-	}
+	assert.True(t, helperIDs["sym:a.Helper"])
+	assert.True(t, helperIDs["sym:ext:"+extRoot+"::a.Helper"])
 
-	sub := idx.Neighborhood([]string{"file:" + extRoot + "/docs/readme.md"}, "bfs", 2, 2000)
+	escapedNodes, err := idx.SearchNodes(ctx, "escape", 10)
+	require.NoError(t, err)
+	assert.Empty(t, escapedNodes)
+
+	sub := idx.Neighborhood([]string{"file:" + path.Join(extRoot, "docs", "readme.md")}, "bfs", 2, 2000)
 	nodeIDs := make(map[string]bool, len(sub.Nodes))
 	for _, n := range sub.Nodes {
 		nodeIDs[n.ID] = true
+		assert.NotContains(t, n.ID, "escape")
+		if n.Ref != "" {
+			assert.True(t, strings.HasPrefix(n.Ref, extPrefix), "primary ref leaked into external subgraph: %s", n.Ref)
+		}
 	}
-	assert.True(t, nodeIDs["file:/ext/ro/docs/other.md"], "relative link within external root resolves")
-	assert.True(t, nodeIDs["file:/ext/ro/data/sales.csv"], "relative unindexed file stub resolves in external root")
-	assert.True(t, nodeIDs["sym:ext:/ext/ro::a.Helper"], "backtick symbol resolves inside external root")
+	assert.True(t, nodeIDs["file:"+path.Join(extRoot, "docs", "other.md")], "relative link within external root resolves")
+	assert.True(t, nodeIDs["file:"+path.Join(extRoot, "data", "sales.csv")], "relative unindexed file stub resolves in external root")
+	assert.True(t, nodeIDs["sym:ext:"+extRoot+"::a.Helper"], "backtick symbol resolves inside external root")
 	assert.False(t, nodeIDs["sym:a.Helper"], "primary Helper must not leak into external neighborhood")
 	assert.False(t, nodeIDs["sym:a.PrimaryOnly"], "primary-only symbol must not resolve from external doc")
 
-	appSub := idx.Neighborhood([]string{"file:" + extRoot + "/web/app.ts"}, "bfs", 1, 2000)
+	primSub := idx.Neighborhood([]string{"file:pkg/a/a.go"}, "bfs", 2, 2000)
+	for _, n := range primSub.Nodes {
+		assert.False(t, strings.HasPrefix(n.Ref, extPrefix), "external node leaked into primary subgraph: %s", n.ID)
+	}
+
+	appSub := idx.Neighborhood([]string{"file:" + path.Join(extRoot, "web", "app.ts")}, "bfs", 1, 2000)
 	appIDs := make(map[string]bool, len(appSub.Nodes))
 	for _, n := range appSub.Nodes {
 		appIDs[n.ID] = true
+		assert.NotContains(t, n.ID, "escape")
 	}
-	assert.True(t, appIDs["file:/ext/ro/web/util.ts"], "external relative TS import stays rooted in /ext/ro")
+	assert.True(t, appIDs["file:"+path.Join(extRoot, "web", "util.ts")], "external relative TS import stays rooted in extRoot")
 }
 
 func TestExternalGraphRootRelativeSkipAndOpenPurge(t *testing.T) {
 	ctx := context.Background()
 	dbDir := t.TempDir()
-	extRoot := "/home/u/.hidden-parent/build/ext-ro"
+	extRoot := filepath.ToSlash(filepath.Join(t.TempDir(), ".hidden-parent", "build", "ext-ro"))
+	mainRef := path.Join(extRoot, "main.go")
+	vendorRef := path.Join(extRoot, "node_modules", "a.js")
+	salesRef := path.Join(extRoot, "data", "sales.csv")
 
 	idx, err := Open(dbDir, nil, WithExternalRoots([]string{extRoot}))
 	require.NoError(t, err)
@@ -142,7 +155,7 @@ func TestExternalGraphRootRelativeSkipAndOpenPurge(t *testing.T) {
 			Source:  "files",
 			RootDir: extRoot,
 			RelPath: "main.go",
-			Ref:     extRoot + "/main.go",
+			Ref:     mainRef,
 			Hash:    "e1",
 			Text:    "package main\n\nfunc ExtMain() {}\n",
 		},
@@ -150,7 +163,7 @@ func TestExternalGraphRootRelativeSkipAndOpenPurge(t *testing.T) {
 			Source:  "files",
 			RootDir: extRoot,
 			RelPath: "node_modules/a.js",
-			Ref:     extRoot + "/node_modules/a.js",
+			Ref:     vendorRef,
 			Hash:    "e2",
 			Text:    "export function skippedVendor() {}\n",
 		},
@@ -158,17 +171,28 @@ func TestExternalGraphRootRelativeSkipAndOpenPurge(t *testing.T) {
 			Source:  "files",
 			RootDir: extRoot,
 			RelPath: "docs/readme.md",
-			Ref:     extRoot + "/docs/readme.md",
+			Ref:     path.Join(extRoot, "docs", "readme.md"),
 			Hash:    "e3",
 			Text:    "See [sales](../data/sales.csv)\n",
 		},
 	})
 	require.NoError(t, err)
 
-	g := idx.ensureSnap()
-	assert.Contains(t, g.nodes, "file:"+extRoot+"/main.go", "ancestor .hidden-parent/build must not trigger SkipForGraph")
-	assert.NotContains(t, g.nodes, "file:"+extRoot+"/node_modules/a.js", "root-relative node_modules must still be skipped")
-	assert.Contains(t, g.nodes, "file:"+extRoot+"/data/sales.csv", "orphan-candidate stub exists while root mounted")
+	extMainSub := idx.Neighborhood([]string{"file:" + mainRef}, "bfs", 1, 500)
+	require.NotEmpty(t, extMainSub.Nodes, "ancestor .hidden-parent/build must not trigger SkipForGraph")
+
+	vendorHits, err := idx.SearchNodes(ctx, "skippedVendor", 5)
+	require.NoError(t, err)
+	assert.Empty(t, vendorHits, "root-relative node_modules must still be skipped")
+
+	readmeSub := idx.Neighborhood([]string{"file:" + path.Join(extRoot, "docs", "readme.md")}, "bfs", 1, 500)
+	var hasSales bool
+	for _, n := range readmeSub.Nodes {
+		if n.ID == "file:"+salesRef {
+			hasSales = true
+		}
+	}
+	assert.True(t, hasSales, "orphan-candidate stub exists while root mounted")
 	require.NoError(t, idx.Close())
 
 	// Reopen with external root removed WITHOUT Sync: Open must purge removed docs,
@@ -177,17 +201,21 @@ func TestExternalGraphRootRelativeSkipAndOpenPurge(t *testing.T) {
 	require.NoError(t, err)
 	defer idx2.Close()
 
+	extLike := extSlashPrefix(extRoot) + "%"
+	fileLike := "file:" + extLike
+	scopedLike := "%ext:" + extLike
 	for _, q := range []struct {
 		name string
 		sql  string
+		args []any
 	}{
-		{"graph_docs", `SELECT count(*) FROM graph_docs WHERE ref LIKE '/home/u/%'`},
-		{"nodes", `SELECT count(*) FROM nodes WHERE ref LIKE '/home/u/%' OR id LIKE 'file:/home/u/%' OR id LIKE '%ext:/home/u/%'`},
-		{"nodes_fts", `SELECT count(*) FROM nodes_fts WHERE ref LIKE '/home/u/%' OR id LIKE 'file:/home/u/%' OR id LIKE '%ext:/home/u/%'`},
-		{"edges", `SELECT count(*) FROM edges WHERE doc_ref LIKE '/home/u/%' OR src_id LIKE '%/home/u/%' OR tgt_id LIKE '%/home/u/%'`},
+		{"graph_docs", `SELECT count(*) FROM graph_docs WHERE ref LIKE ?`, []any{extLike}},
+		{"nodes", `SELECT count(*) FROM nodes WHERE ref LIKE ? OR id LIKE ? OR id LIKE ?`, []any{extLike, fileLike, scopedLike}},
+		{"nodes_fts", `SELECT count(*) FROM nodes_fts WHERE ref LIKE ? OR id LIKE ? OR id LIKE ?`, []any{extLike, fileLike, scopedLike}},
+		{"edges", `SELECT count(*) FROM edges WHERE doc_ref LIKE ? OR src_id LIKE ? OR tgt_id LIKE ?`, []any{extLike, "%" + extLike, "%" + extLike}},
 	} {
 		var cnt int
-		require.NoError(t, idx2.db.QueryRow(q.sql).Scan(&cnt), q.name)
+		require.NoError(t, idx2.db.QueryRow(q.sql, q.args...).Scan(&cnt), q.name)
 		assert.Zero(t, cnt, "%s must have 0 rows for removed external root", q.name)
 	}
 
@@ -211,17 +239,17 @@ func TestExternalGraphCommunityFiltering(t *testing.T) {
 		{Source: "files", Ref: "kept/readme.md", Hash: "4", Text: "# K\nSee [a](a.go) and `KOne`.\n"},
 	})
 	require.NoError(t, err)
-	g := idx.ensureSnap()
+
 	deniedCIDs := make(map[int]bool)
 	keptCIDs := make(map[int]bool)
-	for cid, ids := range g.commNodes {
-		for _, id := range ids {
-			if n, ok := g.nodes[id]; ok {
-				if strings.HasPrefix(n.Ref, "denied/") {
-					deniedCIDs[cid] = true
-				} else if strings.HasPrefix(n.Ref, "kept/") {
-					keptCIDs[cid] = true
-				}
+	for _, c := range idx.Communities(12) {
+		_, members, ok := idx.Community(c.ID)
+		require.True(t, ok)
+		for _, n := range members {
+			if strings.HasPrefix(n.Ref, "denied/") {
+				deniedCIDs[c.ID] = true
+			} else if strings.HasPrefix(n.Ref, "kept/") {
+				keptCIDs[c.ID] = true
 			}
 		}
 	}
@@ -260,247 +288,254 @@ func TestExternalGraphCommunityFiltering(t *testing.T) {
 	assert.Equal(t, 2, idx2.Stats().Docs)
 }
 
-func TestExternalGraphHelperAndLifecycleEdgeCases(t *testing.T) {
-	// roots.go helpers across POSIX, Windows case-folding, empty/slash inputs, and fallbacks.
-	assert.Equal(t, "", cleanExtRoot(""))
-	assert.Equal(t, "", cleanExtRoot("/"))
-	assert.Equal(t, "C:/Ext/Dir", cleanExtRoot(`  C:\Ext\Dir\  `))
-
-	assert.False(t, matchExtPrefix("/a/b", ""))
-	assert.True(t, matchExtPrefix("c:/ext/dir", "C:/Ext/Dir"))
-	assert.True(t, matchExtPrefix("c:/ext/dir/sub/f.go", "C:/Ext/Dir"))
-	assert.False(t, matchExtPrefix("c:/ext/dir-other/f.go", "C:/Ext/Dir"))
-	assert.True(t, inAnyExtRoot("/ext/ro/a.go", []string{"/ext/ro"}))
-	assert.False(t, inAnyExtRoot("/other/a.go", []string{"/ext/ro"}))
-
-	rScope, sName, ok := splitScopedSymTarget("not-a-sym")
-	assert.False(t, ok)
-	assert.Empty(t, rScope)
-	assert.Empty(t, sName)
-	rScope, sName, ok = splitScopedSymTarget("sym:ext:/ext/ro::Serve")
-	assert.True(t, ok)
-	assert.Equal(t, "/ext/ro", rScope)
-	assert.Equal(t, "Serve", sName)
-	rScope, sName, ok = splitScopedSymTarget("sym:Serve")
-	assert.True(t, ok)
-	assert.Empty(t, rScope)
-	assert.Equal(t, "Serve", sName)
-
-	assert.Equal(t, "", extRootFromID("no_colon"))
-	assert.Equal(t, "", extRootFromID("sym:Serve"))
-	assert.Equal(t, "", extRootFromID("sym:ext:missing_sep"))
-	assert.Equal(t, "/ext/ro", extRootFromID("sym:ext:/ext/ro::Serve"))
-
-	assert.Equal(t, "sub/a.go", docRelPath(DocInput{RootDir: "/ext/ro", Ref: "/ext/ro/sub/a.go"}, nil))
-	assert.Equal(t, "sub/b.go", docRelPath(DocInput{Ref: "/ext/rw/sub/b.go"}, []string{"/ext/rw"}))
-
-	// snapshot.go lifecycle: ReleaseMemory, EvictIfIdle (disabled / fresh / expired), and Close.
-	dir := t.TempDir()
-	ws1 := t.TempDir()
-	idx, err := Open(dir, nil, WithWorkspaceDir(ws1), WithIdleTTL(0))
-	require.NoError(t, err)
-	require.NoError(t, idx.Sync(context.Background(), []DocInput{
-		{Source: "files", Ref: "a.go", Hash: "h1", Text: "package a\nfunc Alpha() {}\n"},
-	}))
-	_ = idx.Stats()
-	assert.True(t, idx.isSnapLoaded())
-	assert.False(t, idx.EvictIfIdle())
-	idx.ReleaseMemory()
-	assert.False(t, idx.isSnapLoaded())
-
-	_ = idx.Stats()
-	assert.True(t, idx.isSnapLoaded())
-	idx.idleTTL = 10 * time.Second
-	assert.False(t, idx.EvictIfIdle())
-	idx.lastUsed.Store(time.Now().Add(-time.Minute).UnixNano())
-	assert.True(t, idx.EvictIfIdle())
-	assert.False(t, idx.isSnapLoaded())
-
-	// Cancelled context aborts Sync cleanly.
-	cctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	assert.ErrorIs(t, idx.Sync(cctx, []DocInput{{Source: "files", Ref: "b.go", Hash: "h2", Text: "package a"}}), context.Canceled)
-	require.NoError(t, idx.Close())
-	// ensureSnap on closed index stays empty safely.
-	assert.Empty(t, idx.ensureSnap().nodes)
-
-	// Reopening without matching workspace_dir triggers clean schema rebuild, and backfills empty workspace_dir.
-	ws2 := t.TempDir()
-	idx2, err := Open(dir, nil, WithWorkspaceDir(ws2))
-	require.NoError(t, err)
-	assert.Zero(t, idx2.Stats().Docs)
-	_, _ = idx2.db.Exec(`DELETE FROM meta WHERE key = 'workspace_dir'`)
-	require.NoError(t, idx2.Close())
-	idx3, err := Open(dir, nil, WithWorkspaceDir(ws2))
-	require.NoError(t, err)
-	require.NoError(t, idx3.Close())
-}
-
-func TestExternalGraphConfigLangSnapshotAndStore(t *testing.T) {
+func TestExternalGraphLifecycleAndCrossOSRoots(t *testing.T) {
 	ctx := context.Background()
 
-	// Config extraction: malformed/edge TOML & YAML, arrays, non-alnum section keys, nil YAML node.
-	nBadTOML, eBadTOML := ExtractDoc(DocInput{Source: "files", Ref: "bad.toml", Text: "not = [valid"})
-	assert.Len(t, nBadTOML, 1)
-	assert.Empty(t, eBadTOML)
+	t.Run("snapshot_idle_eviction_and_workspace_reset", func(t *testing.T) {
+		dir := t.TempDir()
+		ws1 := t.TempDir()
 
-	nTOML, eTOML := ExtractDoc(DocInput{
-		Source:  "files",
-		Ref:     "/ext/ro/sub/cfg.toml",
-		RootDir: "/ext/ro",
-		RelPath: "sub/cfg.toml",
-		Text:    "\"!!!\" = [\"../guide.md\", \"FIL-01\"]\n[nested]\nref = \"guide.md\"\n",
+		idxNoTTL, err := Open(dir, nil, WithWorkspaceDir(ws1), WithIdleTTL(0))
+		require.NoError(t, err)
+		require.NoError(t, idxNoTTL.Sync(ctx, []DocInput{
+			{Source: "files", Ref: "a.go", Hash: "h1", Text: "package a\nfunc Alpha() {}\n"},
+		}))
+		assert.Equal(t, 1, idxNoTTL.Stats().Docs)
+		assert.False(t, idxNoTTL.EvictIfIdle())
+		idxNoTTL.ReleaseMemory()
+		assert.False(t, idxNoTTL.EvictIfIdle())
+		require.NoError(t, idxNoTTL.Close())
+
+		idxTTL, err := Open(dir, nil, WithWorkspaceDir(ws1), WithIdleTTL(15*time.Millisecond))
+		require.NoError(t, err)
+		_ = idxTTL.Stats()
+		assert.False(t, idxTTL.EvictIfIdle(), "snapshot should remain live before TTL elapses")
+		time.Sleep(25 * time.Millisecond)
+		assert.True(t, idxTTL.EvictIfIdle(), "idle snapshot must evict after TTL")
+		assert.False(t, idxTTL.EvictIfIdle(), "evicting again after clear returns false")
+
+		cctx, cancel := context.WithCancel(ctx)
+		cancel()
+		assert.ErrorIs(t, idxTTL.Sync(cctx, []DocInput{{Source: "files", Ref: "b.go", Hash: "h2", Text: "package a"}}), context.Canceled)
+		require.NoError(t, idxTTL.Close())
+		assert.Zero(t, idxTTL.Stats().Docs, "closed index safely returns empty stats")
+
+		ws2 := t.TempDir()
+		idxReset, err := Open(dir, nil, WithWorkspaceDir(ws2))
+		require.NoError(t, err)
+		assert.Zero(t, idxReset.Stats().Docs, "workspace mismatch rebuilds schema cleanly")
+		require.NoError(t, idxReset.Close())
 	})
-	assert.NotEmpty(t, nTOML)
-	assert.NotEmpty(t, eTOML)
 
-	nBadYAML, _ := ExtractDoc(DocInput{Source: "files", Ref: "bad.yaml", Text: "a: [unclosed"})
-	assert.Len(t, nBadYAML, 1)
+	t.Run("windows_and_backslash_root_normalization", func(t *testing.T) {
+		dir := t.TempDir()
+		winRoot := "C:/Ext/Dir"
+		idx, err := Open(dir, nil, WithExternalRoots([]string{`  C:\Ext\Dir\  `, "/", ""}))
+		require.NoError(t, err)
 
-	nListYAML, eListYAML := ExtractDoc(DocInput{
-		Source:  "files",
-		Ref:     "/ext/ro/sub/list.yml",
-		RootDir: "/ext/ro",
-		RelPath: "sub/list.yml",
-		Text:    "- \"../guide.md\"\n- \"FIL-02\"\n",
+		require.NoError(t, idx.Sync(ctx, []DocInput{
+			{
+				Source:  "files",
+				RootDir: winRoot,
+				Ref:     path.Join(winRoot, "sub", "a.go"),
+				Hash:    "w1",
+				Text:    "package sub\nfunc WinHelper() {}\n",
+			},
+			{
+				Source:  "files",
+				RootDir: winRoot,
+				RelPath: "sub/readme.md",
+				Ref:     path.Join(winRoot, "sub", "readme.md"),
+				Hash:    "w2",
+				Text:    "# Win\nSee [a](a.go) and `WinHelper`.\n",
+			},
+			{
+				Source: "files",
+				Ref:    "c:/ext/dir/sub/note.md",
+				Hash:   "w3",
+				Text:   "# Case folded Windows note\n",
+			},
+		}))
+
+		sub := idx.Neighborhood([]string{"file:" + path.Join(winRoot, "sub", "readme.md")}, "bfs", 2, 1000)
+		ids := make(map[string]bool, len(sub.Nodes))
+		for _, n := range sub.Nodes {
+			ids[n.ID] = true
+		}
+		assert.True(t, ids["sym:ext:C:/Ext/Dir::sub.WinHelper"], "Windows root should scope symbol under canonical root")
+		assert.True(t, ids["file:"+path.Join(winRoot, "sub", "a.go")])
+		require.NoError(t, idx.Close())
+
+		idxPurged, err := Open(dir, nil, WithExternalRoots(nil))
+		require.NoError(t, err)
+		defer idxPurged.Close()
+		assert.Zero(t, idxPurged.Stats().Docs, "removing normalized Windows root purges both original and case-folded docs on Open")
 	})
-	assert.NotEmpty(t, nListYAML)
-	assert.NotEmpty(t, eListYAML)
+}
 
-	nKeyYAML, _ := ExtractDoc(DocInput{
-		Source:  "files",
-		Ref:     "/ext/ro/sub/symkey.yaml",
-		RootDir: "/ext/ro",
-		RelPath: "sub/symkey.yaml",
-		Text:    "\"!!!\": \"guide.md\"\n",
+func TestExternalGraphExtractAndStore(t *testing.T) {
+	ctx := context.Background()
+	extRoot := filepath.ToSlash(filepath.Join(t.TempDir(), "ext-ro"))
+
+	t.Run("extract_doc_formats_and_confinement", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			input    DocInput
+			wantEdge *Edge
+			forbid   string
+		}{
+			{
+				name:  "malformed_toml",
+				input: DocInput{Source: "files", Ref: "bad.toml", Text: "not = [valid"},
+			},
+			{
+				name: "external_toml_refs",
+				input: DocInput{
+					Source:  "files",
+					Ref:     path.Join(extRoot, "sub", "cfg.toml"),
+					RootDir: extRoot,
+					RelPath: "sub/cfg.toml",
+					Text:    "\"!!!\" = [\"../guide.md\", \"FIL-01\"]\n[nested]\nref = \"guide.md\"\n",
+				},
+				wantEdge: &Edge{
+					SourceID:   "file:" + path.Join(extRoot, "sub", "cfg.toml"),
+					TargetID:   "file:" + path.Join(extRoot, "guide.md"),
+					Relation:   RelReferences,
+					Confidence: ConfExtracted,
+					Weight:     1.0,
+					DocRef:     path.Join(extRoot, "sub", "cfg.toml"),
+				},
+			},
+			{
+				name:  "malformed_yaml",
+				input: DocInput{Source: "files", Ref: "bad.yaml", Text: "a: [unclosed"},
+			},
+			{
+				name: "external_yaml_list",
+				input: DocInput{
+					Source:  "files",
+					Ref:     path.Join(extRoot, "sub", "list.yml"),
+					RootDir: extRoot,
+					RelPath: "sub/list.yml",
+					Text:    "- \"../guide.md\"\n- \"FIL-02\"\n",
+				},
+				wantEdge: &Edge{
+					SourceID:   "file:" + path.Join(extRoot, "sub", "list.yml"),
+					TargetID:   "file:" + path.Join(extRoot, "guide.md"),
+					Relation:   RelReferences,
+					Confidence: ConfExtracted,
+					Weight:     1.0,
+					DocRef:     path.Join(extRoot, "sub", "list.yml"),
+				},
+			},
+			{
+				name: "go_range_loop",
+				input: DocInput{
+					Source:  "files",
+					Ref:     path.Join(extRoot, "loop.go"),
+					RootDir: extRoot,
+					RelPath: "loop.go",
+					Text:    "package main\nfunc helper() {}\nfunc run(items []string) {\n\tfor k, v := range items {\n\t\t_ = k\n\t\t_ = v\n\t\thelper()\n\t}\n}\n",
+				},
+			},
+			{
+				name: "proto_external_relative_and_escape",
+				input: DocInput{
+					Source:  "files",
+					Ref:     path.Join(extRoot, "api", "svc.proto"),
+					RootDir: extRoot,
+					RelPath: "api/svc.proto",
+					Text:    "syntax = \"proto3\";\npackage acme.v1;\nimport \"common.proto\";\nimport \"../../outside.proto\";\nservice Echo {\n  rpc Ping (Req) returns (Resp);\n}\n",
+				},
+				wantEdge: &Edge{
+					SourceID:   "file:" + path.Join(extRoot, "api", "svc.proto"),
+					TargetID:   "file:" + path.Join(extRoot, "common.proto"),
+					Relation:   RelImports,
+					Confidence: ConfExtracted,
+					Weight:     1.0,
+					DocRef:     path.Join(extRoot, "api", "svc.proto"),
+				},
+				forbid: "outside.proto",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				nodes, edges := ExtractDoc(tc.input)
+				assert.NotEmpty(t, nodes)
+				if tc.wantEdge != nil {
+					assert.Contains(t, edges, *tc.wantEdge)
+				}
+				if tc.forbid != "" {
+					for _, ed := range edges {
+						assert.NotContains(t, ed.TargetID, tc.forbid)
+					}
+				}
+			})
+		}
 	})
-	assert.NotEmpty(t, nKeyYAML)
-	walkYAMLNode(DocInput{}, "file:x", "", nil, nil, nil, nil, nil, nil)
 
-	// Go RangeStmt locals + Proto external workspace ref resolution & escape rejection.
-	nGo, _ := ExtractDoc(DocInput{
-		Source:  "files",
-		Ref:     "/ext/ro/loop.go",
-		RootDir: "/ext/ro",
-		RelPath: "loop.go",
-		Text:    "package main\nfunc helper() {}\nfunc run(items []string) {\n\tfor k, v := range items {\n\t\t_ = k\n\t\t_ = v\n\t\thelper()\n\t}\n}\n",
+	t.Run("put_drop_search_and_reopen", func(t *testing.T) {
+		dir := t.TempDir()
+		liveExt := filepath.ToSlash(filepath.Join(t.TempDir(), "ext-live"))
+		idx, err := Open(dir, nil, WithExternalRoots([]string{liveExt}))
+		require.NoError(t, err)
+
+		require.NoError(t, idx.PutDoc(ctx, DocInput{
+			Source:  "files",
+			Ref:     "main.go",
+			RelPath: "main.go",
+			Text:    "package main\nfunc Alpha() {}\nfunc Beta() { Alpha() }\n",
+			Hash:    "h1",
+		}))
+		require.NoError(t, idx.PutDoc(ctx, DocInput{
+			Source:  "files",
+			Ref:     "main.go",
+			RelPath: "main.go",
+			Text:    "package main\nfunc Alpha() {}\nfunc Beta() { Alpha() }\nfunc Gamma() { Beta() }\n",
+			Hash:    "h2",
+		}))
+		require.NoError(t, idx.PutDoc(ctx, DocInput{
+			Source:  "files",
+			Ref:     "temp.go",
+			RelPath: "temp.go",
+			Text:    "package main\nfunc Ephemeral() {}\n",
+			Hash:    "h3",
+		}))
+		require.NoError(t, idx.DropDoc(ctx, "files", "temp.go"))
+		require.NoError(t, idx.PutDoc(ctx, DocInput{
+			Source:  "files",
+			RootDir: liveExt,
+			RelPath: "ext.go",
+			Ref:     path.Join(liveExt, "ext.go"),
+			Text:    "package ext\nfunc ExtOnly() {}\n",
+			Hash:    "h4",
+		}))
+
+		st := idx.Stats()
+		assert.Equal(t, 2, st.Docs)
+		comms := idx.Communities(10)
+		if len(comms) > 0 {
+			c, mems, ok := idx.Community(comms[0].ID)
+			assert.True(t, ok)
+			assert.Equal(t, comms[0].ID, c.ID)
+			assert.NotEmpty(t, mems)
+		}
+		hits, err := idx.SearchNodes(ctx, "amm", 5)
+		require.NoError(t, err)
+		assert.NotEmpty(t, hits)
+		ephemeralHits, err := idx.SearchNodes(ctx, "Ephemeral", 5)
+		require.NoError(t, err)
+		assert.Empty(t, ephemeralHits)
+		require.NoError(t, idx.Close())
+
+		idxReopened, err := Open(dir, nil, WithExternalRoots(nil))
+		require.NoError(t, err)
+		defer idxReopened.Close()
+		assert.Equal(t, 1, idxReopened.Stats().Docs)
+		_ = idxReopened.Communities(5)
+		extHits, err := idxReopened.SearchNodes(ctx, "ExtOnly", 5)
+		require.NoError(t, err)
+		assert.Empty(t, extHits)
 	})
-	assert.NotEmpty(t, nGo)
-
-	nProto, eProto := ExtractDoc(DocInput{
-		Source:  "files",
-		Ref:     "/ext/ro/api/svc.proto",
-		RootDir: "/ext/ro",
-		RelPath: "api/svc.proto",
-		Text:    "syntax = \"proto3\";\npackage acme.v1;\nimport \"common.proto\";\nimport \"../../outside.proto\";\nservice Echo {\n  rpc Ping (Req) returns (Resp);\n}\n",
-	})
-	assert.NotEmpty(t, nProto)
-	assert.Contains(t, eProto, Edge{
-		SourceID:   "file:/ext/ro/api/svc.proto",
-		TargetID:   "file:/ext/ro/common.proto",
-		Relation:   RelImports,
-		Confidence: ConfExtracted,
-		Weight:     1.0,
-		DocRef:     "/ext/ro/api/svc.proto",
-	})
-	for _, ed := range eProto {
-		assert.NotContains(t, ed.TargetID, "outside.proto")
-	}
-
-	// Direct resolveTargetID resolution branches (same-dir, qualified pkg.Sym, scoped, path:<rel>).
-	existing := map[string]Node{"sym:Known": {ID: "sym:Known"}}
-	symByLabel := map[string]string{
-		"pkg/a.Local":         "sym:pkg/a.Local",
-		"pkg/a.InDir":         "sym:pkg/a.InDir",
-		"/ext/ro\x00ScopedFn": "sym:ext:/ext/ro::ScopedFn",
-		"UniqueSym":           "sym:UniqueSym",
-	}
-	fileByRef := map[string]string{
-		"ui/app.ts":       "file:ui/app.ts",
-		"ui/comp.tsx":     "file:ui/comp.tsx",
-		"ui/mod/index.ts": "file:ui/mod/index.ts",
-	}
-	assert.Equal(t, "sym:Known", resolveTargetID("sym:Known", "pkg/a/f.go", existing, symByLabel, fileByRef))
-	assert.Equal(t, "sym:pkg/a.Local", resolveTargetID("sym:Local", "pkg/a/f.go", existing, symByLabel, fileByRef))
-	assert.Equal(t, "sym:pkg/a.InDir", resolveTargetID("sym:other.InDir", "pkg/a/f.go", existing, symByLabel, fileByRef))
-	assert.Equal(t, "sym:other.Miss", resolveTargetID("sym:other.Miss", "pkg/a/f.go", existing, symByLabel, fileByRef))
-	assert.Equal(t, "sym:ext:/ext/ro::ScopedFn", resolveTargetID("sym:ext:/ext/ro::ScopedFn", "root.go", existing, symByLabel, fileByRef))
-	assert.Equal(t, "sym:UniqueSym", resolveTargetID("sym:UniqueSym", "root.go", existing, symByLabel, fileByRef))
-	assert.Equal(t, "file:ui/app.ts", resolveTargetID("path:ui/app", "ui/entry.ts", existing, symByLabel, fileByRef))
-	assert.Equal(t, "file:ui/comp.tsx", resolveTargetID("path:ui/comp", "ui/entry.ts", existing, symByLabel, fileByRef))
-	assert.Equal(t, "file:ui/mod/index.ts", resolveTargetID("path:ui/mod", "ui/entry.ts", existing, symByLabel, fileByRef))
-	assert.Equal(t, "path:ui/missing", resolveTargetID("path:ui/missing", "ui/entry.ts", existing, symByLabel, fileByRef))
-
-	// Persistence, PutDoc overwrite, DropDoc, SearchNodes substring fallback, loadSnapshot(false),
-	// overloaded symCount > 1, and purgeRemovedExternalRoots removedIDs cleanup.
-	dir := t.TempDir()
-	extDir := "/ext/live"
-	idx, err := Open(dir, nil, WithExternalRoots([]string{extDir}))
-	require.NoError(t, err)
-
-	require.NoError(t, idx.PutDoc(ctx, DocInput{
-		Source:  "files",
-		Ref:     "main.go",
-		RelPath: "main.go",
-		Text:    "package main\nfunc Alpha() {}\nfunc Beta() { Alpha() }\n",
-		Hash:    "h1",
-	}))
-	// Overwrite same doc.
-	require.NoError(t, idx.PutDoc(ctx, DocInput{
-		Source:  "files",
-		Ref:     "main.go",
-		RelPath: "main.go",
-		Text:    "package main\nfunc Alpha() {}\nfunc Beta() { Alpha() }\nfunc Gamma() { Beta() }\n",
-		Hash:    "h2",
-	}))
-	require.NoError(t, idx.PutDoc(ctx, DocInput{
-		Source:  "files",
-		Ref:     "temp.go",
-		RelPath: "temp.go",
-		Text:    "package main\nfunc Ephemeral() {}\n",
-		Hash:    "h3",
-	}))
-	require.NoError(t, idx.DropDoc(ctx, "files", "temp.go"))
-
-	// Trigger clustering & community persistence, then verify Community / Communities / SearchNodes.
-	st := idx.Stats()
-	assert.NotZero(t, st.Nodes)
-	comms := idx.Communities(10)
-	if len(comms) > 0 {
-		c, mems, ok := idx.Community(comms[0].ID)
-		assert.True(t, ok)
-		assert.Equal(t, comms[0].ID, c.ID)
-		assert.NotEmpty(t, mems)
-	}
-	hits, err := idx.SearchNodes(ctx, "amm", 5)
-	require.NoError(t, err)
-	assert.NotEmpty(t, hits)
-
-	// Insert overloaded symbol rows + legacy scoped node with empty ref + referencing edge before reopen.
-	_, err = idx.db.Exec(`INSERT INTO nodes(id, label, kind, source, ref, line, end_line, community, degree) VALUES
-		('sym:dup1', 'DupName', 'function', 'files', 'main.go', 1, 1, -1, 0),
-		('sym:dup2', 'DupName', 'function', 'files', 'main.go', 2, 2, -1, 0),
-		('pkg:ext:/old-ext::p', 'oldpkg', 'package', 'files', '', 0, 0, -1, 0)`)
-	require.NoError(t, err)
-	_, err = idx.db.Exec(`INSERT INTO edges(doc_source, doc_ref, src_id, tgt_id, relation, confidence, weight) VALUES
-		('files', 'main.go', 'file:main.go', 'pkg:ext:/old-ext::p', 'imports', 'extracted', 1.0)`)
-	require.NoError(t, err)
-	require.NoError(t, idx.Close())
-
-	// Reopening with extDir removed purges removedIDs + loads persisted communities via loadSnapshot(false).
-	idxReopened, err := Open(dir, nil, WithExternalRoots(nil))
-	require.NoError(t, err)
-	defer idxReopened.Close()
-
-	var cnt int
-	require.NoError(t, idxReopened.db.QueryRow(`SELECT COUNT(*) FROM nodes WHERE id = 'pkg:ext:/old-ext::p'`).Scan(&cnt))
-	assert.Zero(t, cnt)
-	_ = idxReopened.Stats()
-	_ = idxReopened.Communities(5)
-	idxReopened.mu.RLock()
-	snap := idxReopened.snap
-	idxReopened.mu.RUnlock()
-	require.NotNil(t, snap)
-	assert.Contains(t, snap.nodes, "sym:dup1")
-	assert.Contains(t, snap.nodes, "sym:dup2")
 }

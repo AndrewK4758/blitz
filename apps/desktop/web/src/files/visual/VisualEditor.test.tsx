@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import path from "node:path";
 import type { Editor } from "@tiptap/core";
 import { Window } from "happy-dom";
 import { act } from "react";
@@ -142,6 +143,9 @@ describe("VisualEditor's HTML", () => {
 
 describe("VisualEditor read-only gating", () => {
   it("disables editing controls, hides toolbar/context menu, and blocks paste/save", () => {
+    const extRO = path.posix.join("/ext", "ro");
+    const roDoc = path.posix.join(extRO, "readme.md");
+    const rwDoc = path.posix.join("/ext", "rw", "doc.md");
     const changes: string[] = [];
     let saves = 0;
     host ??= document.body.appendChild(document.createElement("div"));
@@ -150,9 +154,9 @@ describe("VisualEditor read-only gating", () => {
       root!.render(
         <VisualEditor
           dir="/w"
-          path="/ext/ro/readme.md"
+          path={roDoc}
           readOnly
-          externalRoots={[{ path: "/ext/ro", readOnly: true }]}
+          externalRoots={[{ path: extRO, readOnly: true }]}
           text={readme}
           onChange={(t) => changes.push(t)}
           onSave={() => void saves++}
@@ -169,14 +173,14 @@ describe("VisualEditor read-only gating", () => {
     // Switching an editable document to readOnly removes toolbar and sets editable=false.
     act(() =>
       root!.render(
-        <VisualEditor dir="/w" path="/ext/rw/doc.md" readOnly={false} text={readme} onChange={(t) => changes.push(t)} onSave={() => void saves++} />,
+        <VisualEditor dir="/w" path={rwDoc} readOnly={false} text={readme} onChange={(t) => changes.push(t)} onSave={() => void saves++} />,
       ),
     );
     expect(view().isEditable).toBe(true);
     expect(host.querySelector(".visual-toolbar")).not.toBeNull();
     act(() =>
       root!.render(
-        <VisualEditor dir="/w" path="/ext/rw/doc.md" readOnly={true} text={readme} onChange={(t) => changes.push(t)} onSave={() => void saves++} />,
+        <VisualEditor dir="/w" path={rwDoc} readOnly={true} text={readme} onChange={(t) => changes.push(t)} onSave={() => void saves++} />,
       ),
     );
     expect(view().isEditable).toBe(false);

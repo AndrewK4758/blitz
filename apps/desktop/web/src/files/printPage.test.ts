@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { exportPath, pageHTML, paperFor, pdfPath, pictureURL, type ReadPicture, withMathFonts } from "./printPage";
 
@@ -71,13 +72,16 @@ describe("pictureURL", () => {
   ])("%s", async (src, want) => expect(await pictureURL(src, "notes/week1.md", read)).toBe(want));
 
   it("resolves in-root images and rejects escaping paths inside external roots", async () => {
-    const extRead: ReadPicture = async (path) => {
-      if (path === "/ext/ro/img/chart.png") return { mime: "image/png", data: new Uint8Array([1, 2, 3]) };
+    const extPosix = path.posix.join("/ext", "ro");
+    const chartPath = path.posix.join(extPosix, "img", "chart.png");
+    const extRead: ReadPicture = async (p) => {
+      if (p === chartPath) return { mime: "image/png", data: new Uint8Array([1, 2, 3]) };
       throw new Error("no such file");
     };
-    const extRoots = [{ path: "/ext/ro", readOnly: true }];
-    expect(await pictureURL("../img/chart.png", "/ext/ro/notes/week1.md", extRead, extRoots)).toBe("data:image/png;base64,AQID");
-    expect(await pictureURL("../../outside.png", "/ext/ro/notes/week1.md", extRead, extRoots)).toBe("");
+    const extRoots = [{ path: extPosix, readOnly: true }];
+    const docPath = path.posix.join(extPosix, "notes", "week1.md");
+    expect(await pictureURL("../img/chart.png", docPath, extRead, extRoots)).toBe("data:image/png;base64,AQID");
+    expect(await pictureURL("../../outside.png", docPath, extRead, extRoots)).toBe("");
   });
 });
 

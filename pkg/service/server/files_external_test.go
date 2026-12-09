@@ -37,6 +37,10 @@ import (
 	"google.golang.org/genai"
 )
 
+func serverSlashJoin(parts ...string) string {
+	return filepath.ToSlash(filepath.Join(parts...))
+}
+
 func TestFileServiceExternalRootsMetadataAndTools(t *testing.T) {
 	ctx := context.Background()
 	wsDir := t.TempDir()
@@ -120,16 +124,22 @@ func TestFileServiceExternalRootsMetadataAndTools(t *testing.T) {
 	assert.Equal(t, "blocked", roEntries[".env"].AgentRule)
 	assert.True(t, roEntries[".env"].ReadOnly)
 
+	extRONotes := serverSlashJoin(extROReal, "docs", "notes.md")
+	extROEnv := serverSlashJoin(extROReal, ".env")
+	extRODocs := serverSlashJoin(extROReal, "docs")
+	extROCSV := serverSlashJoin(extROReal, "docs", "data.csv")
+	extRWMoved := serverSlashJoin(extRWReal, "moved.go")
+
 	noteRead, err := files.ReadFile(ctx, connect.NewRequest(&pb.ReadFileRequest{
 		Workspace: wsDir,
-		Path:      extROSlash + "/docs/notes.md",
+		Path:      extRONotes,
 	}))
 	require.NoError(t, err)
 	assert.True(t, noteRead.Msg.ReadOnly)
 
 	envRead, err := files.ReadFile(ctx, connect.NewRequest(&pb.ReadFileRequest{
 		Workspace: wsDir,
-		Path:      extROSlash + "/.env",
+		Path:      extROEnv,
 	}))
 	require.NoError(t, err)
 	assert.Equal(t, "blocked", envRead.Msg.AgentRule)
@@ -138,7 +148,7 @@ func TestFileServiceExternalRootsMetadataAndTools(t *testing.T) {
 	// 3. WriteFile on RO external root -> FailedPrecondition (READ_ONLY).
 	_, err = files.WriteFile(ctx, connect.NewRequest(&pb.WriteFileRequest{
 		Workspace: wsDir,
-		Path:      extROSlash + "/docs/notes.md",
+		Path:      extRONotes,
 		Text:      "mutated",
 		Version:   noteRead.Msg.Version,
 	}))
@@ -150,7 +160,7 @@ func TestFileServiceExternalRootsMetadataAndTools(t *testing.T) {
 	_, err = files.RenameFile(ctx, connect.NewRequest(&pb.RenameFileRequest{
 		Workspace: wsDir,
 		From:      "main.go",
-		To:        extRWSlash + "/moved.go",
+		To:        extRWMoved,
 	}))
 	code, info = errorReason(t, err)
 	assert.Equal(t, connect.CodeFailedPrecondition, code)
@@ -166,12 +176,12 @@ func TestFileServiceExternalRootsMetadataAndTools(t *testing.T) {
 		sRes, sErr := workspaces.SearchWorkspace(ctx, connect.NewRequest(&pb.SearchWorkspaceRequest{
 			Workspace: wsDir,
 			Query:     "Pelican",
-			Folder:    extROSlash + "/docs",
+			Folder:    extRODocs,
 		}))
 		if sErr != nil || len(sRes.Msg.Hits) != 1 {
 			return false
 		}
-		if sRes.Msg.Hits[0].Ref != extROSlash+"/docs/notes.md" {
+		if sRes.Msg.Hits[0].Ref != extRONotes {
 			return false
 		}
 		gRes, gErr := workspaces.QueryGraph(ctx, connect.NewRequest(&pb.QueryGraphRequest{
@@ -197,7 +207,7 @@ func TestFileServiceExternalRootsMetadataAndTools(t *testing.T) {
 		Query:     "notes.md",
 	}))
 	require.NoError(t, err)
-	assert.Contains(t, found.Msg.Paths, extROSlash+"/docs/notes.md")
+	assert.Contains(t, found.Msg.Paths, extRONotes)
 
 	ctxCanceled, cancelCanceled := context.WithCancel(ctx)
 	cancelCanceled()
@@ -211,7 +221,7 @@ func TestFileServiceExternalRootsMetadataAndTools(t *testing.T) {
 	require.NoError(t, png.Encode(&diagPNG, image.NewGray(image.Rect(0, 0, 2, 2))))
 	rendered, err := files.RenderDocx(ctx, connect.NewRequest(&pb.RenderDocxRequest{
 		Workspace: wsDir,
-		Path:      extROSlash + "/docs/notes.md",
+		Path:      extRONotes,
 		Markdown:  "# Notes\n\n```mermaid\ngraph TD; A-->B\n```\n",
 		Diagrams: []*pb.DocxDiagram{{
 			Source: "graph TD; A-->B",
@@ -226,7 +236,7 @@ func TestFileServiceExternalRootsMetadataAndTools(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(extRO, "docs", "data.csv"), []byte("name,score\nalice,10\nbob,20\n"), 0o644))
 	table, err := files.ReadTable(ctx, connect.NewRequest(&pb.ReadTableRequest{
 		Workspace: wsDir,
-		Path:      extROSlash + "/docs/data.csv",
+		Path:      extROCSV,
 		Filters: []*pb.ColumnFilter{{
 			Column: 0,
 			Expr:   "alice",
@@ -238,21 +248,21 @@ func TestFileServiceExternalRootsMetadataAndTools(t *testing.T) {
 
 	_, err = files.GitFileAction(ctx, connect.NewRequest(&pb.GitFileActionRequest{
 		Workspace: wsDir,
-		Path:      extROSlash + "/docs/notes.md",
+		Path:      extRONotes,
 		Action:    pb.GitAction_GIT_ACTION_UNSPECIFIED,
 	}))
 	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
 
 	_, err = files.GitFileAction(ctx, connect.NewRequest(&pb.GitFileActionRequest{
 		Workspace: wsDir,
-		Path:      extROSlash + "/docs/notes.md",
+		Path:      extRONotes,
 		Action:    pb.GitAction_GIT_ACTION_STAGE,
 	}))
 	assert.Error(t, err)
 
 	_, err = files.GetFileHistory(ctx, connect.NewRequest(&pb.GetFileHistoryRequest{
 		Workspace: wsDir,
-		Path:      extROSlash + "/docs/notes.md",
+		Path:      extRONotes,
 	}))
 	assert.Error(t, err)
 
@@ -261,16 +271,16 @@ func TestFileServiceExternalRootsMetadataAndTools(t *testing.T) {
 	terms := pb.NewTerminalServiceClient(http.DefaultClient, srv.URL)
 	openTerm, err := terms.OpenTerminal(ctx, connect.NewRequest(&pb.OpenTerminalRequest{
 		Workspace: wsDir,
-		Dir:       extROSlash + "/docs",
+		Dir:       extRODocs,
 		Cols:      80,
 		Rows:      24,
 	}))
 	if err == nil {
-		assert.Equal(t, extROSlash+"/docs", openTerm.Msg.Terminal.Dir)
+		assert.Equal(t, extRODocs, openTerm.Msg.Terminal.Dir)
 		listedTerms, lerr := terms.ListTerminals(ctx, connect.NewRequest(&pb.ListTerminalsRequest{Workspace: wsDir}))
 		require.NoError(t, lerr)
 		require.NotEmpty(t, listedTerms.Msg.Terminals)
-		assert.Equal(t, extROSlash+"/docs", listedTerms.Msg.Terminals[0].Dir)
+		assert.Equal(t, extRODocs, listedTerms.Msg.Terminals[0].Dir)
 		_, _ = terms.CloseTerminal(ctx, connect.NewRequest(&pb.CloseTerminalRequest{Workspace: wsDir, Id: openTerm.Msg.Terminal.Id}))
 	}
 
@@ -297,7 +307,7 @@ func TestFileServiceExternalRootsMetadataAndTools(t *testing.T) {
 	filesW := pb.NewFileServiceClient(http.DefaultClient, srvW.URL)
 	_, err = filesW.DeleteFile(ctx, connect.NewRequest(&pb.DeleteFileRequest{
 		Workspace: wsDir2,
-		Path:      extROSlash + "/docs/notes.md",
+		Path:      extRONotes,
 		Undoable:  true,
 	}))
 	code, info = errorReason(t, err)

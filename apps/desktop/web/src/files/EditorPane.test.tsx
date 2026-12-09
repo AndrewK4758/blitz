@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import path from "node:path";
 import { EditorState } from "@codemirror/state";
 import { Window } from "happy-dom";
 import { act } from "react";
@@ -99,7 +100,7 @@ afterEach(() => {
 
 function fakeModel(tabs: Tab[], active: string, states: Map<string, EditorState>): EditorModel {
   return {
-    dir: "/ws/app",
+    dir: path.posix.join("/ws", "app"),
     tabs,
     active,
     target: null,
@@ -130,13 +131,16 @@ function fakeModel(tabs: Tab[], active: string, states: Map<string, EditorState>
 
 describe("EditorPane and Preview multi-root support", () => {
   it("renders read-only gating, dual chips for blocked-in-RO, anchored breadcrumbs, and hides external git revisions", () => {
-    const extRoots = [{ path: "/ext/ro", readOnly: true }];
+    const extRO = path.posix.join("/ext", "ro");
+    const specPath = path.posix.join(extRO, "docs", "spec.md");
+    const envPath = path.posix.join(extRO, ".env");
+    const extRoots = [{ path: extRO, readOnly: true }];
     const states = new Map<string, EditorState>([
-      ["/ext/ro/docs/spec.md", EditorState.create({ doc: "# Spec\n", extensions: [EditorState.readOnly.of(true)] })],
-      ["/ext/ro/.env", EditorState.create({ doc: "KEY=val\n", extensions: [EditorState.readOnly.of(true)] })],
+      [specPath, EditorState.create({ doc: "# Spec\n", extensions: [EditorState.readOnly.of(true)] })],
+      [envPath, EditorState.create({ doc: "KEY=val\n", extensions: [EditorState.readOnly.of(true)] })],
     ]);
     const roTab: Tab = {
-      path: "/ext/ro/docs/spec.md",
+      path: specPath,
       name: "spec.md",
       loading: false,
       version: "v1",
@@ -149,7 +153,7 @@ describe("EditorPane and Preview multi-root support", () => {
       conflict: "v2",
     };
     const blockedTab: Tab = {
-      path: "/ext/ro/.env",
+      path: envPath,
       name: ".env",
       loading: false,
       version: "v1",
@@ -176,7 +180,7 @@ describe("EditorPane and Preview multi-root support", () => {
     const crumbs = [...host.querySelectorAll<HTMLButtonElement>(".crumbs button")];
     expect(crumbs.map((b) => b.textContent)).toEqual(["ro", "docs", "spec.md"]);
     act(() => crumbs[0].click());
-    expect(revealed).toEqual(["/ext/ro"]);
+    expect(revealed).toEqual([extRO]);
 
     const chips = [...host.querySelectorAll(".editor-head .chip")].map((c) => c.textContent?.trim());
     expect(chips).toContain(t("desktop.files.external_read_only"));
@@ -218,17 +222,18 @@ describe("EditorPane and Preview multi-root support", () => {
   });
 
   it("opens external files in the system viewer using their canonical path directly", async () => {
+    const extOgg = path.posix.join("/ext", "ro", "doc.ogg");
     host = document.body.appendChild(document.createElement("div"));
     root = createRoot(host);
     act(() =>
       root!.render(
         <SnackbarProvider>
-          <Preview dir="/ws/app" path="/ext/ro/doc.ogg" kind="audio" />
+          <Preview dir={path.posix.join("/ws", "app")} path={extOgg} kind="audio" />
         </SnackbarProvider>,
       ),
     );
     await vi.waitFor(() => expect(host!.querySelector(".preview-audio button")).not.toBeNull());
     act(() => host!.querySelector<HTMLButtonElement>(".preview-audio button")!.click());
-    expect(stubs.openDocument).toHaveBeenCalledWith("/ext/ro/doc.ogg");
+    expect(stubs.openDocument).toHaveBeenCalledWith(extOgg);
   });
 });

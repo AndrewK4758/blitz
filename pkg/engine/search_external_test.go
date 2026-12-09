@@ -50,6 +50,7 @@ func TestExternalSearchIsolationFolderAndOpenPurge(t *testing.T) {
 	sessDir := t.TempDir()
 	approvalsFile := filepath.Join(t.TempDir(), "approvals.json")
 	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
 
 	cfg := config.DefaultConfig()
 	cfg.Tools.WorkspaceDir = wsDir

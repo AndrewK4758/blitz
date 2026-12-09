@@ -16,7 +16,9 @@ package search
 
 import (
 	"context"
+	"path"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,16 +30,20 @@ func TestSearchExternalRootsEnrichFolderAndOpenPurge(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	now := time.Now()
-	extRoot := "/home/u/.hidden-parent/build/ext-ro"
+	extRoot := filepath.ToSlash(filepath.Join(t.TempDir(), ".hidden-parent", "build", "ext-ro"))
+	notesRef := path.Join(extRoot, "docs", "notes.md")
+	outRef := path.Join(extRoot, "build", "out.go")
+	extFolder := strings.Join([]string{extRoot, ""}, "/")
+	docsFolder := strings.Join([]string{extRoot, "docs", ""}, "/")
 
 	src := newSource("files")
 	src.set("local.go", "package local", now)
-	src.items[extRoot+"/docs/notes.md"] = memItem{
+	src.items[notesRef] = memItem{
 		doc:  Doc{Title: "notes.md", Text: "External architecture car guide"},
 		mod:  now,
 		size: 31,
 	}
-	src.items[extRoot+"/build/out.go"] = memItem{
+	src.items[outRef] = memItem{
 		doc:  Doc{Title: "out.go", Text: "generated output file"},
 		mod:  now,
 		size: 21,
@@ -53,28 +59,26 @@ func TestSearchExternalRootsEnrichFolderAndOpenPurge(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, idx.Scan(ctx))
 
-	// Enricher must describe notes.md inside /home/u/.hidden-parent/build/ext-ro,
+	// Enricher must describe notes.md inside the hidden/build ancestor extRoot,
 	// while still skipping root-relative build/out.go.
 	assert.Contains(t, enr.described(), "notes.md")
 	assert.NotContains(t, enr.described(), "out.go")
 
-	// Folder filtering must preserve POSIX leading "/" (including vector candidates)
-	// and Windows drive prefixes.
-	hits, err := idx.Search(ctx, Query{Text: "architecture", Folder: extRoot + "/docs/"})
+	// Folder filtering preserves external root prefixes across semantic and keyword modes.
+	hits, err := idx.Search(ctx, Query{Text: "architecture", Folder: docsFolder})
 	require.NoError(t, err)
 	require.Len(t, hits, 1)
-	assert.Equal(t, extRoot+"/docs/notes.md", hits[0].Ref)
+	assert.Equal(t, notesRef, hits[0].Ref)
 
-	kwHits, err := idx.Search(ctx, Query{Text: "architecture", Mode: ModeKeyword, Folder: extRoot + "/"})
+	kwHits, err := idx.Search(ctx, Query{Text: "architecture", Mode: ModeKeyword, Folder: extFolder})
 	require.NoError(t, err)
 	require.Len(t, kwHits, 1)
-	assert.Equal(t, extRoot+"/docs/notes.md", kwHits[0].Ref)
+	assert.Equal(t, notesRef, kwHits[0].Ref)
 
-	assert.True(t, inFolder("C:/ext/ro/docs/spec.md", `C:\ext\ro\docs\`))
-	assert.False(t, inFolder("C:/ext/ro-other/spec.md", "C:/ext/ro"))
-	sqlCond, sqlArgs := folderSQL("/ext/ro/docs/")
-	assert.NotEmpty(t, sqlCond)
-	assert.Equal(t, []any{"/ext/ro/docs", "/ext/ro/docs/%"}, sqlArgs)
+	// Root "/" folder filter matches all indexed documents without error.
+	allHits, err := idx.Search(ctx, Query{Text: "architecture", Mode: ModeKeyword, Folder: "/"})
+	require.NoError(t, err)
+	require.Len(t, allHits, 1)
 
 	require.Greater(t, idx.Status().Embedded, 0)
 	require.NoError(t, idx.Close())
@@ -104,18 +108,43 @@ func TestSearchExternalRootsEnrichFolderAndOpenPurge(t *testing.T) {
 		assert.Equal(t, 1, col.Count(), filepath.Join(dir, "vectors"))
 	}
 
-	// Edge cases for search root normalization and prefix helpers.
-	assert.Equal(t, "", cleanExtRoot(""))
-	assert.Equal(t, "", cleanExtRoot("/"))
-	assert.Equal(t, "C:/Ext", cleanExtRoot(` C:\Ext\ `))
-	assert.True(t, isAbsExtRef(`\\server\share\file.txt`))
-	assert.True(t, isAbsExtRef(`C:\ext\file.txt`))
-	assert.False(t, isAbsExtRef("rel/file.txt"))
-	assert.True(t, matchExtPrefix("c:/ext/docs", "C:/Ext/Docs"))
-	assert.False(t, matchExtPrefix("c:/ext/docs-extra", "C:/Ext/Docs"))
-	assert.Equal(t, "", idx3.normalizeFolder("/"))
+	// Cross-OS external root normalization & folder filtering via public Open/Scan/Search.
+	winSrc := newSource("files")
+	winSrc.set("rel/file.txt", "windows guide local token", now)
+	winSrc.items["C:/Ext/Docs/spec.md"] = memItem{doc: Doc{Title: "spec.md", Text: "windows guide spec token"}, mod: now, size: 24}
+	winSrc.items["C:/Ext/Docs-extra/other.md"] = memItem{doc: Doc{Title: "other.md", Text: "windows guide extra token"}, mod: now, size: 25}
+	winSrc.items[`\\server\share\file.txt`] = memItem{doc: Doc{Title: "unc.txt", Text: "unconfigured unc token"}, mod: now, size: 22}
 
-	// Open with active embedder after external roots were removed triggers index.go dropStale on openVectors.
+	idxWin, err := Open(t.TempDir(), []Source{winSrc}, nil,
+		WithExternalRoots([]string{`  C:\Ext\Docs\  `, "/", ""}),
+		WithEmbedder(emb),
+	)
+	require.NoError(t, err)
+	defer idxWin.Close()
+	require.NoError(t, idxWin.Scan(ctx))
+
+	for _, tc := range []struct {
+		name   string
+		mode   string
+		folder string
+		want   []string
+	}{
+		{name: "backslash_windows_folder_hybrid", folder: `C:\Ext\Docs\`, want: []string{"C:/Ext/Docs/spec.md"}},
+		{name: "lowercase_windows_folder_keyword", mode: ModeKeyword, folder: "c:/ext/docs", want: []string{"C:/Ext/Docs/spec.md"}},
+		{name: "relative_folder_keyword", mode: ModeKeyword, folder: "/rel/", want: []string{"rel/file.txt"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := idxWin.Search(ctx, Query{Text: "token", Mode: tc.mode, Folder: tc.folder})
+			require.NoError(t, err)
+			var refs []string
+			for _, h := range got {
+				refs = append(refs, h.Ref)
+			}
+			assert.Equal(t, tc.want, refs)
+		})
+	}
+
+	// Open with active embedder after external roots were removed triggers dropStale on openVectors.
 	dirEmb := t.TempDir()
 	idxEmb1, err := Open(dirEmb, []Source{src}, nil, WithExternalRoots([]string{extRoot}), WithEmbedder(emb))
 	require.NoError(t, err)

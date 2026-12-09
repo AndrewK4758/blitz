@@ -29,7 +29,6 @@ type memGraph struct {
 	communities map[int]Community
 	commNodes   map[int][]string
 	docs        []docKey
-	docCount    int
 
 	cacheMu   sync.Mutex
 	hubs      []Hub
@@ -152,7 +151,6 @@ func (x *Index) loadSnapshot(recluster bool) (*memGraph, error) {
 		return nil, err
 	}
 	dRows.Close()
-	g.docCount = len(g.docs)
 
 	nRows, err := x.db.Query(`SELECT id, label, kind, source, ref, line, end_line, community, degree FROM nodes`)
 	if err != nil {

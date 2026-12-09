@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import nodePath from "node:path";
 import { Window } from "happy-dom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
@@ -32,15 +33,11 @@ const fs = vi.hoisted(() => {
   const writes: { path: string; text: string }[] = [];
   let listCalls = 0;
   let repo = false;
-  const entry = (folder: string, e: { name: string; kind: number; hidden?: boolean; agentRule?: string; readOnly?: boolean; git?: string }) => ({
-    git: "",
-    hidden: false,
-    agentRule: "",
-    readOnly: false,
-    staged: "",
-    ...e,
-    path: folder ? `${folder}/${e.name}` : e.name,
-  });
+  const parentDir = (p: string) => {
+    const d = nodePath.posix.dirname(p);
+    return d === "." ? "" : d;
+  };
+  const baseName = (p: string) => nodePath.posix.basename(p);
   return {
     FOLDER,
     FILE,
@@ -77,7 +74,15 @@ const fs = vi.hoisted(() => {
     files: {
       listDir: async ({ path, showHidden }: { path: string; showHidden?: boolean }) => {
         listCalls++;
-        const entries = (tree.get(path) ?? []).map((e) => entry(path, e)).filter((e) => showHidden || !e.hidden);
+        const entries = (tree.get(path) ?? []).map((e) => ({
+          git: "",
+          hidden: false,
+          agentRule: "",
+          readOnly: false,
+          staged: "",
+          ...e,
+          path: path ? nodePath.posix.join(path, e.name) : e.name,
+        })).filter((e) => showHidden || !e.hidden);
         return {
           entries,
           truncated: false,
@@ -87,39 +92,33 @@ const fs = vi.hoisted(() => {
       },
       createFolder: async ({ path }: { path: string }) => {
         created.push(path);
-        const parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
-        tree.set(parent, [...(tree.get(parent) ?? []), { name: path.slice(path.lastIndexOf("/") + 1), kind: FOLDER }]);
+        const parent = parentDir(path);
+        tree.set(parent, [...(tree.get(parent) ?? []), { name: baseName(path), kind: FOLDER }]);
         tree.set(path, []);
         return {};
       },
       writeFile: async ({ path, text }: { path: string; text: string }) => {
         writes.push({ path, text });
-        const parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
-        tree.set(parent, [...(tree.get(parent) ?? []), { name: path.slice(path.lastIndexOf("/") + 1), kind: FILE }]);
+        const parent = parentDir(path);
+        tree.set(parent, [...(tree.get(parent) ?? []), { name: baseName(path), kind: FILE }]);
         return { version: "v1" };
       },
       renameFile: async ({ from, to }: { from: string; to: string }) => {
         renames.push({ from, to });
-        const name = (p: string) => p.slice(p.lastIndexOf("/") + 1);
-        const parent = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
-        const moved = tree.get(parent(from))!.find((e) => e.name === name(from))!;
-        tree.set(parent(from), tree.get(parent(from))!.filter((e) => e !== moved));
-        tree.set(parent(to), [...(tree.get(parent(to)) ?? []), { ...moved, name: name(to) }]);
+        const moved = tree.get(parentDir(from))!.find((e) => e.name === baseName(from))!;
+        tree.set(parentDir(from), tree.get(parentDir(from))!.filter((e) => e !== moved));
+        tree.set(parentDir(to), [...(tree.get(parentDir(to)) ?? []), { ...moved, name: baseName(to) }]);
         return {};
       },
       copyFile: async ({ from, to }: { from: string; to: string }) => {
         copies.push({ from, to });
-        const name = (p: string) => p.slice(p.lastIndexOf("/") + 1);
-        const parent = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
-        const src = tree.get(parent(from))?.find((e) => e.name === name(from));
-        if (src) tree.set(parent(to), [...(tree.get(parent(to)) ?? []), { ...src, name: name(to) }]);
+        const src = tree.get(parentDir(from))?.find((e) => e.name === baseName(from));
+        if (src) tree.set(parentDir(to), [...(tree.get(parentDir(to)) ?? []), { ...src, name: baseName(to) }]);
         return {};
       },
       deleteFile: async ({ path }: { path: string }) => {
         deletes.push(path);
-        const name = (p: string) => p.slice(p.lastIndexOf("/") + 1);
-        const parent = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
-        tree.set(parent(path), (tree.get(parent(path)) ?? []).filter((e) => e.name !== name(path)));
+        tree.set(parentDir(path), (tree.get(parentDir(path)) ?? []).filter((e) => e.name !== baseName(path)));
         return { restoreId: "" };
       },
     },
@@ -321,20 +320,26 @@ describe("FilesShelf's compacted folders", () => {
 });
 
 describe("FilesShelf external directories", () => {
+  const wsDir = "/w";
+  const extRO = nodePath.posix.join("/ext", "ro");
+  const extRW = nodePath.posix.join("/ext", "rw");
+  const nestedRO = nodePath.posix.join(wsDir, "vendor-ro");
+  const extSubRW = nodePath.posix.join(extRO, "sub-rw");
+
   async function mountExternal(showHidden = false) {
     fs.reset();
     fs.repo = true;
     fs.externalRoots.push(
-      { path: "/ext/ro", readOnly: true },
-      { path: "/ext/rw", readOnly: false },
-      { path: "/w/vendor-ro", readOnly: true },
+      { path: extRO, readOnly: true },
+      { path: extRW, readOnly: false },
+      { path: nestedRO, readOnly: true },
     );
-    fs.tree.set("/ext/ro", [
+    fs.tree.set(extRO, [
       { name: "notes.md", kind: fs.FILE, readOnly: true },
       { name: "index.html", kind: fs.FILE, readOnly: true },
       { name: ".env", kind: fs.FILE, hidden: true, agentRule: "blocked", readOnly: true },
     ]);
-    fs.tree.set("/ext/rw", [{ name: "rw.md", kind: fs.FILE, readOnly: false }]);
+    fs.tree.set(extRW, [{ name: "rw.md", kind: fs.FILE, readOnly: false }]);
 
     host = document.body.appendChild(document.createElement("div"));
     root = createRoot(host);
@@ -343,7 +348,7 @@ describe("FilesShelf external directories", () => {
       root!.render(
         <SnackbarProvider>
           <FilesShelf
-            dir="/w"
+            dir={wsDir}
             width={260}
             onResize={noop}
             showHidden={showHidden}
@@ -367,30 +372,30 @@ describe("FilesShelf external directories", () => {
   it("renders external RO/RW roots under section header while excluding nested workspace subdirs", async () => {
     await mountExternal();
     expect(host!.querySelector(".tree-section-head")?.textContent).toBe(t("desktop.files.external_section"));
-    const roHeader = row("/ext/ro");
-    const rwHeader = row("/ext/rw");
+    const roHeader = row(extRO);
+    const rwHeader = row(extRW);
     expect(roHeader).not.toBeNull();
     expect(rwHeader).not.toBeNull();
     expect(roHeader!.getAttribute("draggable")).toBe("false");
     expect(rwHeader!.getAttribute("draggable")).toBe("false");
     expect(roHeader!.textContent).toContain(t("desktop.files.external_read_only"));
-    expect(host!.querySelector('[data-external-root="/w/vendor-ro"]')).toBeNull();
+    expect(host!.querySelector(`[data-external-root="${nestedRO}"]`)).toBeNull();
   });
 
   it("enforces read-only gating on menus and keyboard shortcuts for external RO entries", async () => {
     await mountExternal(true);
-    act(() => row("/ext/ro")!.click());
+    act(() => row(extRO)!.click());
     await settle();
 
-    const noteRow = row("/ext/ro/notes.md")!;
-    const envRow = row("/ext/ro/.env")!;
+    const noteRow = row(nodePath.posix.join(extRO, "notes.md"))!;
+    const envRow = row(nodePath.posix.join(extRO, ".env"))!;
     expect(noteRow).not.toBeNull();
     expect(noteRow.getAttribute("draggable")).toBe("false");
     expect(envRow).not.toBeNull();
     expect(envRow.getAttribute("draggable")).toBe("false");
 
     // Context menu on RO root header and RO files hides all mutating/primary-only actions.
-    act(() => void row("/ext/ro")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })));
+    act(() => void row(extRO)!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })));
     await settle();
     let labels = menuLabels();
     expect(labels).not.toContain(t("desktop.files.new_file"));
@@ -440,43 +445,43 @@ describe("FilesShelf external directories", () => {
     await mountExternal();
     const treeEl = host!.querySelector<HTMLElement>('[role="tree"]')!;
 
-    // Cut primary x.md and try pasting into /ext/rw -> refused with snackbar notice.
+    // Cut primary x.md and try pasting into extRW -> refused with snackbar notice.
     act(() => row("x.md")!.click());
     await settle();
     act(() => void treeEl.dispatchEvent(new KeyboardEvent("keydown", { key: "x", ctrlKey: true, bubbles: true })));
-    act(() => row("/ext/rw")!.click());
+    act(() => row(extRW)!.click());
     await settle();
     act(() => void treeEl.dispatchEvent(new KeyboardEvent("keydown", { key: "v", ctrlKey: true, bubbles: true })));
     await settle();
     expect(fs.renames).toEqual([]);
     expect(document.body.querySelector(".snackbar")?.textContent).toContain(t("desktop.files.cross_root_move_unsupported"));
 
-    // Copy primary x.md and paste into /ext/rw -> copies cleanly.
+    // Copy primary x.md and paste into extRW -> copies cleanly.
     act(() => row("x.md")!.click());
     await settle();
     act(() => void treeEl.dispatchEvent(new KeyboardEvent("keydown", { key: "c", ctrlKey: true, bubbles: true })));
-    act(() => row("/ext/rw")!.click());
+    act(() => row(extRW)!.click());
     await settle();
     act(() => void treeEl.dispatchEvent(new KeyboardEvent("keydown", { key: "v", ctrlKey: true, bubbles: true })));
     await settle();
-    expect(fs.copies).toEqual([{ from: "x.md", to: "/ext/rw/x.md" }]);
+    expect(fs.copies).toEqual([{ from: "x.md", to: nodePath.posix.join(extRW, "x.md") }]);
   });
 
   it("reloads and reflects added or removed external roots on configChanged", async () => {
     await mountExternal();
-    expect(row("/ext/ro")).not.toBeNull();
-    fs.externalRoots.splice(0, fs.externalRoots.length, { path: "/ext/rw", readOnly: false });
-    act(() => configChanged({ dir: "/w" }));
+    expect(row(extRO)).not.toBeNull();
+    fs.externalRoots.splice(0, fs.externalRoots.length, { path: extRW, readOnly: false });
+    act(() => configChanged({ dir: wsDir }));
     await settle();
-    expect(row("/ext/ro")).toBeNull();
-    expect(row("/ext/rw")).not.toBeNull();
+    expect(row(extRO)).toBeNull();
+    expect(row(extRW)).not.toBeNull();
   });
 
   it("renders nested external roots without duplicate rows and locks ancestor folders with RO descendants", async () => {
     await mountExternal();
-    fs.externalRoots.push({ path: "/ext/ro/sub-rw", readOnly: false });
-    fs.tree.set("/ext/ro", [{ name: "sub-rw", kind: fs.FOLDER, readOnly: false }]);
-    fs.tree.set("/ext/ro/sub-rw", [{ name: "inside.ts", kind: fs.FILE, readOnly: false }]);
+    fs.externalRoots.push({ path: extSubRW, readOnly: false });
+    fs.tree.set(extRO, [{ name: "sub-rw", kind: fs.FOLDER, readOnly: false }]);
+    fs.tree.set(extSubRW, [{ name: "inside.ts", kind: fs.FILE, readOnly: false }]);
     fs.tree.set("parent", [
       { name: "vendor-ro", kind: fs.FOLDER, readOnly: true },
       { name: "note.txt", kind: fs.FILE, readOnly: false },
@@ -485,13 +490,13 @@ describe("FilesShelf external directories", () => {
       { name: "parent", kind: fs.FOLDER },
       { name: "x.md", kind: fs.FILE },
     ]);
-    act(() => configChanged({ dir: "/w" }));
+    act(() => configChanged({ dir: wsDir }));
     await settle();
 
-    // Expanding /ext/ro renders /ext/ro/sub-rw exactly once (no duplicate depth-0 section).
-    act(() => row("/ext/ro")!.click());
+    // Expanding extRO renders extSubRW exactly once (no duplicate depth-0 section).
+    act(() => row(extRO)!.click());
     await settle();
-    expect(host!.querySelectorAll('[data-path="/ext/ro/sub-rw"]')).toHaveLength(1);
+    expect(host!.querySelectorAll(`[data-path="${extSubRW}"]`)).toHaveLength(1);
 
     // Expanding parent loads vendor-ro (readOnly=true); deleting/renaming/cutting parent is blocked, while New file works.
     act(() => row("parent")!.click());
