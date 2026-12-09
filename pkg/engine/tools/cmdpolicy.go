@@ -15,6 +15,7 @@
 package tools
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -65,6 +66,9 @@ type CommandPolicyConfig struct {
 	Allow       []string // if non-empty, only matching commands may run
 	Deny        []string // never run; wins over Allow and AutoApprove
 	AutoApprove []string // run without prompting
+	// Shell is the kind of shell commands are written for (ShellBash when
+	// empty): its syntax is the one parsed.
+	Shell string
 }
 
 // CommandPolicy decides whether shell commands may run. Every simple command
@@ -76,6 +80,7 @@ type CommandPolicyConfig struct {
 // script can still do anything. Use it with the OS sandbox.
 type CommandPolicy struct {
 	allow, deny, auto []cmdPattern
+	shell             string // ShellBash, ShellPowerShell or ShellCmd
 	// rules add [permissions] shell(...) rules, which can change while a
 	// session runs: deny joins deny, allow joins auto-approve, and ask
 	// forces a question.
@@ -167,7 +172,7 @@ func compileCmdPatterns(list []string) ([]cmdPattern, error) {
 // patterns into a policy; an invalid pattern is an error.
 func NewCommandPolicy(cfg CommandPolicyConfig) (*CommandPolicy, error) {
 	compile := compileCmdPatterns
-	var p CommandPolicy
+	p := CommandPolicy{shell: cfg.Shell}
 	var err error
 	if p.allow, err = compile(cfg.Allow); err != nil {
 		return nil, err
@@ -229,6 +234,10 @@ type simpleCommand struct {
 	// (> f, >> f, &> f, >| f, <> f), which isn't a command: no rule
 	// matches it, and it keeps allow rules from approving the script.
 	redirect string
+	// ps marks a PowerShell command, whose name also matches case-folded,
+	// by base name without an executable extension, and under its cmdlet's
+	// aliases (see psNameForms).
+	ps bool
 }
 
 func newSimpleCommand(words []string, dyn []bool) simpleCommand {
@@ -252,6 +261,18 @@ func (c simpleCommand) String() string { return strings.Join(c.words, " ") }
 
 // forms returns the strings patterns are matched against.
 func (c simpleCommand) forms() []string {
+	if c.ps && len(c.words) > 0 {
+		rest := ""
+		if len(c.words) > 1 {
+			rest = " " + strings.Join(c.words[1:], " ")
+		}
+		names := psNameForms(c.words[0])
+		out := make([]string, len(names))
+		for i, n := range names {
+			out[i] = n + rest
+		}
+		return out
+	}
 	s := c.String()
 	if len(c.words) > 0 && strings.Contains(c.words[0], "/") {
 		base := append([]string{filepath.Base(c.words[0])}, c.words[1:]...)
@@ -263,9 +284,40 @@ func (c simpleCommand) forms() []string {
 // parseHint tells the model how to avoid shell syntax errors in inline scripts.
 const parseHint = " (tip: use single quotes or a quoted heredoc <<'EOF' so the shell parser does not interpret script characters)"
 
+// errCmdSyntax is why a cmd script can't be checked: its syntax isn't
+// parsed, so every command asks (or is refused under an allow-list or
+// deny rules).
+var errCmdSyntax = errors.New("cmd's syntax isn't checked")
+
+// extract is the simple commands of script in the policy's shell.
+func (p *CommandPolicy) extract(script string) ([]simpleCommand, error) {
+	switch {
+	case p == nil:
+	case p.shell == ShellPowerShell:
+		return extractPowerShellCommands(script, 0)
+	case p.shell == ShellCmd:
+		return nil, errCmdSyntax
+	}
+	return extractCommands(script, 0)
+}
+
+// hint tells the model how to write a script the policy can check.
+func (p *CommandPolicy) hint() string {
+	if p != nil && p.shell == ShellPowerShell {
+		return powerShellParseHint
+	}
+	if p != nil && p.shell == ShellCmd {
+		return ""
+	}
+	return parseHint
+}
+
+// powerShellParseHint is parseHint for PowerShell.
+const powerShellParseHint = " (tip: quote arguments with single quotes, and avoid Invoke-Expression, encoded commands and .NET method calls, which can't be checked)"
+
 // Evaluate checks a shell script against the policy. A nil policy requires approval.
 func (p *CommandPolicy) Evaluate(script string) CommandDecision {
-	cmds, parseErr := extractCommands(script, 0)
+	cmds, parseErr := p.extract(script)
 	var rendered []string
 	for _, c := range cmds {
 		if c.redirect == "" {
@@ -310,11 +362,11 @@ func (p *CommandPolicy) Evaluate(script string) CommandDecision {
 	if parseErr != nil {
 		switch {
 		case allowActive:
-			return CommandDecision{Verdict: VerdictDeny, Reason: "could not parse the command to check it against the allow-list: " + parseErr.Error() + parseHint, Commands: rendered}
+			return CommandDecision{Verdict: VerdictDeny, Reason: "could not parse the command to check it against the allow-list: " + parseErr.Error() + p.hint(), Commands: rendered}
 		case len(deny) > 0:
-			return CommandDecision{Verdict: VerdictDeny, Reason: "could not parse the whole command to check it against the deny rules: " + parseErr.Error() + parseHint, Commands: rendered}
+			return CommandDecision{Verdict: VerdictDeny, Reason: "could not parse the whole command to check it against the deny rules: " + parseErr.Error() + p.hint(), Commands: rendered}
 		}
-		d.Reason = "could not parse command: " + parseErr.Error() + parseHint
+		d.Reason = "could not parse command: " + parseErr.Error() + p.hint()
 		d.MustAsk = true
 		return d
 	}

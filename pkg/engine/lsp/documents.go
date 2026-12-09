@@ -139,10 +139,11 @@ type watcher struct {
 // config is the server for path's kind of file (nil: none).
 func (m *Manager) config(path string) *Server {
 	ext := strings.ToLower(filepath.Ext(path))
-	for i := range m.servers {
-		for _, e := range m.servers[i].Extensions {
+	servers := m.configs()
+	for i := range servers {
+		for _, e := range servers[i].Extensions {
 			if strings.EqualFold(e, ext) {
-				return &m.servers[i]
+				return &servers[i]
 			}
 		}
 	}
@@ -867,8 +868,9 @@ type ServerStatus struct {
 
 // Status lists the configured servers and how each is.
 func (m *Manager) Status() []ServerStatus {
-	out := make([]ServerStatus, 0, len(m.servers))
-	for _, cfg := range m.servers {
+	servers := m.configs()
+	out := make([]ServerStatus, 0, len(servers))
+	for _, cfg := range servers {
 		st := ServerStatus{Language: cfg.Language, Command: cfg.Command, Extensions: cfg.Extensions}
 		state, err := m.stateOf(cfg.Language)
 		st.State = state
@@ -918,9 +920,10 @@ func (m *Manager) Restart(language string) error {
 
 // configFor is language's server configuration (nil: none).
 func (m *Manager) configFor(language string) *Server {
-	for i := range m.servers {
-		if m.servers[i].Language == language {
-			return &m.servers[i]
+	servers := m.configs()
+	for i := range servers {
+		if servers[i].Language == language {
+			return &servers[i]
 		}
 	}
 	return nil

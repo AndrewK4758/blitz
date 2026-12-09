@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -27,6 +28,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf16"
 )
@@ -45,9 +47,10 @@ var ErrNoServer = errors.New("no language server for this kind of file")
 // and project root (FS-61a), and keeps the files it asks about in sync
 // with the disk.
 type Manager struct {
-	root    string
-	launch  Launcher
-	servers []Server
+	root   string
+	launch Launcher
+	// servers are the configured servers (SetServers replaces them).
+	servers atomic.Pointer[[]Server]
 
 	// life ends the servers' starts when the manager closes.
 	life    context.Context
@@ -94,7 +97,7 @@ func (m *Manager) repoCodeTrusted() bool {
 // the person to trust or not: "" each when there's none.
 func (m *Manager) RepoCode() []string {
 	var out []string
-	for _, s := range m.servers {
+	for _, s := range m.configs() {
 		switch s.Language {
 		case "go":
 			if b := m.bazel(); b.rulesGo != "" && runtime.GOOS != "windows" && !hasAny(m.root, rootMarkers["go"]) {
@@ -140,8 +143,49 @@ var failedRetry = time.Minute
 // NewManager is a manager for the workspace root.
 func NewManager(root string, servers []Server, launch Launcher) *Manager {
 	life, end := context.WithCancel(context.Background())
-	return &Manager{root: root, launch: launch, servers: servers, life: life, end: end,
+	m := &Manager{root: root, launch: launch, life: life, end: end,
 		running: map[serverKey]*server{}, start: map[serverKey]*starting{}, failed: map[serverKey]failure{}, since: map[serverKey]time.Time{}}
+	m.servers.Store(&servers)
+	return m
+}
+
+// configs are the configured servers now.
+func (m *Manager) configs() []Server { return *m.servers.Load() }
+
+// SetServers replaces the configured servers (the settings changed): a
+// language whose command or extensions changed, or that's gone, has its
+// servers stopped and its failures forgotten, so its next request starts
+// it as now configured; the others run on.
+func (m *Manager) SetServers(servers []Server) {
+	servers = slices.Clone(servers)
+	now := map[string]Server{}
+	for _, s := range servers {
+		now[s.Language] = s
+	}
+	changed := map[string]bool{}
+	for _, old := range m.configs() {
+		s, ok := now[old.Language]
+		if !ok || !slices.Equal(s.Command, old.Command) || !slices.Equal(s.Extensions, old.Extensions) {
+			changed[old.Language] = true
+		}
+	}
+	m.servers.Store(&servers)
+	m.mu.Lock()
+	var stop []*server
+	for k, s := range m.running {
+		if changed[k.lang] {
+			stop = append(stop, s)
+		}
+	}
+	for k := range m.failed {
+		if changed[k.lang] {
+			delete(m.failed, k)
+		}
+	}
+	m.mu.Unlock()
+	for _, s := range stop {
+		m.stop(s)
+	}
 }
 
 type server struct {
@@ -164,6 +208,9 @@ type server struct {
 	// timeouts counts the editor's requests in a row the server didn't
 	// answer in time (VE-45).
 	timeouts int
+	// legend is the server's semantic token legend; nil when it doesn't
+	// offer semantic tokens (whole documents).
+	legend *tokenLegend
 }
 
 type publishedDiags struct {
@@ -180,17 +227,9 @@ const startTimeout = 60 * time.Second
 // Close), not on ctx: callers wait for it, each giving up with its own
 // ctx, and other servers go on meanwhile.
 func (m *Manager) For(ctx context.Context, path string) (*server, error) {
-	ext := strings.ToLower(filepath.Ext(path))
-	var cfg *Server
-	for i := range m.servers {
-		for _, e := range m.servers[i].Extensions {
-			if strings.EqualFold(e, ext) {
-				cfg = &m.servers[i]
-			}
-		}
-	}
+	cfg := m.config(path)
 	if cfg == nil {
-		return nil, fmt.Errorf("%w (%s)", ErrNoServer, ext)
+		return nil, fmt.Errorf("%w (%s)", ErrNoServer, strings.ToLower(filepath.Ext(path)))
 	}
 	key := serverKey{cfg.Language, m.projectRoot(cfg.Language, path)}
 	m.mu.Lock()
@@ -200,7 +239,10 @@ func (m *Manager) For(ctx context.Context, path string) (*server, error) {
 	}
 	if s := m.running[key]; s != nil {
 		select {
-		case <-s.c.done: // it died: start again
+		case <-s.c.done: // it went away: a failure, as watch records it
+			if m.diedLocked(key, s) {
+				go m.reap(s)
+			}
 		default:
 			m.mu.Unlock()
 			return s, nil
@@ -251,12 +293,64 @@ func (m *Manager) startFor(cfg Server, root string, st *starting) {
 		s, err = nil, errClosed
 	case err != nil:
 		m.failed[key] = failure{err: err, at: time.Now()}
+		slog.Warn("a language server couldn't start", "language", cfg.Language, "error", err)
 	default:
 		m.running[key] = s
+		go m.watch(key, s)
 	}
 	st.s, st.err = s, err
 	close(st.done)
 	m.mu.Unlock()
+}
+
+// watch waits for s's connection to end. One that ends while s is still
+// running (the server exited, or wrote what isn't LSP) is forgotten and
+// its process stopped; if it hadn't run for failedRetry, that's a
+// failure, kept so the status says why and it isn't started again at
+// once (no start, die, start loop); else the next request starts it.
+func (m *Manager) watch(key serverKey, s *server) {
+	<-s.c.done
+	m.mu.Lock()
+	died := m.diedLocked(key, s)
+	m.mu.Unlock()
+	if died {
+		m.reap(s)
+	}
+}
+
+// diedLocked records that s, running for key, went away, reporting
+// whether it was still running (else it was stopped on purpose, or
+// already recorded); m.mu must be held.
+func (m *Manager) diedLocked(key serverKey, s *server) bool {
+	if m.running[key] != s {
+		return false
+	}
+	delete(m.running, key)
+	if time.Since(m.since[key]) >= failedRetry {
+		return true // it ran a while: started again when next needed
+	}
+	cause := errClosed
+	s.c.mu.Lock()
+	if s.c.closed != nil {
+		cause = s.c.closed
+	}
+	s.c.mu.Unlock()
+	in := ""
+	if key.root != m.root {
+		in = " in " + m.shown(key.root)
+	}
+	m.failed[key] = failure{err: fmt.Errorf("%s%s: %w", key.lang, in, cause), at: time.Now()}
+	m.since[key] = time.Now()
+	return true
+}
+
+// reap stops a server that went away on its own, and says so.
+func (m *Manager) reap(s *server) {
+	s.c.proc.Stop()
+	s.c.mu.Lock()
+	cause := s.c.closed
+	s.c.mu.Unlock()
+	slog.Warn("a language server stopped", "language", s.lang, "root", s.root, "error", cause)
 }
 
 func (m *Manager) startServer(ctx context.Context, cfg Server, root string) (*server, error) {
@@ -316,6 +410,15 @@ func (m *Manager) startServer(ctx context.Context, cfg Server, root string) (*se
 				"references":         map[string]any{},
 				"documentSymbol":     map[string]any{"hierarchicalDocumentSymbolSupport": true},
 				"publishDiagnostics": map[string]any{"relatedInformation": false, "versionSupport": true},
+				// The editor's coloring of files it has no grammar for.
+				"semanticTokens": map[string]any{
+					"requests":                map[string]any{"full": true},
+					"tokenTypes":              semanticTokenTypes,
+					"tokenModifiers":          semanticTokenModifiers,
+					"formats":                 []string{"relative"},
+					"overlappingTokenSupport": false,
+					"multilineTokenSupport":   false,
+				},
 			},
 			"workspace": map[string]any{"symbol": map[string]any{}, "configuration": true, "workspaceFolders": true},
 		},
@@ -333,11 +436,13 @@ func (m *Manager) startServer(ctx context.Context, cfg Server, root string) (*se
 			params["initializationOptions"] = map[string]any{"tsserver": map[string]any{"path": lib}}
 		}
 	}
-	err = s.c.call(ictx, "initialize", params, nil)
+	var init initializeResult
+	err = s.c.call(ictx, "initialize", params, &init)
 	if err != nil {
 		proc.Stop()
 		return nil, err
 	}
+	s.legend = init.Capabilities.semanticLegend()
 	if err := s.c.send("initialized", map[string]any{}); err != nil {
 		proc.Stop()
 		return nil, err

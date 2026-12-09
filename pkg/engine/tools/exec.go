@@ -46,6 +46,8 @@ type ExecEnv struct {
 	// environment variable, while the originals stay blocked: the sign-in
 	// Blitz itself uses (Google's ADC), for commands that need it too.
 	Credentials []Credential
+	// Shell runs command strings (shellCommand): bash when unset.
+	Shell CommandShell
 }
 
 // Credential is a file a process gets a copy of: Path gives the file as
@@ -209,6 +211,23 @@ func (e *ExecEnv) command(ctx context.Context, argv []string) (*guardedCmd, erro
 	}
 	configureProcessGroup(cmd)
 	cmd.WaitDelay = shellWaitDelay
+	if e != nil {
+		done, err := e.Sandbox.prepareCmd(cmd)
+		if err != nil {
+			release()
+			if childEnd != nil {
+				childEnd.Close()
+			}
+			return nil, fmt.Errorf("sandboxing the command: %w", err)
+		}
+		if done != nil {
+			guard := release
+			release = func() {
+				guard()
+				done()
+			}
+		}
+	}
 	return &guardedCmd{Cmd: cmd, childEnd: childEnd, release: release}, nil
 }
 

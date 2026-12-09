@@ -44,6 +44,8 @@ type (
 	TextEdit = lsp.TextEdit
 	// TextPosition is a 1-based line and column, in characters.
 	TextPosition = lsp.Position
+	// SemanticToken is a colored range of one line (VE-38).
+	SemanticToken = lsp.SemanticToken
 	// DocumentDiagnostics are a document's diagnostics for a version.
 	DocumentDiagnostics = lsp.DocumentDiagnostics
 	// LanguageServerStatus is a language's server, for the status list.
@@ -252,6 +254,16 @@ func (w *Workspace) Complete(ctx context.Context, id string, version int64, line
 		return lsp.CompletionList{}, err
 	}
 	return m.Complete(ctx, id, version, line, col, trigger)
+}
+
+// DocumentSemanticTokens are an editor document's semantic tokens at
+// version (none when its server doesn't offer them).
+func (w *Workspace) DocumentSemanticTokens(ctx context.Context, id string, version int64) ([]SemanticToken, error) {
+	m, err := w.languages()
+	if err != nil {
+		return nil, err
+	}
+	return m.DocumentSemanticTokens(ctx, id, version)
 }
 
 // DocumentHover is what the server says about the symbol at (line, col).

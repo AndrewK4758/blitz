@@ -559,7 +559,7 @@ func TestWorkerRunNotify(t *testing.T) {
 
 	// Not a status it names: nothing.
 	require.NoError(t, os.Remove(out))
-	w.cfg.Workers.NotifyOn = []string{"failed"}
+	w.setSettings(func(c *config.Config) { c.Workers.NotifyOn = []string{"failed"} }) // the indexer reads them meanwhile
 	w.notifyRun(api.Run{Worker: "deps", Status: api.RunSucceeded})
 	assert.NoFileExists(t, out)
 }

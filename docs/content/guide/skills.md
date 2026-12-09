@@ -143,7 +143,7 @@ A registry is `https://` (or `http://localhost`, or a local file), and the token
 - **`os`**. Seatbelt or bubblewrap, as for shell commands.
 - **`auto`** (the default) uses gVisor when a test run works, otherwise the OS sandbox.
 
-A script sees only the variables the policy passes, and it's stopped at its timeout or when you press Ctrl+C. Without a sandbox (on Windows, for example) scripts don't run.
+A script sees only the variables the policy passes, and it's stopped at its timeout or when you press Ctrl+C. Without a sandbox scripts don't run, and on Windows they don't run yet.
 
 ## Running scripts
 

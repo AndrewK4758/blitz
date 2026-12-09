@@ -785,6 +785,11 @@ type MCPServerConfig struct {
 	Tools       []string `toml:"tools"`        // optional allow-list of tool names
 	AutoApprove bool     `toml:"auto_approve"` // skip approval for this server's tools
 	Sandbox     *bool    `toml:"sandbox"`      // run stdio servers in the OS sandbox (default true)
+	// Shared, for a global server (default true), runs one of it for
+	// every workspace, from the home directory and with no workspace's
+	// write access; false runs one in each workspace, as that workspace's
+	// commands run.
+	Shared *bool `toml:"shared"`
 	// Prefix namespaces the server's tools: prefix "gh" exposes create_issue
 	// as gh__create_issue, avoiding collisions with other servers and built-ins.
 	Prefix string `toml:"prefix"`

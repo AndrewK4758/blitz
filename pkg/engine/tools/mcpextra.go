@@ -62,6 +62,7 @@ func (m *MCPManager) mcpClient(s *mcpServer) *mcp.Client {
 
 // sessionOf is server s's live session, connecting first if need be.
 func (m *MCPManager) sessionOf(ctx context.Context, s *mcpServer) (*mcp.ClientSession, error) {
+	s.touch()
 	s.sessionMu.Lock()
 	cs := s.session
 	s.sessionMu.Unlock()
@@ -261,16 +262,19 @@ func (m *MCPManager) GetPrompt(ctx context.Context, server, name string, args ma
 // question goes to whoever the call's run asks (the user, or a task's
 // session), each requested field in turn; unattended runs decline.
 func (m *MCPManager) elicit(s *mcpServer, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
-	ctx := s.currentCall()
+	ctx, ask := s.currentCallAsk()
+	if ask == nil && s.sharedKey == "" { // a shared server's is the caller's or none
+		ask = m.Ask
+	}
 	decline := &mcp.ElicitResult{Action: "decline"}
-	if ctx == nil || m.Ask == nil {
+	if ctx == nil || ask == nil {
 		return decline, nil
 	}
 	p := req.Params
 	intro := i18n.T("tools.mcp.elicit", "server", s.cfg.Name, "message", p.Message)
 	if p.URL != "" { // the server wants the user to visit a page
 		options := []string{i18n.T("tools.mcp.continue"), i18n.T("tools.mcp.decline")}
-		answer, err := m.Ask(ctx, intro+"\n\n"+p.URL+"\n\n"+i18n.T("tools.mcp.elicit_url"), options)
+		answer, err := ask(ctx, intro+"\n\n"+p.URL+"\n\n"+i18n.T("tools.mcp.elicit_url"), options)
 		if err != nil || answer != options[0] {
 			return decline, nil
 		}
@@ -299,7 +303,7 @@ func (m *MCPManager) elicit(s *mcpServer, req *mcp.ElicitRequest) (*mcp.ElicitRe
 			if prop.Type == "boolean" {
 				options = []string{"true", "false"}
 			}
-			answer, err := m.Ask(ctx, q, options)
+			answer, err := ask(ctx, q, options)
 			if err != nil {
 				return decline, nil
 			}
@@ -323,7 +327,7 @@ func (m *MCPManager) elicit(s *mcpServer, req *mcp.ElicitRequest) (*mcp.ElicitRe
 			}
 		}
 	} else {
-		answer, err := m.Ask(ctx, intro, nil)
+		answer, err := ask(ctx, intro, nil)
 		if err != nil {
 			return decline, nil
 		}
@@ -332,21 +336,33 @@ func (m *MCPManager) elicit(s *mcpServer, req *mcp.ElicitRequest) (*mcp.ElicitRe
 	return &mcp.ElicitResult{Action: "accept", Content: content}, nil
 }
 
+// mcpCall is a tool call in progress: its context, and how its run asks
+// the person (its workspace's, when the server is shared).
+type mcpCall struct {
+	ctx context.Context
+	ask func(ctx context.Context, question string, options []string) (string, error)
+}
+
 // startCall records ctx as one of server s's tool calls in progress, until
 // the function it returns is called.
-func (s *mcpServer) startCall(ctx context.Context) func() {
+func (s *mcpServer) startCall(ctx context.Context) func() { return s.startCallFor(ctx, nil) }
+
+// startCallFor is startCall for a call whose elicitations ask goes to.
+func (s *mcpServer) startCallFor(ctx context.Context, ask func(context.Context, string, []string) (string, error)) func() {
+	s.touch()
 	s.callMu.Lock()
 	defer s.callMu.Unlock()
 	if s.calls == nil {
-		s.calls = map[int]context.Context{}
+		s.calls = map[int]mcpCall{}
 	}
 	s.callSeq++
 	id := s.callSeq
-	s.calls[id] = ctx
+	s.calls[id] = mcpCall{ctx: ctx, ask: ask}
 	return func() {
 		s.callMu.Lock()
-		defer s.callMu.Unlock()
 		delete(s.calls, id)
+		s.callMu.Unlock()
+		s.touch() // idle from the end of its last call
 	}
 }
 
@@ -355,22 +371,29 @@ func (s *mcpServer) startCall(ctx context.Context) func() {
 // call in progress is one session's, and nil when none runs or calls of
 // several sessions do, since the request can't say whose it is.
 func (s *mcpServer) currentCall() context.Context {
+	ctx, _ := s.currentCallAsk()
+	return ctx
+}
+
+// currentCallAsk is currentCall with how that call's run asks (nil when
+// the call didn't say).
+func (s *mcpServer) currentCallAsk() (context.Context, func(context.Context, string, []string) (string, error)) {
 	s.callMu.Lock()
 	defer s.callMu.Unlock()
-	var latest context.Context
+	var latest mcpCall
 	var latestID int
 	session := ""
-	for id, ctx := range s.calls {
-		sid := sessionOf(ctx)
-		if latest != nil && sid != session {
-			return nil
+	for id, c := range s.calls {
+		sid := sessionOf(c.ctx)
+		if latest.ctx != nil && sid != session {
+			return nil, nil
 		}
 		session = sid
-		if latest == nil || id > latestID {
-			latest, latestID = ctx, id
+		if latest.ctx == nil || id > latestID {
+			latest, latestID = c, id
 		}
 	}
-	return latest
+	return latest.ctx, latest.ask
 }
 
 // ListMCPResourcesInput optionally names a server.

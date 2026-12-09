@@ -655,14 +655,17 @@ func readReply(event, text string) (Outcome, string, error) {
 	return Outcome{}, "", nil
 }
 
-// command runs a command hook: bash -c command, or args without a shell.
-// Exit 2 blocks with stderr as the reason; other failures are errors.
+// command runs a command hook: command in the command shell (bash; on
+// Windows PowerShell), or args without a shell. Exit 2 blocks with stderr
+// as the reason; other failures are errors.
 func (s *ScriptHooks) command(ctx context.Context, h config.HookConfig, payload []byte) (string, *Outcome, error) {
-	argv := []string{"bash", "-c", h.Command}
+	var cmd *guardedCmd
+	var err error
 	if len(h.Args) > 0 {
-		argv = h.Args
+		cmd, err = s.exec.command(ctx, h.Args)
+	} else {
+		cmd, err = s.exec.shellCommand(ctx, h.Command)
 	}
-	cmd, err := s.exec.command(ctx, argv)
 	if err != nil {
 		return "", nil, err
 	}

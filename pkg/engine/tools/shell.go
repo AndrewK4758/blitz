@@ -93,7 +93,7 @@ func NewRunShellCommandTool(cfg ShellConfig) (tool.Tool, error) {
 	return functiontool.New(
 		functiontool.Config{
 			Name:        "run_shell_command",
-			Description: "Execute a shell command with timeout, output capture, and optional background execution. To find an executable use `command -v <name>` or `which <name>`, never `find`: a search of / or the home folder is refused.",
+			Description: "Execute a shell command with timeout, output capture, and optional background execution. " + shellOf(cfg.Exec).Describe(),
 		},
 		func(ctx agent.Context, input RunShellCommandInput) (RunShellCommandOutput, error) {
 			return runShellCommand(ctx, cfg, input), nil
@@ -191,7 +191,7 @@ func runShellCommand(ctx context.Context, cfg ShellConfig, input RunShellCommand
 		unsandboxed.Sandbox = nil
 		run = &unsandboxed
 	}
-	cmd, err := run.command(cmdCtx, []string{"bash", "-c", input.Command})
+	cmd, err := run.shellCommand(cmdCtx, input.Command)
 	switch {
 	case err == nil:
 	// The time limit or a cancellation while the sandbox got ready: as if

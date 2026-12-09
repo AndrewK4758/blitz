@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"github.com/retail-cortex/blitz/pkg/api"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -91,7 +92,10 @@ type OSSandbox struct {
 	active bool
 	reason string // why it is inactive
 	wrapFn sandboxWrapper
-	spec   OSSandboxSpec
+	// prepare readies a command's process where wrapping its argv can't
+	// (Windows' restricted token); nil when there's nothing to do.
+	prepare func(*exec.Cmd) (func(), error)
+	spec    OSSandboxSpec
 }
 
 // sandboxWrapper rewrites a command's argv to run it sandboxed. Getting
@@ -102,6 +106,10 @@ type sandboxWrapper = func(ctx context.Context, argv []string) ([]string, error)
 // platformSandbox returns a wrapper that sandboxes commands, or an error if
 // this platform can't. Replaced in tests.
 var platformSandbox = nativeSandbox
+
+// platformPrepare is what readies each command's process for the sandbox
+// (nil: wrapping its argv does it). Replaced in tests.
+var platformPrepare = nativePrepare
 
 // prefixWrapper returns a wrapper that prepends a fixed argv prefix.
 func prefixWrapper(prefix ...string) sandboxWrapper {
@@ -134,7 +142,7 @@ func NewOSSandbox(spec OSSandboxSpec) (*OSSandbox, error) {
 		s.reason = err.Error()
 		return s, nil
 	}
-	s.active, s.wrapFn = true, wrap
+	s.active, s.wrapFn, s.prepare = true, wrap, platformPrepare(spec)
 	return s, nil
 }
 
@@ -151,6 +159,9 @@ func (s *OSSandbox) Status() string {
 		if s.spec.AllowNetwork {
 			net = "network allowed"
 		}
+		if sandboxLimits != "" {
+			net = sandboxLimits
+		}
 		return fmt.Sprintf("on (writes limited to %d dirs, %s)", len(s.spec.WritableDirs), net)
 	default:
 		return "off: " + s.reason
@@ -159,6 +170,15 @@ func (s *OSSandbox) Status() string {
 
 // wrapCtx is argv sandboxed, or ctx's error if ctx ends while the sandbox
 // gets ready for it.
+// prepareCmd readies cmd's process for the sandbox, returning what to
+// release once it has ended.
+func (s *OSSandbox) prepareCmd(cmd *exec.Cmd) (func(), error) {
+	if !s.Active() || s.prepare == nil {
+		return nil, nil
+	}
+	return s.prepare(cmd)
+}
+
 func (s *OSSandbox) wrapCtx(ctx context.Context, argv []string) ([]string, error) {
 	if !s.Active() {
 		return argv, nil
@@ -169,6 +189,9 @@ func (s *OSSandbox) wrapCtx(ctx context.Context, argv []string) ([]string, error
 // DefaultShellWritableDirs returns scratch locations commands commonly need:
 // the temp dirs and the user cache dir (e.g. the Go build cache).
 func DefaultShellWritableDirs() []string {
+	if dirs := platformWritableDirs(); dirs != nil {
+		return dirs
+	}
 	var dirs []string
 	add := func(d string) {
 		if d == "" {

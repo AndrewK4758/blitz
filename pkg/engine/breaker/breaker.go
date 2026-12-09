@@ -105,6 +105,15 @@ func (b *Breaker) Abandon() {
 	b.trial = false
 }
 
+// Reset closes the breaker and forgets its failures and cooldown, as New
+// left it.
+func (b *Breaker) Reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.failures, b.open, b.trial = 0, false, false
+	b.openUntil, b.cooldown = time.Time{}, 0
+}
+
 // SetClock replaces the time source (tests).
 func (b *Breaker) SetClock(now func() time.Time) { b.now = now }
 
