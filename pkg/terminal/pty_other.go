@@ -12,28 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build unix
+//go:build !unix && !windows
 
 package terminal
 
-import (
-	"os/exec"
-	"syscall"
-)
-
-// hangUp sends the shell's process group SIGHUP, as closing a terminal
-// window does.
-func hangUp(cmd *exec.Cmd) { signalGroup(cmd, syscall.SIGHUP) }
-
-// kill ends the shell's process group.
-func kill(cmd *exec.Cmd) { signalGroup(cmd, syscall.SIGKILL) }
-
-func signalGroup(cmd *exec.Cmd, sig syscall.Signal) {
-	if cmd.Process == nil {
-		return
-	}
-	// The shell leads its own session and group (pty's Setsid).
-	if err := syscall.Kill(-cmd.Process.Pid, sig); err != nil {
-		_ = cmd.Process.Signal(sig)
-	}
+// startPTY: this system has no pseudo-terminals Blitz can use.
+func startPTY(string, []string, string, []string, uint16, uint16) (process, error) {
+	return nil, ErrUnsupported
 }
+
+// windowsShell is Windows' default shell: not used here.
+func windowsShell() string { return "" }

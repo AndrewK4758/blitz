@@ -311,3 +311,14 @@ func TestTerminalCloseAfterExit(t *testing.T) {
 	require.NoError(t, m.Close(term.Info().ID))
 	assert.Less(t, time.Since(started), time.Second, "no wait for a hangup")
 }
+
+// A shell's default arguments: a login shell's, but PowerShell has no
+// login mode and cmd takes none (TRM-50).
+func TestDefaultArgs(t *testing.T) {
+	assert.Equal(t, []string{"-l"}, defaultArgs("/bin/zsh"))
+	assert.Equal(t, []string{"-l"}, defaultArgs(`C:\Program Files\Git\bin\bash.exe`))
+	assert.Equal(t, []string{"-NoLogo"}, defaultArgs(`C:\Program Files\PowerShell\7\pwsh.exe`))
+	assert.Equal(t, []string{"-NoLogo"}, defaultArgs("/usr/local/bin/pwsh"))
+	assert.Equal(t, []string{"-NoLogo"}, defaultArgs(`C:\Windows\System32\WindowsPowerShell\v1.0\PowerShell.EXE`))
+	assert.Equal(t, []string{}, defaultArgs(`C:\Windows\System32\cmd.exe`))
+}

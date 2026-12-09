@@ -39,9 +39,10 @@ concurrency:
 
 jobs:
   # Windows: the code only Windows runs (the restricted-token sandbox, the
-  # job objects, PowerShell) and the shell and policy tests around it. The
-  # rest of the tools' tests assume a POSIX shell, so they're filtered to
-  # these; without the race detector, which needs cgo here.
+  # job objects, PowerShell, the ConPTY terminal) and the shell and policy
+  # tests around it. The rest of the tools' tests assume a POSIX shell, so
+  # they're filtered to these; without the race detector, which needs cgo
+  # here.
   windows:
     runs-on: windows-latest
     steps:
@@ -60,7 +61,7 @@ jobs:
       - name: Windows tests
         shell: bash
         run: >
-          bazel --output_user_root=C:/_bzl test //pkg/engine/tools:tools_test
+          bazel --output_user_root=C:/_bzl test //pkg/engine/tools:tools_test //pkg/terminal:terminal_test
           --test_filter='Windows|PowerShell|CommandShell|UserCommand|SandboxPrepares|KillTakesTheWholeJob|ReleaseClosesTheJob'
           --test_env=USERPROFILE --test_env=LOCALAPPDATA --test_env=APPDATA --test_env=SystemRoot
           --test_env=PATH --test_env=PATHEXT --test_env=ComSpec --test_env=windir
