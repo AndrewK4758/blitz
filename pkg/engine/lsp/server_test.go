@@ -262,16 +262,32 @@ func TestManagerStarting(t *testing.T) {
 		}, 5*time.Second, 20*time.Millisecond)
 		assert.Equal(t, 2, f.launched())
 	})
-	t.Run("died", func(t *testing.T) {
+	t.Run("died after a while", func(t *testing.T) {
+		old := failedRetry
+		failedRetry = 20 * time.Millisecond
+		t.Cleanup(func() { failedRetry = old })
+		m, f, src := newFakeManager(t, nil)
+		s, err := m.For(context.Background(), src)
+		require.NoError(t, err)
+		time.Sleep(2 * failedRetry)
+		s.c.proc.Stop()
+		<-s.c.done
+		require.Eventually(t, func() bool { return !m.Running(src) }, 5*time.Second, 5*time.Millisecond)
+		s2, err := m.For(context.Background(), src)
+		require.NoError(t, err, "started again at once")
+		assert.NotSame(t, s, s2)
+		assert.Equal(t, 2, f.launched())
+	})
+	t.Run("died at once", func(t *testing.T) {
 		m, f, src := newFakeManager(t, nil)
 		s, err := m.For(context.Background(), src)
 		require.NoError(t, err)
 		s.c.proc.Stop()
 		<-s.c.done
-		s2, err := m.For(context.Background(), src)
-		require.NoError(t, err)
-		assert.NotSame(t, s, s2)
-		assert.Equal(t, 2, f.launched())
+		require.Eventually(t, func() bool { return !m.Running(src) }, 5*time.Second, 5*time.Millisecond)
+		_, err = m.For(context.Background(), src)
+		assert.ErrorContains(t, err, "go: the language server stopped", "a failure, not a start loop")
+		assert.Equal(t, 1, f.launched())
 	})
 	t.Run("closed", func(t *testing.T) {
 		m, _, src := newFakeManager(t, nil)

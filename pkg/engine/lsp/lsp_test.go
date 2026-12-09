@@ -103,7 +103,11 @@ func TestReadMessage(t *testing.T) {
 	for _, tt := range []struct{ in, want, err string }{
 		{"Content-Length: 2\r\n\r\n{}", "{}", ""},
 		{"Content-Type: x\r\nContent-Length: 2\r\n\r\n[]", "[]", ""},
-		{"\r\n{}", "", "bad message length"},
+		// A newline after the last body, uncounted (json.Encoder's).
+		{"\nContent-Length: 2\r\n\r\n{}", "{}", ""},
+		{"\r\n\r\nContent-Length: 2\r\n\r\n[]", "[]", ""},
+		{"\r\n{}", "", "EOF"},
+		{"Content-Type: x\r\n\r\n{}", "", "bad message length"},
 		{"Content-Length: nope\r\n\r\n", "", "bad Content-Length"},
 	} {
 		t.Run(tt.in, func(t *testing.T) {

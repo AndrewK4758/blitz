@@ -147,3 +147,28 @@ func TestLSPLauncher(t *testing.T) {
 	assert.Equal(t, "hello\n", string(buf))
 	p.Stop()
 }
+
+// ReloadLSP gives the manager the settings' servers; with no manager
+// (none were configured at the start), adding some needs a reopen.
+func TestReloadLSP(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.LSP = map[string]config.LSPServerConfig{"argot": {Command: []string{"crucible", "lsp"}, Extensions: []string{".argot"}}}
+
+	assert.ErrorIs(t, (&Registry{}).ReloadLSP(cfg), ErrLSPNeedsRestart)
+	none := config.DefaultConfig()
+	none.LSP = map[string]config.LSPServerConfig{}
+	for lang := range config.DefaultLSPServers {
+		none.LSP[lang] = config.LSPServerConfig{Disabled: true}
+	}
+	assert.NoError(t, (&Registry{}).ReloadLSP(none), "still none")
+
+	m := lsp.NewManager(t.TempDir(), nil, lsptest.Launcher())
+	t.Cleanup(m.Close)
+	r := &Registry{lsp: m}
+	require.NoError(t, r.ReloadLSP(cfg))
+	var langs []string
+	for _, s := range m.Status() {
+		langs = append(langs, s.Language)
+	}
+	assert.Contains(t, langs, "argot")
+}

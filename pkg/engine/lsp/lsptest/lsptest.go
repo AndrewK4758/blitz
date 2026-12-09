@@ -81,7 +81,8 @@ type message struct {
 
 // Serve answers like a small language server: a problem ("fake problem")
 // on line 1 of every file unless it says "fixed"; the symbol Foo defined
-// on line 2, column 6, and used on line 4; Foo as the only completion.
+// on line 2, column 6, and used on line 4; Foo as the only completion;
+// a keyword semantic token for the first 7 characters of every file.
 func Serve(in io.Reader, out io.Writer) {
 	r := bufio.NewReader(in)
 	send := func(v any) {
@@ -109,7 +110,9 @@ func Serve(in io.Reader, out io.Writer) {
 		case "initialize":
 			// A request of the server's own, which the client must answer.
 			send(map[string]any{"jsonrpc": "2.0", "id": 99, "method": "workspace/configuration", "params": map[string]any{}})
-			reply(map[string]any{"capabilities": map[string]any{}})
+			reply(map[string]any{"capabilities": map[string]any{
+				"semanticTokensProvider": map[string]any{"legend": map[string]any{"tokenTypes": []string{"keyword"}, "tokenModifiers": []string{}}, "full": true},
+			}})
 		case "textDocument/didOpen", "textDocument/didChange":
 			text := ""
 			if td, ok := p["textDocument"].(map[string]any); ok {
@@ -146,6 +149,8 @@ func Serve(in io.Reader, out io.Writer) {
 				"range":          loc(1, 0)["range"],
 				"selectionRange": loc(1, 5)["range"],
 			}})
+		case "textDocument/semanticTokens/full":
+			reply(map[string]any{"data": []int{0, 0, 7, 0, 0}})
 		case "shutdown":
 			reply(nil)
 		case "exit":

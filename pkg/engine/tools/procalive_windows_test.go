@@ -12,28 +12,25 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build unix
+//go:build windows
 
-package terminal
+package tools
 
-import (
-	"os/exec"
-	"syscall"
-)
+import "golang.org/x/sys/windows"
 
-// hangUp sends the shell's process group SIGHUP, as closing a terminal
-// window does.
-func hangUp(cmd *exec.Cmd) { signalGroup(cmd, syscall.SIGHUP) }
+// stillActive is STILL_ACTIVE: the exit code of a process still running.
+const stillActive = 259
 
-// kill ends the shell's process group.
-func kill(cmd *exec.Cmd) { signalGroup(cmd, syscall.SIGKILL) }
-
-func signalGroup(cmd *exec.Cmd, sig syscall.Signal) {
-	if cmd.Process == nil {
-		return
+// running reports whether process pid is alive.
+func running(pid int) bool {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return false
 	}
-	// The shell leads its own session and group (pty's Setsid).
-	if err := syscall.Kill(-cmd.Process.Pid, sig); err != nil {
-		_ = cmd.Process.Signal(sig)
+	defer windows.CloseHandle(h)
+	var code uint32
+	if err := windows.GetExitCodeProcess(h, &code); err != nil {
+		return false
 	}
+	return code == stillActive
 }

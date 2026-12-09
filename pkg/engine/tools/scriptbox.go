@@ -105,6 +105,12 @@ func NewScriptBox(cfg ScriptBoxConfig) (box ScriptBox, note string, err error) {
 
 // platformSandboxProbe checks that the OS sandbox works here. Replaced in tests.
 var platformSandboxProbe = func() error {
+	// Windows' sandbox confines the agent's commands; skill scripts expect
+	// a POSIX environment and a sandbox made per run, so they don't run
+	// there yet.
+	if shellGOOS == "windows" {
+		return errors.New("skill scripts' sandbox isn't available on Windows")
+	}
 	_, err := platformSandbox(OSSandboxSpec{Mode: SandboxRequired})
 	return err
 }

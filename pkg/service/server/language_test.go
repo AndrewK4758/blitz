@@ -114,6 +114,11 @@ func TestLanguageService(t *testing.T) {
 	refs, err := lc.References(ctx, connect.NewRequest(&pb.ReferencesRequest{Workspace: dir, Document: doc, Version: 1, Position: &pb.TextPosition{Line: 2, Column: 6}}))
 	require.NoError(t, err)
 	assert.Len(t, refs.Msg.Locations, 2)
+	toks, err := lc.SemanticTokens(ctx, connect.NewRequest(&pb.SemanticTokensRequest{Workspace: dir, Document: doc, Version: 1}))
+	require.NoError(t, err)
+	require.Len(t, toks.Msg.Tokens, 1)
+	assert.Equal(t, "keyword", toks.Msg.Tokens[0].Type)
+	assert.Equal(t, &pb.TextRange{Start: &pb.TextPosition{Line: 1, Column: 1}, End: &pb.TextPosition{Line: 1, Column: 8}}, toks.Msg.Tokens[0].Range)
 
 	// Fixed in the editor, unsaved: the problem goes.
 	_, err = lc.ChangeDocument(ctx, connect.NewRequest(&pb.ChangeDocumentRequest{Workspace: dir, Document: doc, Version: 2, Text: "package main // fixed\n"}))
@@ -126,6 +131,9 @@ func TestLanguageService(t *testing.T) {
 	_, err = lc.Hover(ctx, connect.NewRequest(&pb.HoverRequest{Workspace: dir, Document: doc, Version: 1, Position: &pb.TextPosition{Line: 1, Column: 1}}))
 	code, info := errorReason(t, err)
 	assert.Equal(t, connect.CodeAborted, code)
+	assert.Equal(t, "STALE", info.Reason)
+	_, err = lc.SemanticTokens(ctx, connect.NewRequest(&pb.SemanticTokensRequest{Workspace: dir, Document: doc, Version: 1}))
+	_, info = errorReason(t, err)
 	assert.Equal(t, "STALE", info.Reason)
 
 	kept, err := lc.KeepDocuments(ctx, connect.NewRequest(&pb.KeepDocumentsRequest{Workspace: dir, Client: "w1"}))
@@ -248,6 +256,10 @@ func TestLanguageServiceWithoutServers(t *testing.T) {
 			_, err := lc.References(ctx, connect.NewRequest(&pb.ReferencesRequest{Workspace: dir, Document: "doc-1", Position: pos}))
 			return err
 		},
+		"semantic tokens": func() error {
+			_, err := lc.SemanticTokens(ctx, connect.NewRequest(&pb.SemanticTokensRequest{Workspace: dir, Document: "doc-1"}))
+			return err
+		},
 		"restart": func() error {
 			_, err := lc.RestartLanguageServer(ctx, connect.NewRequest(&pb.RestartLanguageServerRequest{Workspace: dir, Language: "go"}))
 			return err
@@ -287,6 +299,10 @@ func TestLanguageServiceBadWorkspace(t *testing.T) {
 		},
 		"close": func() error {
 			_, err := lc.CloseDocument(ctx, connect.NewRequest(&pb.CloseDocumentRequest{Workspace: bad}))
+			return err
+		},
+		"semantic tokens": func() error {
+			_, err := lc.SemanticTokens(ctx, connect.NewRequest(&pb.SemanticTokensRequest{Workspace: bad}))
 			return err
 		},
 		"keep": func() error {

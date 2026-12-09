@@ -29,13 +29,12 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"time"
-
-	"github.com/creack/pty"
 )
 
 // Limits (TRM-05).
@@ -90,7 +89,8 @@ type Options struct {
 	Dir string
 	// Shell is the program to run; "" for the person's login shell.
 	Shell string
-	// Args are the shell's arguments; nil for a login shell's ("-l").
+	// Args are the shell's arguments; nil for a login shell's ("-l"; on
+	// Windows "-NoLogo" for PowerShell, none for cmd).
 	Args []string
 	// Env is its environment; nil for the service's (TRM-01's additions
 	// are made either way).
@@ -153,25 +153,19 @@ func (m *Manager) Open(o Options) (*Terminal, error) {
 	}
 	args := o.Args
 	if args == nil {
-		args = []string{"-l"}
+		args = defaultArgs(shell)
 	}
-	cmd := exec.Command(shell, args...)
-	cmd.Dir = o.Dir
-	cmd.Env = Environment(o.Env, o.Version)
 	cols, rows := o.Cols, o.Rows
 	if cols == 0 || rows == 0 {
 		cols, rows = 80, 24
 	}
-	f, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: cols, Rows: rows})
-	if errors.Is(err, pty.ErrUnsupported) {
-		return nil, ErrUnsupported
-	}
+	p, err := start(shell, args, o.Dir, Environment(o.Env, o.Version), cols, rows)
 	if err != nil {
 		return nil, err
 	}
 	t := &Terminal{
 		info: Info{ID: newID(), Dir: o.Dir, Shell: shell, Started: time.Now()},
-		pty:  f, cmd: cmd, limit: m.scrollback, done: make(chan struct{}), changed: make(chan struct{}),
+		pty:  p, limit: m.scrollback, done: make(chan struct{}), changed: make(chan struct{}),
 		in: make(chan []byte, inputQueue),
 	}
 	m.mu.Lock()
@@ -182,9 +176,10 @@ func (m *Manager) Open(o Options) (*Terminal, error) {
 		m.mu.Unlock()
 		// Its reader and waiter aren't started, so t.close() would wait for
 		// them for ever (security review terminal#2): ended here instead.
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		_ = f.Close()
+		p.Kill()
+		_, _ = p.Wait()
+		go func() { _, _ = io.Copy(io.Discard, p) }() // a console that closes once its output is read
+		_ = p.Close()
 		if tooMany {
 			return nil, fmt.Errorf("%w (%d)", ErrTooMany, m.max)
 		}
@@ -261,10 +256,29 @@ func (m *Manager) CloseAll() {
 	wg.Wait()
 }
 
+// process is a shell started in a pseudo-terminal: its output (Read) and
+// input (Write), and the shell itself. Close comes after Wait.
+type process interface {
+	io.ReadWriter
+	// Resize sets the pseudo-terminal's size.
+	Resize(cols, rows uint16) error
+	// Close closes the pseudo-terminal, which ends a Read in progress.
+	Close() error
+	// Wait waits for the shell to exit, for its exit code.
+	Wait() (int, error)
+	// HangUp asks the shell to end, as closing a terminal window does.
+	HangUp()
+	// Kill ends the shell and what it started.
+	Kill()
+}
+
+// start starts shell in a pseudo-terminal of cols×rows (ErrUnsupported
+// where there are none); a variable for tests.
+var start = startPTY
+
 // Terminal is one shell in a pseudo-terminal.
 type Terminal struct {
-	pty   *os.File
-	cmd   *exec.Cmd
+	pty   process
 	limit int
 
 	mu      sync.Mutex
@@ -332,7 +346,7 @@ func (t *Terminal) Resize(cols, rows uint16) error {
 	if cols == 0 || rows == 0 || cols > maxSize || rows > maxSize {
 		return fmt.Errorf("a size of %d×%d: 1 to %d each", cols, rows, maxSize)
 	}
-	return pty.Setsize(t.pty, &pty.Winsize{Cols: cols, Rows: rows})
+	return t.pty.Resize(cols, rows)
 }
 
 // Chunk is output a watcher is sent: Data ends at Offset (counted from the
@@ -414,11 +428,8 @@ func (t *Terminal) read() {
 
 // wait records the shell's exit code when it exits.
 func (t *Terminal) wait() {
-	err := t.cmd.Wait()
-	code := 0
-	if ee := (*exec.ExitError)(nil); errors.As(err, &ee) {
-		code = ee.ExitCode()
-	} else if err != nil {
+	code, err := t.pty.Wait()
+	if err != nil {
 		code = -1
 	}
 	t.mu.Lock()
@@ -472,13 +483,13 @@ func (t *Terminal) close() {
 	// empty, the group's ID may be another's (security review
 	// terminal#6).
 	if !t.exited() {
-		hangUp(t.cmd)
+		t.pty.HangUp()
 	}
 	select {
 	case <-t.done:
 	case <-time.After(killAfter):
 		if !t.exited() {
-			kill(t.cmd)
+			t.pty.Kill()
 		}
 		<-t.done
 	}
@@ -486,8 +497,12 @@ func (t *Terminal) close() {
 }
 
 // LoginShell is the person's shell: $SHELL, else zsh on macOS and bash
-// elsewhere (TRM-01).
+// elsewhere (TRM-01). On Windows, where $SHELL is at most Git Bash's own,
+// it's PowerShell 7 (pwsh), else Windows PowerShell, else cmd (TRM-50).
 func LoginShell() string {
+	if runtime.GOOS == "windows" {
+		return windowsShell()
+	}
 	if s := os.Getenv("SHELL"); s != "" {
 		return s
 	}
@@ -495,6 +510,19 @@ func LoginShell() string {
 		return "/bin/zsh"
 	}
 	return "/bin/bash"
+}
+
+// defaultArgs are shell's arguments when none are given: a login shell's
+// "-l", PowerShell's "-NoLogo" (it has no login mode), none for cmd.
+func defaultArgs(shell string) []string {
+	base := filepath.Base(strings.ReplaceAll(shell, `\`, "/"))
+	switch strings.ToLower(strings.TrimSuffix(base, filepath.Ext(base))) {
+	case "pwsh", "powershell":
+		return []string{"-NoLogo"}
+	case "cmd":
+		return []string{}
+	}
+	return []string{"-l"}
 }
 
 // Environment is env (the service's when nil) with what a terminal adds

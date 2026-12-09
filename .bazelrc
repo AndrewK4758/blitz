@@ -51,6 +51,8 @@ common --experimental_platform_in_output_dir
 # Releases are stamped with the version from git (build/workspace_status.sh);
 # other builds aren't, so they stay cacheable.
 common --workspace_status_command=build/workspace_status.sh
+# Windows can't run the status script (a shell script): no stamping there.
+common:windows --workspace_status_command=
 common:release --stamp
 
 # Personal settings (a disk cache, say) go in user.bazelrc, not committed.

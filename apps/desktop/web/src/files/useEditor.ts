@@ -24,7 +24,7 @@ import { onPreviewState, previewClose } from "../desktop";
 import { errorMeta, message, reason } from "../errors";
 import type { PageReach } from "../events";
 import { secretCompletion } from "./secretCompletion";
-import { fileState, languageSupport } from "./codemirror";
+import { fileState, languageOf, languageSupport } from "./codemirror";
 import { endLanguageSession, languageExtension, languageSession, type LanguageHooks } from "./language";
 import { afterClosing } from "./tabMenu";
 import { nameOf } from "./tree";
@@ -146,7 +146,8 @@ export function useEditor(dir: string, language?: Omit<LanguageHooks, "open">): 
       const lang = await languageSupport(path);
       saved.current.set(path, text);
       const h = hooks.current;
-      const servers = h ? languageExtension(dir, path, { ...h, open: (p, line, column) => openRef.current(p, line, column) }) : [];
+      // A file the editor has no grammar for is coloured by its server (VE-38).
+      const servers = h ? languageExtension(dir, path, { ...h, open: (p, line, column) => openRef.current(p, line, column) }, undefined, !languageOf(path)) : [];
       const s = fileState(text, lang, {
         save: () => void save(path),
         changed: (st) => {

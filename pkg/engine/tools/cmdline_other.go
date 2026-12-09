@@ -12,19 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build !unix
+//go:build !windows
 
-package terminal
+package tools
 
 import "os/exec"
 
-// hangUp ends the shell: no terminal starts here yet (TRM-50), so there's
-// none to hang up gently.
-func hangUp(cmd *exec.Cmd) { kill(cmd) }
-
-// kill ends the shell.
-func kill(cmd *exec.Cmd) {
-	if cmd.Process != nil {
-		_ = cmd.Process.Kill()
-	}
-}
+// setCmdLine does nothing: only Windows has a command line apart from the
+// arguments.
+func setCmdLine(*exec.Cmd, string) {}

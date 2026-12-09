@@ -694,6 +694,10 @@ type NPMPolicy struct {
 type ToolsConfig struct {
 	// ShellTimeoutSeconds stops a shell command that runs longer than this.
 	ShellTimeoutSeconds int `toml:"shell_timeout_seconds"`
+	// CommandShell is the shell commands run in: unset, bash (on Windows,
+	// PowerShell 7 if installed, else Windows PowerShell); else bash, sh,
+	// pwsh, powershell, cmd, or the path of one.
+	CommandShell string `toml:"command_shell"`
 	// MaxFileSizeBytes is the largest file the file tools read or write.
 	MaxFileSizeBytes int64 `toml:"max_file_size_bytes"`
 	// WorkspaceDir is the workspace: the directory the tools work in (the

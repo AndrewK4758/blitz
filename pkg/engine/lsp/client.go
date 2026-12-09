@@ -173,8 +173,12 @@ func (c *conn) reply(id json.RawMessage, method string, params json.RawMessage) 
 	}
 }
 
+// readMessage reads one message. Blank lines before its headers are
+// skipped: servers that frame with json.Encoder leave a newline after
+// each body that Content-Length doesn't count.
 func readMessage(r *bufio.Reader) ([]byte, error) {
 	length := -1
+	headers := false
 	for {
 		line, err := r.ReadString('\n')
 		if err != nil {
@@ -182,8 +186,12 @@ func readMessage(r *bufio.Reader) ([]byte, error) {
 		}
 		line = strings.TrimRight(line, "\r\n")
 		if line == "" {
+			if !headers {
+				continue
+			}
 			break
 		}
+		headers = true
 		if v, ok := strings.CutPrefix(line, "Content-Length:"); ok {
 			if length, err = strconv.Atoi(strings.TrimSpace(v)); err != nil {
 				return nil, fmt.Errorf("bad Content-Length %q", v)

@@ -184,4 +184,7 @@ func (w *Workspace) reloadRules() {
 	}
 	w.ReloadSearch(cfg)
 	w.ReloadPersonality(context.Background(), cfg)
+	if err := w.tools.ReloadLSP(cfg); err != nil {
+		w.warnOnce("reloading the language servers: " + err.Error())
+	}
 }

@@ -23,11 +23,11 @@
 // path and the block's ID, its lines are the block's.
 import { snippet, type Completion, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
 import { lintGutter, setDiagnostics, type Diagnostic } from "@codemirror/lint";
-import { EditorSelection, EditorState, type Extension, type Text } from "@codemirror/state";
-import { EditorView, hoverTooltip, keymap, ViewPlugin, type ViewUpdate } from "@codemirror/view";
+import { EditorSelection, EditorState, StateEffect, StateField, type Extension, type Range, type Text } from "@codemirror/state";
+import { Decoration, EditorView, hoverTooltip, keymap, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import { language as api } from "../api";
 import { reason } from "../errors";
-import { ServerState, type CompletionItem, type SourceLocation, type TextEdit } from "../gen/blitz/v1/language_pb";
+import { ServerState, type CompletionItem, type SemanticToken, type SourceLocation, type TextEdit } from "../gen/blitz/v1/language_pb";
 
 /** This window's ID: its documents are its own, and close when it goes. */
 export const clientId = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `w-${Date.now()}-${Math.random()}`;
@@ -301,6 +301,11 @@ export class LanguageSession {
     }
   }
 
+  /** The version of key's text the editor has now (undefined: not open). */
+  version(key: string): number | undefined {
+    return this.docs.get(key)?.version;
+  }
+
   /** The document and its version, ready for a request (undefined: no server). */
   async ready(key: string): Promise<{ id: string; version: bigint } | undefined> {
     const d = await this.flush(key);
@@ -456,6 +461,114 @@ function editChange(doc: Text, e: TextEdit) {
   return { from, to: Math.max(from, offsetOf(doc, n?.line ?? 1, n?.column ?? 1)), insert: e.text };
 }
 
+// Semantic tokens (spec_037 VE-38): a file the editor has no grammar for
+// is colored from its language server's tokens, in the theme's colours.
+
+const semanticMarks = new Map<string, Decoration>();
+
+/** A token's mark: a class for its type and one for each modifier (cm-sem-keyword cm-sem-m-readonly). */
+function semanticMark(t: SemanticToken): Decoration | undefined {
+  const classes = [t.type && `cm-sem-${t.type}`, ...t.modifiers.map((m) => `cm-sem-m-${m}`)].filter(Boolean).join(" ");
+  if (!classes) return undefined;
+  let mark = semanticMarks.get(classes);
+  if (!mark) semanticMarks.set(classes, (mark = Decoration.mark({ class: classes })));
+  return mark;
+}
+
+/** tokens as decorations over doc (clamped to it; empty ones dropped). */
+export function semanticDecorations(doc: Text, tokens: SemanticToken[]): DecorationSet {
+  const ranges: Range<Decoration>[] = [];
+  for (const t of tokens) {
+    const mark = semanticMark(t);
+    const s = t.range?.start, e = t.range?.end;
+    if (!mark || !s || !e) continue;
+    const from = offsetOf(doc, s.line, s.column);
+    const to = offsetOf(doc, e.line, e.column);
+    if (to > from) ranges.push(mark.range(from, to));
+  }
+  return Decoration.set(ranges, true);
+}
+
+/** Replaces a view's semantic tokens. */
+export const setSemanticTokens = StateEffect.define<DecorationSet>();
+
+/** A view's semantic tokens: moved with its edits until fresh ones come, so colour never flickers off. */
+export const semanticTokensField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(deco, tr) {
+    deco = deco.map(tr.changes);
+    for (const e of tr.effects) if (e.is(setSemanticTokens)) deco = e.value;
+    return deco;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+/**
+ * key's semantic tokens as decorations over doc, for the text the editor
+ * has now: undefined when there's no server, the request fails, or the
+ * text changed meanwhile (an answer about older text is dropped).
+ */
+export async function semanticTokensFor(session: LanguageSession, key: string, doc: () => Text): Promise<DecorationSet | undefined> {
+  const d = await session.ready(key);
+  if (!d) return undefined;
+  try {
+    const r = await api.semanticTokens({ workspace: session.dir, document: d.id, version: d.version });
+    if (session.version(key) !== Number(d.version)) return undefined;
+    return semanticDecorations(doc(), r.tokens);
+  } catch {
+    return undefined; // stale, or the server's away: the colours there are stay
+  }
+}
+
+// LSP's standard token types in the conversation's code colours (app.css
+// --hl-*), as the editor's own highlighting uses them.
+const semanticTheme = EditorView.baseTheme({
+  ".cm-sem-keyword, .cm-sem-modifier": { color: "var(--hl-keyword)" },
+  ".cm-sem-string, .cm-sem-regexp": { color: "var(--hl-string)" },
+  ".cm-sem-number": { color: "var(--hl-number)" },
+  ".cm-sem-comment": { color: "var(--hl-comment)", fontStyle: "italic" },
+  ".cm-sem-function, .cm-sem-method, .cm-sem-macro, .cm-sem-event": { color: "var(--hl-title)" },
+  ".cm-sem-type, .cm-sem-class, .cm-sem-enum, .cm-sem-interface, .cm-sem-struct, .cm-sem-typeParameter, .cm-sem-namespace": { color: "var(--hl-type)" },
+  ".cm-sem-property, .cm-sem-enumMember": { color: "var(--hl-attr)" },
+  ".cm-sem-decorator": { color: "var(--hl-meta)" },
+  ".cm-sem-m-deprecated": { textDecoration: "line-through" },
+});
+
+/** Colours a view from its document's semantic tokens: asked for after each change and when its server's state changes. */
+function semanticColouring(session: LanguageSession, key: string): Extension {
+  const plugin = ViewPlugin.define((view) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let asked: number | undefined;
+    let alive = true;
+    const ask = async () => {
+      const version = session.version(key);
+      if (version === undefined || version === asked) return;
+      asked = version;
+      const deco = await semanticTokensFor(session, key, () => view.state.doc);
+      if (!alive) return;
+      if (deco) view.dispatch({ effects: setSemanticTokens.of(deco) });
+      else asked = undefined; // asked again on the next change or state change
+    };
+    const schedule = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => void ask(), changeDelay);
+    };
+    const off = session.subscribe(key, schedule);
+    schedule();
+    return {
+      update(u: ViewUpdate) {
+        if (u.docChanged) schedule();
+      },
+      destroy() {
+        alive = false;
+        clearTimeout(timer);
+        off();
+      },
+    };
+  });
+  return [semanticTokensField, semanticTheme, plugin];
+}
+
 /** What the editor asks the page to do for the language extension. */
 export interface LanguageHooks {
   /** Opens a workspace file at a line and column. */
@@ -469,9 +582,11 @@ export interface LanguageHooks {
 /**
  * The extension that puts a file on its language server: its text kept in
  * step, completion beside the editor's own, problems underlined and in the
- * gutter, hover after 400 ms, and ⌘-click or F12 to a definition.
+ * gutter, hover after 400 ms, and ⌘-click or F12 to a definition. With
+ * semantic (the editor has no grammar for the file), it's coloured from
+ * the server's semantic tokens too.
  */
-export function languageExtension(dir: string, path: string, hooks: LanguageHooks, block?: BlockRef): Extension {
+export function languageExtension(dir: string, path: string, hooks: LanguageHooks, block?: BlockRef, semantic = false): Extension {
   const session = languageSession(dir);
   const key = docKey(path, block);
 
@@ -569,6 +684,7 @@ export function languageExtension(dir: string, path: string, hooks: LanguageHook
   return [
     EditorState.languageData.of(() => [{ autocomplete: complete }]),
     sync,
+    semantic ? semanticColouring(session, key) : [],
     lintGutter(),
     hover,
     keymap.of([{ key: "F12", run: (v) => goToDefinition(v, v.state.selection.main.head) }]),

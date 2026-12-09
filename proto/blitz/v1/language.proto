@@ -54,6 +54,9 @@ service LanguageService {
   rpc Definition(DefinitionRequest) returns (DefinitionResponse);
   // Where the symbol at a position is used, its definition included.
   rpc References(ReferencesRequest) returns (ReferencesResponse);
+  // A document's semantic tokens, for coloring a file the editor has no
+  // grammar for (spec_037 VE-38): none when its server doesn't offer them.
+  rpc SemanticTokens(SemanticTokensRequest) returns (SemanticTokensResponse);
   // A client's documents' diagnostics, as servers publish them (each
   // document's latest first, then changes). Watching keeps the client's
   // documents open.
@@ -234,6 +237,31 @@ message HoverRequest {
 message HoverResponse {
   // Markdown; "" when the server has nothing to say.
   string text = 1;
+}
+
+// Request message for LanguageService.SemanticTokens.
+message SemanticTokensRequest {
+  string workspace = 1;
+  string document = 2;
+  // The text's version they're for: an older one than the document's is
+  // refused as stale.
+  int64 version = 3;
+}
+
+// A colored range, within one line.
+message SemanticToken {
+  TextRange range = 1;
+  // LSP's standard token type ("keyword", "string", "function", ...); ""
+  // when the server's legend doesn't name it.
+  string type = 2;
+  // LSP's standard modifiers ("declaration", "readonly", ...).
+  repeated string modifiers = 3;
+}
+
+// Response message for LanguageService.SemanticTokens.
+message SemanticTokensResponse {
+  // In document order, none overlapping.
+  repeated SemanticToken tokens = 1;
 }
 
 // Request message for LanguageService.Definition.

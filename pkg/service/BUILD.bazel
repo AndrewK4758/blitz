@@ -43,7 +43,8 @@ go_library(
 
 go_test(
     name = "service_test",
-    size = "small",
+    # medium: ~30-40s on Linux CI, past 60s on loaded macOS runners.
+    size = "medium",
     srcs = [
         "enterprise_contract_test.go",
         "network_test.go",

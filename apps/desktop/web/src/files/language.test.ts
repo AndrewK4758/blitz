@@ -16,13 +16,13 @@
 
 
 import { Code, ConnectError, createRouterTransport } from "@connectrpc/connect";
-import { Text } from "@codemirror/state";
+import { EditorState, Text } from "@codemirror/state";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setTransport } from "../api";
 import { ErrorInfoSchema } from "../gen/blitz/v1/turn_pb";
-import { CompletionItemSchema, LanguageService, ServerState } from "../gen/blitz/v1/language_pb";
+import { CompletionItemSchema, LanguageService, SemanticTokenSchema, ServerState } from "../gen/blitz/v1/language_pb";
 import { create } from "@bufbuild/protobuf";
-import { completionOf, diagnosticsOf, docKey, LanguageSession, offsetOf, positionOf, snippetTemplate } from "./language";
+import { completionOf, diagnosticsOf, docKey, LanguageSession, offsetOf, positionOf, semanticDecorations, semanticTokensField, semanticTokensFor, setSemanticTokens, snippetTemplate } from "./language";
 
 describe("positions", () => {
   const doc = Text.of(["package main", "", "func Foo() {}"]);
@@ -69,8 +69,9 @@ describe("completions", () => {
   });
 });
 
-// A fake LanguageService that records what the session sends.
-function fakeService() {
+// A fake LanguageService that records what the session sends; tokens
+// runs while a semantic tokens request is answered.
+function fakeService(tokens?: () => void) {
   const calls: string[] = [];
   let unknown = false;
   const texts = new Map<string, string>();
@@ -97,6 +98,11 @@ function fakeService() {
           return {};
         },
         keepDocuments: () => ({ documents: [] }),
+        semanticTokens: (r) => {
+          calls.push(`tokens v${r.version}`);
+          tokens?.();
+          return { tokens: [{ range: { start: { line: 1, column: 1 }, end: { line: 1, column: 8 } }, type: "keyword", modifiers: [] }] };
+        },
         async *watchDiagnostics() {
           yield { document: "doc-1", version: 2n, diagnostics: [{ range: { start: { line: 1, column: 1 }, end: { line: 1, column: 4 } }, severity: "warning", message: "hm", source: "vet" }] };
         },
@@ -249,5 +255,65 @@ describe("a language server slow to start, or a service briefly away", () => {
     expect(opened).toEqual(["v3\n"]);
     expect(s.status("main.go")?.state).toBe(ServerState.READY);
     s.close("main.go");
+  });
+});
+
+describe("semantic tokens", () => {
+  const tok = (line: number, from: number, to: number, type: string, modifiers: string[] = []) =>
+    create(SemanticTokenSchema, { range: { start: { line, column: from }, end: { line, column: to } }, type, modifiers });
+  const marks = (doc: Text, set: ReturnType<typeof semanticDecorations>) => {
+    const out: string[] = [];
+    set.between(0, doc.length, (from, to, d) => void out.push(`${doc.sliceString(from, to)}:${d.spec.class}`));
+    return out;
+  };
+
+  it("are marks with a class per type and modifier, clamped, empty ones dropped", () => {
+    const doc = Text.of(["workflow w", "  title \"x\""]);
+    const set = semanticDecorations(doc, [
+      tok(1, 1, 9, "keyword"),
+      tok(1, 10, 11, "function", ["declaration"]),
+      tok(2, 9, 99, "string"), // past the line's end: to its end
+      tok(2, 3, 3, "keyword"), // empty
+      tok(2, 3, 8, ""), // no type the editor knows, no modifier
+      tok(2, 3, 8, "", ["deprecated"]),
+    ]);
+    expect(marks(doc, set)).toEqual([
+      "workflow:cm-sem-keyword",
+      "w:cm-sem-function cm-sem-m-declaration",
+      "title:cm-sem-m-deprecated",
+      '"x":cm-sem-string',
+    ]);
+  });
+
+  it("move with edits until replaced", () => {
+    const doc = Text.of(["workflow w"]);
+    let state = EditorState.create({ doc, extensions: semanticTokensField });
+    state = state.update({ effects: setSemanticTokens.of(semanticDecorations(doc, [tok(1, 1, 9, "keyword")])) }).state;
+    state = state.update({ changes: { from: 0, insert: "# x\n" } }).state;
+    expect(marks(state.doc, state.field(semanticTokensField))).toEqual(["workflow:cm-sem-keyword"]);
+    state = state.update({ effects: setSemanticTokens.of(semanticDecorations(state.doc, [])) }).state;
+    expect(state.field(semanticTokensField).size).toBe(0);
+  });
+
+  it("are asked for the editor's latest text, and dropped when it changed meanwhile", async () => {
+    let edit: (() => void) | undefined;
+    const f = fakeService(() => edit?.());
+    const s = new LanguageSession("/ws");
+    const doc = Text.of(["package main"]);
+    await s.open("main.go", "package main\n");
+    const deco = await semanticTokensFor(s, "main.go", () => doc);
+    expect(f.calls).toContain("tokens v1");
+    expect(marks(doc, deco!)).toEqual(["package:cm-sem-keyword"]);
+
+    edit = () => s.change("main.go", "package main // changed\n");
+    expect(await semanticTokensFor(s, "main.go", () => doc)).toBeUndefined();
+    s.closeAll();
+  });
+
+  it("are none without a server", async () => {
+    fakeService();
+    const s = new LanguageSession("/ws");
+    expect(await semanticTokensFor(s, "nope.go", () => Text.of([""]))).toBeUndefined();
+    expect(s.version("nope.go")).toBeUndefined();
   });
 });

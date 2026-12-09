@@ -123,6 +123,7 @@ go_library(
 
 go_test(
     name = "server_test",
+    # medium: ~30-40s on Linux CI, past 60s on loaded macOS runners.
     size = "medium",
     srcs = [
         "background_test.go",

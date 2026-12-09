@@ -225,7 +225,7 @@ func (m *ProcessManager) start(execEnv *ExecEnv, session, command, cwd string, w
 		copied.Sandbox = nil
 		run = &copied
 	}
-	cmd, err := run.command(ctx, []string{"bash", "-c", command})
+	cmd, err := run.shellCommand(ctx, command)
 	if err != nil {
 		cancel()
 		return nil, err

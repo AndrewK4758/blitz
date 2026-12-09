@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -54,6 +55,7 @@ type MCPManager struct {
 	srvMu    sync.RWMutex
 	servers  []*mcpServer
 	env      *ExecEnv              // what stdio servers run through, for servers added later
+	shared   *sharedMCPEnv         // how global servers are shared; nil: not shared
 	owner    map[string]*mcpServer // tool name -> server
 	reserved map[string]bool       // built-in tool names MCP tools may not shadow
 	Warn     func(string)
@@ -73,13 +75,23 @@ type mcpServer struct {
 	sessionMu sync.Mutex
 	session   *mcp.ClientSession // the live session, as the client last used it
 	callMu    sync.Mutex
-	calls     map[int]context.Context // the tool calls in progress, for elicitation
+	calls     map[int]mcpCall // the tool calls in progress, for elicitation
 	callSeq   int
 
 	stateMu sync.Mutex
 	listed  bool   // its tools were listed at least once
 	tools   int    // how many it offered, the last time
 	lastErr string // why the last listing failed ("" when it didn't)
+
+	// sharedKey is the shared server's key (sharedMCP); "" when the
+	// manager that made it owns it alone.
+	sharedKey string
+
+	idleMu    sync.Mutex
+	idleAfter time.Duration // mcpIdleTimeout when it was made
+	lastUse   time.Time     // when it was last listed or called
+	idleTimer *time.Timer   // stops its process once idle (stdio only)
+	shut      bool          // shut down for good
 }
 
 const (
@@ -138,6 +150,18 @@ func (t *stdioTransport) Connect(ctx context.Context) (mcp.Connection, error) {
 	t.cur = p
 	t.mu.Unlock()
 	return conn, nil
+}
+
+// stopCurrent ends the current server process, as its exit would: the
+// next Connect starts another.
+func (t *stdioTransport) stopCurrent() {
+	t.mu.Lock()
+	cur := t.cur
+	t.cur = nil
+	t.mu.Unlock()
+	if cur != nil {
+		_ = cur.Close()
+	}
 }
 
 // Close kills the current server process and refuses new ones.
@@ -266,10 +290,9 @@ func (p *mcpProc) kill() {
 }
 
 // closingTransport remembers the connections it makes, so closing it ends
-// the sessions over them. The ADK toolset keeps its session open for good
-// and has no Close of its own; without this, every HTTP server connected
-// by a workspace would keep its session's goroutines after the workspace
-// closed.
+// the sessions over them, whichever of the toolset's sessions they were:
+// without this, every HTTP server connected by a workspace would keep its
+// session's goroutines after the workspace closed.
 type closingTransport struct {
 	inner mcp.Transport
 
@@ -328,7 +351,13 @@ func (c *closingConn) Close() error {
 // (process guard, scrubbed environment and, unless disabled per server, the
 // OS sandbox).
 func NewMCPManager(cfgs []config.MCPServerConfig, env *ExecEnv, reserved []string) (*MCPManager, error) {
-	m := &MCPManager{owner: map[string]*mcpServer{}, reserved: map[string]bool{}, env: env, Warn: func(string) {}}
+	return newMCPManager(cfgs, env, nil, reserved)
+}
+
+// newMCPManager is NewMCPManager whose global servers are shared, as
+// shared says, with every other manager in the process sharing them.
+func newMCPManager(cfgs []config.MCPServerConfig, env *ExecEnv, shared *sharedMCPEnv, reserved []string) (*MCPManager, error) {
+	m := &MCPManager{owner: map[string]*mcpServer{}, reserved: map[string]bool{}, env: env, shared: shared, Warn: func(string) {}}
 	for _, r := range reserved {
 		m.reserved[r] = true
 	}
@@ -341,6 +370,7 @@ func NewMCPManager(cfgs []config.MCPServerConfig, env *ExecEnv, reserved []strin
 		}
 		srv, err := m.newServer(c)
 		if err != nil {
+			m.Close()
 			return nil, err
 		}
 		m.servers = append(m.servers, srv)
@@ -374,9 +404,27 @@ func checkMCPConfigs(cfgs []config.MCPServerConfig) error {
 }
 
 // newServer prepares the server c (enabled, checked): its transport and
-// toolset, connecting when its tools are first listed.
+// toolset, connecting when its tools are first listed. A global server is
+// the one every workspace's manager shares, when the manager shares them.
 func (m *MCPManager) newServer(c config.MCPServerConfig) (*mcpServer, error) {
-	env := m.env
+	key := m.shared.sharedKey(c)
+	if key == "" {
+		return m.buildServer(c, m.env)
+	}
+	return acquireShared(key, func() (*mcpServer, error) {
+		var env *ExecEnv
+		if c.Command != "" {
+			var err error
+			if env, err = m.shared.build(); err != nil {
+				return nil, fmt.Errorf("mcp server %q: %w", c.Name, err)
+			}
+		}
+		return m.buildServer(c, env)
+	})
+}
+
+// buildServer is newServer's server c, its stdio process run through env.
+func (m *MCPManager) buildServer(c config.MCPServerConfig, env *ExecEnv) (*mcpServer, error) {
 	srv := &mcpServer{cfg: c, health: breaker.New(mcpFailThreshold)}
 	if len(c.Tools) > 0 {
 		srv.allowed = map[string]bool{}
@@ -423,6 +471,7 @@ func (m *MCPManager) newServer(c config.MCPServerConfig) (*mcpServer, error) {
 		}
 		probe.abandon() // never started: drop its guard pipe (and any credential copies)
 		srv.transport = &stdioTransport{build: build}
+		srv.idleAfter = mcpIdleTimeout
 		srv.conns = &closingTransport{inner: srv.transport}
 	} else {
 		// Signed in with blitz mcp login: its token, refreshed as it
@@ -577,9 +626,31 @@ func (m *MCPManager) Close() {
 	}
 }
 
-// close ends the server's sessions and stops its process.
+// close is the manager done with the server: it ends the server's
+// sessions and stops its process, unless it's shared and another
+// workspace's manager still runs it.
 func (s *mcpServer) close() {
+	if s.sharedKey != "" && !releaseShared(s) {
+		return
+	}
+	s.shutdown()
+}
+
+// shutdown ends the server's sessions and stops its process for good.
+func (s *mcpServer) shutdown() {
+	s.idleMu.Lock()
+	s.shut = true
+	if s.idleTimer != nil {
+		s.idleTimer.Stop()
+		s.idleTimer = nil
+	}
+	s.idleMu.Unlock()
 	if s.conns != nil {
+		// The ADK's toolset is closed for good, so an agent built before
+		// can't connect it again (a caller's own toolset is the caller's).
+		if c, ok := s.toolset.(io.Closer); ok {
+			_ = c.Close()
+		}
 		s.conns.Close()
 	}
 	if s.transport != nil {
@@ -652,6 +723,11 @@ func (m *MCPManager) Restart(name string) error {
 	for i, s := range cur {
 		if s.cfg.Name != name || s.conns == nil { // a caller's toolset can't restart
 			next[i], keep[s] = s, true
+			continue
+		}
+		if s.sharedKey != "" { // every workspace's: it starts again in place
+			s.restartShared()
+			next[i], keep[s], found = s, true, true
 			continue
 		}
 		srv, err := m.newServer(s.cfg)
@@ -747,6 +823,7 @@ func (r *recordingToolset) Tools(ctx agent.ReadonlyContext) ([]tool.Tool, error)
 	if ok, _ := r.srv.health.Allow(); !ok {
 		return nil, nil
 	}
+	r.srv.touch()
 	lctx, cancel := context.WithTimeout(ctx, mcpListTimeout)
 	defer cancel()
 	tools, err := r.srv.toolset.Tools(readonlyWith{adkReadonly{ctx}, lctx})
@@ -836,7 +913,7 @@ func (p *managedTool) Run(ctx agent.Context, args any) (map[string]any, error) {
 	}
 	cctx, cancel := context.WithTimeout(ctx, p.srv.callTimeout())
 	defer cancel()
-	defer p.srv.startCall(ctx)()
+	defer p.srv.startCallFor(ctx, p.m.Ask)()
 	res, err := p.inner.Run(toolWith{adkTool{ctx}, cctx}, args)
 	switch {
 	case err == nil:

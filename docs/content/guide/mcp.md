@@ -58,6 +58,7 @@ env = { GITHUB_TOKEN = "ghp_…" }
 # agents = ["blitz", "qa"]          # who gets them; "*" for every agent
 # auto_approve = false              # true: its tools don't ask first
 # sandbox = true                    # stdio servers run in the OS sandbox
+# shared = true                     # a global server: one for every workspace
 # timeout_seconds = 300             # the longest one tool call may take
 # disabled = true                   # configured, never started
 ```
@@ -127,6 +128,8 @@ The rule names the server and the tool as the agent sees it (with its prefix, if
 ## When a server misbehaves
 
 - **Startup:** stdio servers start the first time their tools are needed, not when the workspace opens. A crashed one starts again on the next call.
+- **One process, however many workspaces:** a server in your global settings runs once for every workspace open in the service, from your home directory, in the sandbox but unable to write in any workspace, with its global secrets. A workspace whose own secrets change its settings gets its own. Set `shared = false` for a server that must run inside each workspace (one given `.` as its folder, say): it then runs in each, as that workspace's commands do. A workspace's and a project's own servers always run in that workspace.
+- **Idle servers stop:** a stdio server whose tools aren't listed or called for 10 minutes stops, and starts again when next needed (a call in progress keeps it running).
 - **Failures:** after two failures in a row its tools pause for 15 seconds, then longer each time (up to 5 minutes), and come back by themselves. A tool call that runs past `timeout_seconds` fails.
 - **Where to look:** a server going unavailable, being paused and coming back shows in the conversation where it happened. Everything else is in the service's log (**Settings › System › Logs** in the desktop app): look for `mcp server … unavailable`, `keeps failing` or `needs signing in again: blitz mcp login …`.
 - **Names:** a tool named like one of Blitz's own is skipped, and when two servers offer the same name the first wins; a `prefix` fixes both.

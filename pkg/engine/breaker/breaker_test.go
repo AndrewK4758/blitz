@@ -71,3 +71,18 @@ func TestThresholdOfOneOpensOnFirstFailure(t *testing.T) {
 	_, opened, _ := b.Failure()
 	require.True(t, opened, "threshold 1 did not open on the first failure")
 }
+
+// Reset closes an open breaker and forgets its streak and back-off.
+func TestReset(t *testing.T) {
+	b := New(1)
+	b.Failure()
+	ok, _ := b.Allow()
+	require.False(t, ok)
+	b.Reset()
+	ok, _ = b.Allow()
+	require.True(t, ok)
+	require.Zero(t, b.Failures())
+	_, opened, cooldown := b.Failure()
+	require.True(t, opened)
+	require.Equal(t, InitialCooldown, cooldown, "the back-off starts over")
+}

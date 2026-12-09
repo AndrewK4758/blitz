@@ -158,6 +158,26 @@ func (h languageService) Hover(ctx context.Context, r req[pb.HoverRequest]) (*co
 	return ok(&pb.HoverResponse{Text: text})
 }
 
+func (h languageService) SemanticTokens(ctx context.Context, r req[pb.SemanticTokensRequest]) (*connect.Response[pb.SemanticTokensResponse], error) {
+	w, err := h.s.workspace(ctx, r.Msg.Workspace)
+	if err != nil {
+		return nil, err
+	}
+	tokens, err := w.DocumentSemanticTokens(ctx, r.Msg.Document, r.Msg.Version)
+	if err != nil {
+		return nil, languageError(err)
+	}
+	res := &pb.SemanticTokensResponse{Tokens: make([]*pb.SemanticToken, len(tokens))}
+	for i, t := range tokens {
+		res.Tokens[i] = &pb.SemanticToken{
+			Range:     &pb.TextRange{Start: textPos(t.Start), End: textPos(t.End)},
+			Type:      t.Type,
+			Modifiers: t.Modifiers,
+		}
+	}
+	return ok(res)
+}
+
 func locationMsgs(locs []engine.SourceLocation) []*pb.SourceLocation {
 	out := make([]*pb.SourceLocation, len(locs))
 	for i, l := range locs {

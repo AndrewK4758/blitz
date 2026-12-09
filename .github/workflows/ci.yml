@@ -38,6 +38,36 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Windows: the code only Windows runs (the restricted-token sandbox, the
+  # job objects, PowerShell, the ConPTY terminal) and the shell and policy
+  # tests around it. The rest of the tools' tests assume a POSIX shell, so
+  # they're filtered to these; without the race detector, which needs cgo
+  # here.
+  windows:
+    runs-on: windows-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Bazel
+        uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
+        with:
+          bazelisk-cache: true
+          disk-cache: ${{ github.workflow }}-windows-latest
+          repository-cache: true
+          cache-save: ${{ github.ref == 'refs/heads/main' }}
+      # A short output root keeps Bazel's paths under Windows' 260
+      # characters. The tests get the folders the sandbox and PowerShell
+      # need (Bazel gives tests a bare environment).
+      - name: Windows tests
+        shell: bash
+        run: >
+          bazel --output_user_root=C:/_bzl test //pkg/engine/tools:tools_test //pkg/terminal:terminal_test
+          --test_filter='Windows|PowerShell|CommandShell|UserCommand|SandboxPrepares|KillTakesTheWholeJob|ReleaseClosesTheJob'
+          --test_env=USERPROFILE --test_env=LOCALAPPDATA --test_env=APPDATA --test_env=SystemRoot
+          --test_env=PATH --test_env=PATHEXT --test_env=ComSpec --test_env=windir
+          --test_env=TEMP --test_env=TMP --test_env=ProgramFiles
+          --test_output=errors
+
   # Everything goes through Bazel (the runners ship Bazelisk; .bazelversion
   # picks Bazel): Go, the page, the protos, the tools. One job per OS
   # builds and tests everything; the checks that read only the sources
@@ -292,9 +322,13 @@ jobs:
           du -sh ~/.cache/bazel-disk
       # setup-bazel saves its caches after the job, compressing them on the
       # runner's disk, which the build has all but filled on Linux. The
-      # output tree isn't cached; removing it makes room.
+      # output tree isn't cached; removing it makes room. Only where caches
+      # are saved (main), and never after a cancel: there bazel clean waits
+      # on the interrupted build, and the cancelled run holds the
+      # concurrency group, so the pull request's next run sits pending.
       - name: Make room to save the caches
-        if: always() && runner.os == 'Linux'
+        if: "!cancelled() && runner.os == 'Linux' && github.ref == 'refs/heads/main'"
+        timeout-minutes: 10
         run: bazel clean
 
   # The release archives, built on Linux and on macOS, must come out byte

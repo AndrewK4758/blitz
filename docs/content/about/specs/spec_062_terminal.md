@@ -7,7 +7,7 @@ weight: 62
 
 | | |
 |---|---|
-| Status | **Built** (2026-11-08, for v0.9.7; the owner: "I'd actually like the open in terminal not to open an external app, but to open a blitz native terminal emulator. I like the idea of the oh-my-zsh decorations being supported and a native Meslo (nerd font) integration."). macOS and Linux. Windows (ConPTY) is TRM-50, not built. |
+| Status | **Built** (2026-11-08, for v0.9.7; the owner: "I'd actually like the open in terminal not to open an external app, but to open a blitz native terminal emulator. I like the idea of the oh-my-zsh decorations being supported and a native Meslo (nerd font) integration."). macOS and Linux; Windows through ConPTY (TRM-50, built 2026-12-08). |
 | Source | `pkg/terminal` (the PTY sessions: `Manager`, `Terminal`, their output kept as scrollback); `engine.Workspace.Terminals` (`pkg/engine/terminals.go`), closed with the workspace; `TerminalService` (`proto/blitz/v1/terminal.proto`, `pkg/service/server/terminal.go`); the page's terminal view (`apps/desktop/web/src/terminal/TerminalView.tsx`), MesloLGS Nerd Font (`apps/desktop/web/src/terminal/fonts/`), the drop-down drawer and its terminals (`terminal/TerminalDrawer.tsx`, `terminal/drawer.ts`, on `@blitz/webui`'s `Drawer`), the status bar's terminal button (`StatusBar.tsx`), **Open in terminal** in the file tree's menu (`files/FilesShelf.tsx`) |
 | Depends on | [spec_029_files](spec_029_files.md) (the editor's tabs, the file tree's menu), [spec_021_service](spec_021_service.md) (the API, SVC-30's reasons) |
 
@@ -53,7 +53,7 @@ A developer keeps a terminal open beside their files: to run a build, check git,
   - `UNKNOWN_TERMINAL`: no such id, or it's been closed;
   - `TOO_MANY_TERMINALS`;
   - `BAD_PATH`;
-  - `TERMINAL_UNSUPPORTED`: a platform without PTYs (Windows until TRM-50).
+  - `TERMINAL_UNSUPPORTED`: a platform without PTYs (Windows before 10 1809, which has no ConPTY).
 
 ## 4. The page
 
@@ -103,7 +103,7 @@ A developer keeps a terminal open beside their files: to run a build, check git,
 
 ## 6. Later
 
-- **TRM-50** Windows, through ConPTY (`creack/pty`'s Windows support, or `conpty` directly), with PowerShell as the default shell.
+- **TRM-50** Windows, through ConPTY (`golang.org/x/sys/windows` directly), with PowerShell as the default shell: PowerShell 7 (`pwsh`) when it's installed, else Windows PowerShell, else cmd; `$SHELL` isn't read there. PowerShell starts with `-NoLogo` (it has no login mode), cmd with no arguments. The shell runs in a job object of its own: closing the terminal closes the console (the shell gets `CTRL_CLOSE_EVENT`, as when a console window closes), then ends the job, and with it what the shell started. **Built** (2026-12-08).
 - **TRM-51** Sharing a terminal's output with the agent, by the person's choice, as a context item (TRM-02 stays the default).
 - **TRM-52** Split terminals, and renaming a terminal's tab.
 
