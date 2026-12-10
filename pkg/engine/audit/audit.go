@@ -51,6 +51,7 @@ const (
 	KindUserSearch  = "user_search"  // a web search the user ran with /search web
 	KindTurnEnd     = "turn_end"     // a turn that didn't finish: stopped, or at a limit (Decision)
 	KindTaskOutcome = "task_outcome" // end-to-end cost, calls, and outcome of a finished turn or sub-agent (TIER-13)
+	KindExternalDir = "external_dir" // workspace external directory addition, mode change, or removal
 )
 
 // Decisions on a KindPrompt and a KindTurnEnd entry.
@@ -71,6 +72,9 @@ type Entry struct {
 	Decision  string         `json:"decision,omitempty"`
 	Error     string         `json:"error,omitempty"`
 	Workspace string         `json:"workspace,omitempty"`
+	// Caller is the authenticated network principal or local operator when
+	// recorded for service-level configuration changes.
+	Caller string `json:"caller,omitempty"`
 	// Agent is the agent whose action it was: on denials and failed tool
 	// results only, which the harness's evidence blames agents with.
 	Agent string `json:"agent,omitempty"`

@@ -777,3 +777,12 @@ Trying a key lists models (no model call, no cost). Use a throwaway `HOME` for t
   **Expected:** the new one says **This workspace** and runs here (`/mcp`), not in the other workspace; the global one is **Off in this workspace** here and on there; `~/.blitz/.env.toml` is unchanged, and the workspace's `~/.blitz/workspaces/<name>-<id>/.env.toml` has the server and `[mcp] off`. **Make global** moves it: both workspaces list it under **Every workspace**.
 - [ ] In a workspace's folder: `blitz mcp add -w figma https://mcp.example/figma`, `blitz mcp disable -w github` (a global one), `blitz mcp list -w`, then `blitz mcp list`.
   **Expected:** `list -w` shows figma as `workspace`, github `(off here)` as `global`; plain `list` shows github on and no figma. Studio › Resources › Connectors shows the same at once. `blitz mcp make-global figma` moves it: plain `list` has it.
+
+## 56. External workspace directories (spec_024_desktop DSK-85a, spec_021_service, spec_007_shell SH-23b)
+
+- [ ] In **Settings › Workspaces**, expand **External directories**, type an existing folder path (or click **Browse** with an existing path typed) and stage both a valid external folder and a blocked path (`/` or `~/.ssh`) in **Pending additions**, then click **Accept additions**.
+  **Expected:** **Browse** opens at the typed existing path; **Pending additions** displays the staged rows before submission; after accepting, the valid directory moves out of **Pending additions** into the configured directories list (highlighted green) while the blocked path stays red (**Failed**) in **Pending additions** with the policy error underneath; clicking **Reload workspace** reopens the workspace so configured paths show **Active**.
+- [ ] Add an external directory as **Read-only** while idle, ask the agent to read a file inside it and try writing there, then switch it to **Read-write** and retry the write.
+  **Expected:** Reads succeed under both modes; writes fail under **Read-only** and succeed once switched to **Read-write**.
+- [ ] Repeat the flow while a turn or interactive terminal is open, then run `blitz config external-dirs list --json`, `set-mode`, and `remove` from the CLI.
+  **Expected:** Changes persist without interrupting the running turn or terminal, the reopen banner offers **Close & reopen when idle**, and linked git worktrees keep `.git` and in-root git control files read-only.

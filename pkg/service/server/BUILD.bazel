@@ -64,6 +64,7 @@ go_library(
         "workflowruns.go",
         "workflows.go",
         "workspace.go",
+        "workspace_external_dirs.go",
         "workspace_git.go",
         "workspace_models.go",
         "workspace_procs.go",
@@ -82,6 +83,7 @@ go_library(
         "//pkg/docx",
         "//pkg/engine",
         "//pkg/engine/agents",
+        "//pkg/engine/audit",
         "//pkg/engine/compose",
         "//pkg/engine/connectors",
         "//pkg/engine/databases",
@@ -167,6 +169,7 @@ go_test(
         "worker_test.go",
         "workflowruns_test.go",
         "workflows_test.go",
+        "workspace_external_dirs_test.go",
     ],
     # The package's source and spec_021, for TestReasonsAreListed.
     data = glob(
@@ -183,6 +186,7 @@ go_test(
         "//pkg/config",
         "//pkg/config/configtest",
         "//pkg/engine",
+        "//pkg/engine/audit",
         "//pkg/engine/compose",
         "//pkg/engine/health",
         "//pkg/engine/lsp/lsptest",

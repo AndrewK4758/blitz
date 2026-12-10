@@ -56,7 +56,7 @@ This design lets a repository carry settings in three tiers:
   - Allow rules are added with the scope `project`.
   - Writable paths must lie inside the workspace; any outside it are ignored ("outside the workspace").
   - `blitz.default_model` applies only when the user's settings don't set one, and an agent's model only when the user hasn't pinned that agent ("your own settings set it"). Either applies only for the configured provider or one with an API key ("a provider you haven't set up").
-- **PRJ-12 Precedence.** From lowest to highest: defaults, `~/.blitz/.env.toml`, `.blitz/settings.toml`, `.blitz/settings.local.toml`, the user's workspace overlay, environment variables, flags. Project deny rules are always added, whatever the precedence.
+- **PRJ-12 Precedence.** From lowest to highest: defaults, `~/.blitz/.env.toml`, `.blitz/settings.toml`, `.blitz/settings.local.toml`, the user's workspace overlay (`~/.blitz/workspaces/<ws>/.env.toml`), environment variables, flags. Project deny rules are always added, whatever the precedence. User-level `sandbox.allowed_paths` and `sandbox.read_only_paths` merge additively across global `~/.blitz/.env.toml` and workspace `~/.blitz/workspaces/<ws>/.env.toml` with read-only winning over read-write on canonical path overlap, while tier C `neverFromProject` continues to reject both keys in `.blitz/settings*.toml`.
 
 ## 5. Trust
 

@@ -201,6 +201,8 @@ func TestCompactNeedsASession(t *testing.T) {
 func TestSandboxSummaryAndLoadImage(t *testing.T) {
 	w := openTest(t)
 	assert.NotEmpty(t, w.SandboxSummary())
+	assert.NotContains(t, w.instructions(), "<external-directories>")
+	assert.Empty(t, w.ExternalRoots())
 	writePNG(t, filepath.Join(w.Dir(), "a.png"))
 	img, err := w.LoadImage("a.png")
 	require.NoError(t, err)
@@ -273,4 +275,34 @@ func TestAgentFilesApplyFromTheNextMessage(t *testing.T) {
 	require.Len(t, res.Problems, 2, "%v", res.Problems)
 	assert.Contains(t, strings.Join(res.Problems, "\n"), "skills/broken")
 	assert.Contains(t, strings.Join(res.Problems, "\n"), "broken.md")
+}
+
+func TestWorkspaceInstructionsDisclosesExternalDirectories(t *testing.T) {
+	wsDir := t.TempDir()
+	rwDir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	roDir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+
+	cfg := config.DefaultConfig()
+	cfg.Tools.WorkspaceDir = wsDir
+	cfg.Sandbox.AllowedPaths = []string{rwDir}
+	cfg.Sandbox.ReadOnlyPaths = []string{roDir}
+	cfg.Sandbox.Shell = "off"
+	cfg.UI.Style = "default"
+	cfg.Session.StorageDir = filepath.Join(t.TempDir(), "sessions")
+	cfg.Audit.Enabled = false
+
+	w, err := Open(context.Background(), cfg, Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = w.Close() })
+
+	assert.Equal(t, []tools.ExternalRoot{
+		{Dir: rwDir, Writable: true},
+		{Dir: roDir, Writable: false},
+	}, w.ExternalRoots())
+	inst := w.instructions()
+	assert.Contains(t, inst, "<external-directories>")
+	assert.Contains(t, inst, fmt.Sprintf(`<directory path=%q mode="rw" />`, rwDir))
+	assert.Contains(t, inst, fmt.Sprintf(`<directory path=%q mode="ro" />`, roDir))
 }

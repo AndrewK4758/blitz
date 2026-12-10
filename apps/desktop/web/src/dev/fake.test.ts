@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import path from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { config, workers, workspaces } from "../api";
 
@@ -86,5 +87,25 @@ describe("the fake service", () => {
     }
     ctl.abort();
     expect(got.slice(1).some((m) => (m as { tasks: unknown[] }).tasks.length === 0)).toBe(true);
+  });
+
+  it("manages workspace external directories, refuses blocked roots, and returns sandbox warnings", async () => {
+    const ws = path.posix.join("/w");
+    const extra = path.posix.join("/opt", "extra");
+    const sb = await workspaces.getSandbox({ workspace: ws });
+    expect(sb.warnings).toEqual([]);
+    const before = await workspaces.listExternalDirs({ workspace: ws });
+    expect(before.dirs.length).toBeGreaterThanOrEqual(1);
+    for (const blocked of [path.posix.sep, "C:\\", path.win32.join("C:\\Users\\me", ".ssh")]) {
+      await expect(workspaces.addExternalDir({ workspace: ws, path: blocked, mode: 1 })).rejects.toThrow("blocked by sandbox policy");
+    }
+    await expect(workspaces.updateExternalDir({ workspace: ws, path: before.dirs[0].path, mode: 2 })).rejects.toThrow("global entry is read-only");
+    const added = await workspaces.addExternalDir({ workspace: ws, path: extra, mode: 1 });
+    expect(added.reopened).toBe(true);
+    expect(added.dirs.some((d) => d.path === extra)).toBe(true);
+    const updated = await workspaces.updateExternalDir({ workspace: ws, path: extra, mode: 2 });
+    expect(updated.dirs.find((d) => d.path === extra)?.mode).toBe(2);
+    const removed = await workspaces.removeExternalDir({ workspace: ws, path: extra });
+    expect(removed.dirs.some((d) => d.path === extra)).toBe(false);
   });
 });

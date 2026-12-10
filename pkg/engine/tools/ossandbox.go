@@ -57,6 +57,9 @@ type OSSandboxSpec struct {
 	// one after another (a skill script box, one per run): the platform
 	// is probed once, and bubblewrap's blocked-path scan is reused.
 	shared *sharedSandbox
+	// setLimitWarning lets a platform wrapper register a read-only callback
+	// exposing tripped scan caps without altering nativeSandbox signatures.
+	setLimitWarning func(func() string)
 }
 
 // scanRoots returns the directories to walk for blocked-path discovery.
@@ -94,8 +97,9 @@ type OSSandbox struct {
 	wrapFn sandboxWrapper
 	// prepare readies a command's process where wrapping its argv can't
 	// (Windows' restricted token); nil when there's nothing to do.
-	prepare func(*exec.Cmd) (func(), error)
-	spec    OSSandboxSpec
+	prepare      func(*exec.Cmd) (func(), error)
+	limitWarning func() string
+	spec         OSSandboxSpec
 }
 
 // sandboxWrapper rewrites a command's argv to run it sandboxed. Getting
@@ -134,6 +138,10 @@ func NewOSSandbox(spec OSSandboxSpec) (*OSSandbox, error) {
 		s.reason = "disabled by configuration"
 		return s, nil
 	}
+	var limitFn func() string
+	if spec.setLimitWarning == nil {
+		spec.setLimitWarning = func(fn func() string) { limitFn = fn }
+	}
 	wrap, err := platformSandbox(spec)
 	if err != nil {
 		if spec.Mode == SandboxRequired {
@@ -142,8 +150,17 @@ func NewOSSandbox(spec OSSandboxSpec) (*OSSandbox, error) {
 		s.reason = err.Error()
 		return s, nil
 	}
-	s.active, s.wrapFn, s.prepare = true, wrap, platformPrepare(spec)
+	s.active, s.wrapFn, s.prepare, s.limitWarning = true, wrap, platformPrepare(spec), limitFn
 	return s, nil
+}
+
+// LimitWarning returns the active OS sandbox scan-limit warning when a scan cap
+// has been tripped during execution, or "" otherwise.
+func (s *OSSandbox) LimitWarning() string {
+	if s == nil || s.limitWarning == nil {
+		return ""
+	}
+	return s.limitWarning()
 }
 
 // Active reports whether shell commands run sandboxed.

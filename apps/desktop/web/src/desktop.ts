@@ -85,7 +85,7 @@ type AppMethods = {
   ReinstallCLI(): Promise<CLIInstall>;
   StopService(pid: number): Promise<void>;
   RestartService(pid: number): Promise<void>;
-  ChooseWorkspace(title: string): Promise<string>;
+  ChooseWorkspace(title: string, defaultPath?: string): Promise<string>;
   ChooseFile(title: string, defaultPath: string): Promise<string>;
   GetPrefs(): Promise<Prefs>;
   SavePrefs(p: Prefs): Promise<Prefs>;
@@ -350,9 +350,9 @@ export const appVersion = async () => (canCall("Version") ? app().Version() : "d
  * Asks for a folder to open as a workspace (a native dialog; in a browser,
  * a prompt); "" when cancelled.
  */
-export async function chooseWorkspace(): Promise<string> {
-  if (!canCall("ChooseWorkspace")) return window.prompt(t("desktop.choose.prompt")) ?? "";
-  return app().ChooseWorkspace(t("desktop.choose.title"));
+export async function chooseWorkspace(start = ""): Promise<string> {
+  if (!canCall("ChooseWorkspace")) return window.prompt(t("desktop.choose.prompt"), start) ?? "";
+  return start ? app().ChooseWorkspace(t("desktop.choose.title"), start) : app().ChooseWorkspace(t("desktop.choose.title"));
 }
 
 /** A file the user picks ("" when they don't), for a form's path field, the dialog opening in start ("" the system's choice); in a browser, typed. */

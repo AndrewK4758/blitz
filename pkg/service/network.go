@@ -21,6 +21,8 @@ import (
 	"errors"
 	"net"
 	"net/http"
+
+	"github.com/retail-cortex/blitz/pkg/service/server"
 )
 
 // Network is a listener other machines reach, beside the socket: for a
@@ -111,7 +113,7 @@ func (n *Network) guard(h http.Handler) http.Handler {
 				return
 			}
 		}
-		h.ServeHTTP(w, r)
+		h.ServeHTTP(w, r.WithContext(server.WithCaller(r.Context(), c.ID)))
 	})
 }
 

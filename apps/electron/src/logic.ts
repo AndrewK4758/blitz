@@ -907,3 +907,27 @@ export function within(p: string, root: string, paths: { relative(from: string, 
   return rel === "" || (!rel.startsWith("..") && !paths.isAbsolute(rel));
 }
 
+/**
+ * Resolves an optional folder-dialog starting path: expands a leading ~ to
+ * home, keeps existing directories, maps existing files to their parent folder,
+ * and falls back to undefined when empty or missing.
+ */
+export async function resolveDialogDir(
+  raw: string,
+  home: string,
+  statKind: (p: string) => Promise<"dir" | "file" | "none">,
+  dirname: (p: string) => string,
+  join: (...parts: string[]) => string,
+): Promise<string | undefined> {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  let candidate = trimmed;
+  if (candidate === "~") candidate = home;
+  else if (candidate.startsWith("~/") || candidate.startsWith("~\\")) candidate = join(home, candidate.slice(2));
+  if (!candidate) return undefined;
+  const kind = await statKind(candidate);
+  if (kind === "dir") return candidate;
+  if (kind === "file") return dirname(candidate);
+  return undefined;
+}
+

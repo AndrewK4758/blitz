@@ -48,6 +48,9 @@ func nativeSandbox(spec OSSandboxSpec) (sandboxWrapper, error) {
 	if spec.shared != nil {
 		scan = spec.shared.blockedScan(spec) // and between the caller's sandboxes
 	}
+	if spec.setLimitWarning != nil {
+		spec.setLimitWarning(scan.LimitWarning)
+	}
 	roots := spec.scanRoots()
 	return func(ctx context.Context, argv []string) ([]string, error) {
 		files, dirs, err := scan.expandIn(ctx, roots) // a cold scan can take seconds

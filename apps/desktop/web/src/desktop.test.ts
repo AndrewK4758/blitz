@@ -177,11 +177,13 @@ describe("the Electron app's window", () => {
     expect(canCall("SandboxStatus")).toBe(false);
 
     expect(await chooseWorkspace()).toBe("/home/me/shop");
+    expect(await chooseWorkspace("/home/me/sub")).toBe("/home/me/shop");
     await openURL("https://example.com");
     expect(new TextDecoder().decode(await printPDF("<p>hi</p>", "Letter"))).toBe("%PDF-1.4");
     await toggleFullscreen();
-    expect(calls.map((c) => c.method)).toEqual(["ChooseWorkspace", "OpenURL", "PrintPDF", "ToggleFullscreen"]);
-    expect(calls[2].args).toEqual(["<p>hi</p>", "Letter"]);
+    expect(calls.map((c) => c.method)).toEqual(["ChooseWorkspace", "ChooseWorkspace", "OpenURL", "PrintPDF", "ToggleFullscreen"]);
+    expect(calls[1].args).toEqual(["Open a workspace", "/home/me/sub"]);
+    expect(calls[3].args).toEqual(["<p>hi</p>", "Letter"]);
 
     await openFolder("/home/me/shop");
     expect(fetched.at(-1)).toEqual({ url: "/host/OpenFolder", method: "POST", body: ["/home/me/shop"] });

@@ -147,7 +147,7 @@ func (h workspaceService) GetSandbox(ctx context.Context, r req[pb.GetSandboxReq
 	if err != nil {
 		return nil, err
 	}
-	return ok(&pb.GetSandboxResponse{Summary: w.SandboxSummary()})
+	return ok(&pb.GetSandboxResponse{Summary: w.SandboxSummary(), Warnings: w.SandboxWarnings()})
 }
 
 func (h workspaceService) GetProjectSettings(ctx context.Context, r req[pb.GetProjectSettingsRequest]) (*connect.Response[pb.GetProjectSettingsResponse], error) {
