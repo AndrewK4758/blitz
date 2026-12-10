@@ -172,6 +172,7 @@ export function EditorPane({
         userCss: prefs.markdown_css_light,
         read: (p) => files.readPreview({ workspace: model.dir, path: p }),
         externalRoots: externalRootsRef.current,
+        workspaceDir: model.dir,
         redraw: theme === "dark" ? drawForPrint : undefined,
       });
       const data = await printPDF(html, paperFor(navigator.language));

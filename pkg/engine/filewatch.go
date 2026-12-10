@@ -322,11 +322,15 @@ func cleanExtSlash(p string) string {
 }
 
 func withinExtSlash(root, p string) bool {
-	if p == root {
-		return true
+	fold := goruntime.GOOS == "windows" || goruntime.GOOS == "darwin" || (len(root) >= 2 && root[1] == ':')
+	if len(p) == len(root) {
+		if fold {
+			return strings.EqualFold(p, root)
+		}
+		return p == root
 	}
 	if len(p) > len(root) && p[len(root)] == '/' {
-		if goruntime.GOOS == "windows" || goruntime.GOOS == "darwin" || (len(root) >= 2 && root[1] == ':') {
+		if fold {
 			return strings.EqualFold(p[:len(root)], root)
 		}
 		return p[:len(root)] == root

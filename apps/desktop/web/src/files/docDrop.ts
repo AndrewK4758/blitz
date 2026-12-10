@@ -23,7 +23,7 @@ import { files } from "../api";
 import { droppedPaths } from "../desktop";
 import { FileKind } from "../gen/blitz/v1/file_pb";
 import { keepBoth, uploadFile, type UploadClient } from "./upload";
-import { isWithinRoot, normalizeSlash, relInRoot, rootOf, type ExternalRootInfo } from "./roots";
+import { isAbsPath, isWithinRoot, normalizeSlash, relInRoot, rootOf, type ExternalRootInfo } from "./roots";
 import { dragType, joinPath, parentOf } from "./tree";
 
 /** The picture file extensions an image can be made of. */
@@ -36,12 +36,13 @@ export function isImagePath(path: string): boolean {
 }
 
 /** The link from the document at docPath to target (bounded within owning root, or canonical across roots). */
-export function relativeLink(docPath: string, target: string, externalRoots: readonly (string | ExternalRootInfo)[] = []): string {
+export function relativeLink(docPath: string, target: string, externalRoots: readonly (string | ExternalRootInfo)[] = [], workspaceDir = ""): string {
   const docRoot = rootOf(docPath, externalRoots);
   const tgtRoot = rootOf(target, externalRoots);
   if (docRoot !== tgtRoot) {
-    const nt = normalizeSlash(target);
-    return nt.split("/").map((s, i) => (i === 0 && /^[A-Za-z]:$/.test(s) ? s : encodeURIComponent(s))).join("/");
+    const cleanTarget = normalizeSlash(target);
+    const full = tgtRoot === null && !isAbsPath(target) && workspaceDir ? joinPath(normalizeSlash(workspaceDir), cleanTarget) : cleanTarget;
+    return full.split("/").map((s, i) => (i === 0 && /^[A-Za-z]:$/.test(s) ? s : encodeURIComponent(s))).join("/");
   }
   const fromDoc = docRoot ? relInRoot(docPath, docRoot) : docPath;
   const toTarget = tgtRoot ? relInRoot(target, tgtRoot) : target;
@@ -169,7 +170,9 @@ export async function insertsFor(
   }
   return [...linked, ...saved].map((p) => {
     const name = p.split("/").pop() ?? p;
-    return isImagePath(p) ? { kind: "image", src: relativeLink(docPath, p, externalRoots), text: altText(name) } : { kind: "link", src: relativeLink(docPath, p, externalRoots), text: name };
+    return isImagePath(p)
+      ? { kind: "image", src: relativeLink(docPath, p, externalRoots, dir), text: altText(name) }
+      : { kind: "link", src: relativeLink(docPath, p, externalRoots, dir), text: name };
   });
 }
 

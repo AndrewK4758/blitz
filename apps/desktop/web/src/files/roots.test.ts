@@ -25,6 +25,7 @@ import {
   filterNonNestedRoots,
   isAbsPath,
   isExternalRootHeader,
+  isMountedExternalRoot,
   isReadOnlyRoot,
   isWithinRoot,
   normalizeSlash,
@@ -33,8 +34,10 @@ import {
   sameRoot,
   tabBreadcrumbs,
   topLevelExternalRoots,
+  topLevelRootPaths,
   type ExternalRootInfo,
 } from "./roots";
+import { findEntry } from "./shelfTypes";
 import { ancestors, emptyTree, moveTarget, parentOf, problemsUp, pruneRemovedRoots, setExpanded, shownFolders, withChildren } from "./tree";
 
 const folder = (p: string) => create(FileEntrySchema, { path: p, name: path.posix.basename(p), kind: FileKind.FOLDER });
@@ -184,5 +187,53 @@ describe("multi-root tree and parseFileRef", () => {
       { path: extRO, readOnly: true },
       { path: winExt, readOnly: false },
     ]);
+  });
+
+  it("keeps nested external roots navigable, non-duplicated, and boundary-guarded", () => {
+    const extBase = path.posix.join("/ext", "base");
+    const extNestedRO = path.posix.join(extBase, "ro");
+    const extNestedRW = path.posix.join(extBase, "sub");
+    const nestedRoots: ExternalRootInfo[] = [
+      { path: extBase, readOnly: false },
+      { path: extNestedRO, readOnly: true },
+      { path: extNestedRW, readOnly: false },
+    ];
+
+    expect(topLevelRootPaths(nestedRoots)).toEqual([extBase]);
+    expect(isExternalRootHeader(extBase, nestedRoots)).toBe(true);
+    expect(isExternalRootHeader(extNestedRO, nestedRoots)).toBe(false);
+    expect(isMountedExternalRoot(extBase, nestedRoots)).toBe(true);
+    expect(isMountedExternalRoot(extNestedRO, nestedRoots)).toBe(true);
+    expect(isMountedExternalRoot(path.posix.join(extNestedRO, "secret.txt"), nestedRoots)).toBe(false);
+
+    expect(parentOf(extBase, nestedRoots)).toBe("");
+    expect(parentOf(extNestedRO, nestedRoots)).toBe(extBase);
+    expect(parentOf(extNestedRW, nestedRoots)).toBe(extBase);
+    expect(ancestors(path.posix.join(extNestedRO, "secret.txt"), nestedRoots)).toEqual([extBase, extNestedRO]);
+    expect(ancestors(extNestedRO, nestedRoots)).toEqual([extBase]);
+
+    expect(tabBreadcrumbs(path.posix.join(extNestedRO, "secret.txt"), nestedRoots)).toEqual([
+      { label: "base", path: extBase, title: extBase },
+      { label: "ro", path: extNestedRO },
+      { label: "secret.txt", path: path.posix.join(extNestedRO, "secret.txt") },
+    ]);
+
+    let tree = withChildren(emptyTree, extBase, [folder(extNestedRO), folder(extNestedRW), file(path.posix.join(extBase, "a.txt"))]);
+    tree = withChildren(tree, extNestedRO, [file(path.posix.join(extNestedRO, "secret.txt"))]);
+    tree = setExpanded(setExpanded(tree, extBase, true), extNestedRO, true);
+    expect(findEntry(tree, extBase, nestedRoots)?.path).toBe(extBase);
+    expect(findEntry(tree, extNestedRO, nestedRoots)?.path).toBe(extNestedRO);
+    expect(findEntry(tree, extNestedRW, nestedRoots)?.path).toBe(extNestedRW);
+    expect(shownFolders(tree, nestedRoots)).toEqual(["", extBase, extNestedRO]);
+
+    // Collapsing the top-level parent hides the nested root from active watch folders.
+    const collapsed = setExpanded(tree, extBase, false);
+    expect(shownFolders(collapsed, nestedRoots)).toEqual([""]);
+
+    // Moves within a nested RW root work; moving a mounted root or crossing root boundaries is blocked.
+    const nestedDir = path.posix.join(extNestedRW, "dir");
+    expect(moveTarget(path.posix.join(extNestedRW, "note.txt"), nestedDir, nestedRoots)).toBe(path.posix.join(nestedDir, "note.txt"));
+    expect(moveTarget(extNestedRW, extBase, nestedRoots)).toBeNull();
+    expect(moveTarget(path.posix.join(extBase, "a.txt"), extNestedRW, nestedRoots)).toBeNull();
   });
 });

@@ -20,7 +20,7 @@ import { message } from "../errors";
 import { GitAction, type FileEntry } from "../gen/blitz/v1/file_pb";
 import { gitKeys } from "./gitMenu";
 import { t, tn } from "../i18n";
-import { isAbsPath, isExternalRootHeader, sameRoot, type ExternalRootInfo } from "./roots";
+import { isAbsPath, isMountedExternalRoot, sameRoot, type ExternalRootInfo } from "./roots";
 import { findEntry, type Naming } from "./shelfTypes";
 import {
   copyName,
@@ -113,7 +113,7 @@ export function useFilesShelfActions({
     if (!n || readOnly || !(n.kind === "rename" ? validName(name) : validNewName(name))) return;
     try {
       if (n.kind === "rename") {
-        if (isExternalRootHeader(n.path, externalRoots) || isPathLocked(n.path)) return;
+        if (isMountedExternalRoot(n.path, externalRoots) || isPathLocked(n.path)) return;
         const parent = parentOf(n.path, externalRoots);
         const to = joinPath(parent, name.trim());
         if (to === n.path) return;
@@ -143,7 +143,7 @@ export function useFilesShelfActions({
 
   const remove = async (paths: string[]) => {
     if (readOnly) return;
-    const writable = topmost(paths).filter((p) => !isExternalRootHeader(p, externalRoots) && !isPathLocked(p));
+    const writable = topmost(paths).filter((p) => !isMountedExternalRoot(p, externalRoots) && !isPathLocked(p));
     if (writable.length === 0) return;
     const gone: { path: string; id: string }[] = [];
     try {
@@ -176,7 +176,7 @@ export function useFilesShelfActions({
 
   const paste = async (into = targetFolder()) => {
     if (!clip || readOnly || isPathReadOnly(into)) return;
-    const sources = topmost(clip.paths).filter((from) => !isExternalRootHeader(from, externalRoots));
+    const sources = topmost(clip.paths).filter((from) => !isMountedExternalRoot(from, externalRoots));
     if (sources.length === 0) return;
     if (clip.cut && sources.some((from) => !sameRoot(from, into, externalRoots))) {
       snack(t("desktop.files.cross_root_move_unsupported"), { error: true });
@@ -225,7 +225,7 @@ export function useFilesShelfActions({
     try {
       const done: string[] = [];
       for (const from of topmost(paths)) {
-        if (isExternalRootHeader(from, externalRoots)) continue;
+        if (isMountedExternalRoot(from, externalRoots)) continue;
         const folder = parentOf(from, externalRoots);
         if (isPathReadOnly(folder)) continue;
         const listing = await files.listDir({ workspace: dir, path: folder, showHidden: true, limit: 0 });

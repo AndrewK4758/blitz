@@ -49,6 +49,8 @@ func (w *Workspace) RenderDocx(docPath, md string, diagrams map[string]Diagram) 
 		}
 		extRoot = w.files().UserRootDir(osPath)
 	}
+	primaryDir := w.files().Dir()
+	extRoots := w.files().ExternalRootDirs()
 	return docx.Render([]byte(md), docx.Options{
 		PageSize: mdpdf.PageSizeFor(w.cfg.PDF.PageSize),
 		Diagram: func(_, source string) ([]byte, int, bool) {
@@ -56,9 +58,9 @@ func (w *Workspace) RenderDocx(docPath, md string, diagrams map[string]Diagram) 
 			return d.PNG, d.Width, ok && len(d.PNG) > 0
 		},
 		// Pictures resolve as the preview resolves them (encoded paths,
-		// "/" for the owning root's top).
+		// "/" for the owning root's top, or canonical root-anchored paths across roots).
 		ReadImage: func(dest string) ([]byte, error) {
-			local, ok := markdown.LocalPathInRoot(dest, slash, extRoot)
+			local, ok := markdown.LocalPathInRoots(dest, slash, extRoot, primaryDir, extRoots)
 			if !ok {
 				return nil, fmt.Errorf("%w: %s", ErrBadPath, dest)
 			}

@@ -887,7 +887,7 @@ function ImageEditor({ editor, state, dir, path, externalRoots, onClose }: { edi
     };
   }, [dir, query]);
   const choose = (p: string) => {
-    setSrc(relativeLink(path, p, externalRoots));
+    setSrc(relativeLink(path, p, externalRoots, dir));
     if (!alt.trim()) setAlt(altText(p));
   };
   // A picture from the computer: saved beside the document, then chosen.
@@ -942,7 +942,7 @@ function ImageEditor({ editor, state, dir, path, externalRoots, onClose }: { edi
       />
       <div className="visual-image-grid" role="listbox" aria-label={t("desktop.visual.image_find")}>
         {found?.map((p) => (
-          <button key={p} type="button" role="option" aria-selected={relativeLink(path, p, externalRoots) === src.trim()} className={`visual-image-tile ${relativeLink(path, p, externalRoots) === src.trim() ? "selected" : ""}`} title={p} onClick={() => choose(p)}>
+          <button key={p} type="button" role="option" aria-selected={relativeLink(path, p, externalRoots, dir) === src.trim()} className={`visual-image-tile ${relativeLink(path, p, externalRoots, dir) === src.trim() ? "selected" : ""}`} title={p} onClick={() => choose(p)}>
             <Thumbnail dir={dir} path={p} externalRoots={externalRoots} />
             <span className="ellipsis t-body-sm">{p.split("/").pop()}</span>
           </button>

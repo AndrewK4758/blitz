@@ -318,7 +318,7 @@ func (x *Index) Sync(ctx context.Context, docs []DocInput) error {
 			}
 			continue
 		}
-		if prevHash, ok := existing[k]; ok && prevHash == d.Hash {
+		if prevHash, ok := existing[k]; ok && prevHash == docStoredHash(d) {
 			continue
 		}
 		toPut = append(toPut, d)
@@ -613,7 +613,7 @@ func (x *Index) purgeRemovedExternalRoots() error {
 			idRows.Close()
 			return err
 		}
-		if r := extRootFromID(id); r != "" && !inAnyExtRoot(r, x.extRoots) {
+		if r := extRootFromID(id); r != "" && !hasExactExtRoot(r, x.extRoots) {
 			removedIDs = append(removedIDs, id)
 		}
 	}
@@ -670,7 +670,7 @@ func (x *Index) purgeRemovedExternalRoots() error {
 func insertDocTx(ctx context.Context, tx *sql.Tx, d DocInput, nodes []Node, edges []Edge, now int64) error {
 	if _, err := tx.ExecContext(ctx,
 		`INSERT OR REPLACE INTO graph_docs(source, ref, hash, updated) VALUES(?, ?, ?, ?)`,
-		d.Source, d.Ref, d.Hash, now,
+		d.Source, d.Ref, docStoredHash(d), now,
 	); err != nil {
 		return err
 	}

@@ -79,9 +79,16 @@ describe("pictureURL", () => {
       throw new Error("no such file");
     };
     const extRoots = [{ path: extPosix, readOnly: true }];
+    const wsPosix = path.posix.join("/ws", "app");
     const docPath = path.posix.join(extPosix, "notes", "week1.md");
-    expect(await pictureURL("../img/chart.png", docPath, extRead, extRoots)).toBe("data:image/png;base64,AQID");
-    expect(await pictureURL("../../outside.png", docPath, extRead, extRoots)).toBe("");
+    expect(await pictureURL("../img/chart.png", docPath, extRead, extRoots, wsPosix)).toBe("data:image/png;base64,AQID");
+    expect(await pictureURL("../../outside.png", docPath, extRead, extRoots, wsPosix)).toBe("");
+
+    const mixedRead: ReadPicture = async (p) => {
+      if (p === "images/logo.png") return { mime: "image/png", data: new Uint8Array([4, 5, 6]) };
+      throw new Error("no such file");
+    };
+    expect(await pictureURL(path.posix.join(wsPosix, "images", "logo.png"), docPath, mixedRead, extRoots, wsPosix)).toBe("data:image/png;base64,BAUG");
   });
 });
 

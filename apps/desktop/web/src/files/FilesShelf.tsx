@@ -44,6 +44,7 @@ import {
   absolutePath,
   filterNonNestedRoots,
   isAbsPath,
+  isMountedExternalRoot,
   isReadOnlyRoot,
   isWithinRoot,
   normalizeSlash,
@@ -174,13 +175,17 @@ export function FilesShelf({
       if (!p) return false;
       if (isReadOnlyRoot(p, externalRootsRef.current)) return true;
       if (findEntry(treeRef.current, p, externalRootsRef.current)?.readOnly) return true;
-      return ancestors(p, externalRootsRef.current).some((a) => Boolean(findEntry(treeRef.current, a, externalRootsRef.current)?.readOnly));
+      const ownRoot = rootOf(p, externalRootsRef.current);
+      return ancestors(p, externalRootsRef.current).some(
+        (a) => (!ownRoot || isWithinRoot(a, ownRoot)) && Boolean(findEntry(treeRef.current, a, externalRootsRef.current)?.readOnly),
+      );
     },
     [readOnly],
   );
   const isPathLocked = useCallback(
     (p: string): boolean => {
       if (isPathReadOnly(p)) return true;
+      if (isMountedExternalRoot(p, externalRootsRef.current)) return true;
       const np = normalizeSlash(p);
       if (
         externalRootsRef.current.some(

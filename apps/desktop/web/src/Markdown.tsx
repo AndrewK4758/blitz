@@ -108,7 +108,7 @@ async function openPath(dir: string, to: Extract<LinkTarget, { kind: "path" }>, 
  * a workspace path in the editor or the tree; fail says why not.
  */
 export function followLink(href: string, doc: { dir: string; path: string; externalRoots?: readonly ExternalRootInfo[] }, el: Element, fail: (message: string) => void) {
-  follow(resolveLink(href, doc.path, doc.externalRoots), href, doc, doc.dir, el, fail, doc.externalRoots);
+  follow(resolveLink(href, doc.path, doc.externalRoots, doc.dir), href, doc, doc.dir, el, fail, doc.externalRoots);
 }
 
 function follow(to: LinkTarget, href: string, doc: { path: string } | null, dir: string | undefined, el: Element, fail: (message: string) => void, externalRoots?: readonly ExternalRootInfo[]) {
@@ -150,8 +150,8 @@ function Link({ href, children }: { href?: string; children?: ReactNode }) {
   if (!href) return <>{children}</>;
   if (docs) return <DocsLink docs={docs} href={href}>{children}</DocsLink>;
   const externalRoots = doc?.externalRoots ?? links?.externalRoots ?? [];
-  let to = resolveLink(href, doc ? doc.path : null, externalRoots);
   const dir = doc?.dir ?? links?.dir;
+  let to = resolveLink(href, doc ? doc.path : null, externalRoots, dir ?? "");
   // In the chat, only paths to files the workspace has are links to them.
   if (to.kind === "path" && !doc && !(links?.known.has(to.path) || (to.folder && to.path))) to = { kind: "url", href };
   if (to.kind === "anchor" && !doc) to = { kind: "url", href };

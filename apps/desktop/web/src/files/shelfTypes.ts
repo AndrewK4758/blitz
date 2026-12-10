@@ -24,7 +24,7 @@ import {
   mdiUndoVariant,
 } from "@mdi/js";
 import { FileEntrySchema, FileKind, GitAction, type FileEntry } from "../gen/blitz/v1/file_pb";
-import { displayRootName, isExternalRootHeader, type ExternalRootInfo } from "./roots";
+import { displayRootName, isExternalRootHeader, topLevelExternalRoots, type ExternalRootInfo } from "./roots";
 import { parentOf, type Tree } from "./tree";
 import type { DropItem } from "./upload";
 
@@ -88,7 +88,7 @@ export function externalRootEntry(r: ExternalRootInfo): FileEntry {
 
 /** Looks up a file entry in the loaded tree by its workspace-relative or external path. */
 export function findEntry(tree: Tree, path: string, externalRoots: readonly ExternalRootInfo[] = []): FileEntry | undefined {
-  const rootMatch = externalRoots.find((r) => isExternalRootHeader(path, [r]));
+  const rootMatch = topLevelExternalRoots(externalRoots).find((r) => isExternalRootHeader(path, [r]));
   if (rootMatch) return externalRootEntry(rootMatch);
   return tree.children.get(parentOf(path, externalRoots))?.find((e) => e.path === path);
 }

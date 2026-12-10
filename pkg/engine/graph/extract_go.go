@@ -232,7 +232,7 @@ func extractGo(d DocInput) ([]Node, []Edge) {
 					continue
 				}
 				seenSpecs[specID] = true
-				specNodeID := "spec:" + specID
+				specNodeID := scopedID("spec:", d.RootDir, specID)
 				nodes = append(nodes, Node{
 					ID:     specNodeID,
 					Label:  specID,

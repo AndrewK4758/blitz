@@ -58,6 +58,30 @@ describe("resolveLink", () => {
   ])("%s", (_name, href, doc, want) => {
     expect(resolveLink(href, doc, extRoots)).toEqual(want);
   });
+
+  it("resolves primary workspace paths from external docs when workspaceDir is given while preserving root-relative links", () => {
+    const wsPosix = path.posix.join("/ws", "app");
+    const wsWin = path.posix.join("C:", "ws", "app");
+    expect(resolveLink(path.posix.join(wsPosix, "images", "logo.png"), posixDoc, extRoots, wsPosix)).toEqual({
+      kind: "path",
+      path: "images/logo.png",
+      folder: false,
+    });
+    expect(resolveLink(path.posix.join(wsWin, "docs", "note.md#intro"), posixDoc, extRoots, wsWin)).toEqual({
+      kind: "path",
+      path: "docs/note.md",
+      folder: false,
+      anchor: "intro",
+    });
+    expect(resolveLink(`${wsPosix}/../../secret.txt`, posixDoc, extRoots, wsPosix)).toEqual({
+      kind: "outside",
+    });
+    expect(resolveLink("/img/a.png", posixDoc, extRoots, wsPosix)).toEqual({
+      kind: "path",
+      path: path.posix.join(extPosix, "img", "a.png"),
+      folder: false,
+    });
+  });
 });
 
 describe("slug", () => {

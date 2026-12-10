@@ -101,7 +101,7 @@ func extractSpecIDsFromLine(d DocInput, sourceID, line string, seenSpecs map[str
 			continue
 		}
 		seenSpecs[specID] = true
-		specNodeID := "spec:" + specID
+		specNodeID := scopedID("spec:", d.RootDir, specID)
 		*nodes = append(*nodes, Node{
 			ID:     specNodeID,
 			Label:  specID,

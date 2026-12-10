@@ -73,6 +73,11 @@ describe("pictures", () => {
       kind: "file",
       path: path.posix.join(extWinSlash, "docs", "pics", "shot.png"),
     });
+    const wsPosix = path.posix.join("/ws", "app");
+    expect(pictureSource(path.posix.join(wsPosix, "images", "logo.png"), posixGuide, extRoots, wsPosix)).toEqual({
+      kind: "file",
+      path: "images/logo.png",
+    });
   });
 
   it.each([

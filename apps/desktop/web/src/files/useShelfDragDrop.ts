@@ -20,7 +20,7 @@ import { canCall, dragOut, droppedPaths, trashDropped } from "../desktop";
 import { message } from "../errors";
 import type { FileEntry } from "../gen/blitz/v1/file_pb";
 import { t, tn } from "../i18n";
-import { isExternalRootHeader, type ExternalRootInfo } from "./roots";
+import { isMountedExternalRoot, type ExternalRootInfo } from "./roots";
 import { dragOpenMs, findEntry, slashes, type Incoming } from "./shelfTypes";
 import { dragType, isFolder, joinPath, moveTarget, parentOf, setExpanded, topmost, treeDrag, type Tree } from "./tree";
 import { dropEntries, importDrop, readDrop, type OnConflict } from "./upload";
@@ -82,7 +82,7 @@ export function useShelfDragDrop({
     from.length > 0 &&
     !readOnly &&
     !isPathReadOnly(into) &&
-    from.every((p) => !isExternalRootHeader(p, externalRoots) && !isPathLocked(p) && moveTarget(p, into, externalRoots) !== null);
+    from.every((p) => !isMountedExternalRoot(p, externalRoots) && !isPathLocked(p) && moveTarget(p, into, externalRoots) !== null);
   const [dropInto, setDropInto] = useState<string | null>(null);
   const openTimer = useRef<{ path: string; id: number } | null>(null);
   const stopOpenTimer = () => {
@@ -117,7 +117,7 @@ export function useShelfDragDrop({
     const moved: string[] = [];
     try {
       for (const from of topmost(paths)) {
-        if (isExternalRootHeader(from, externalRoots) || isPathLocked(from)) continue;
+        if (isMountedExternalRoot(from, externalRoots) || isPathLocked(from)) continue;
         const to = moveTarget(from, into, externalRoots);
         if (to === null) continue;
         await files.renameFile({ workspace: dir, from, to });
@@ -244,7 +244,7 @@ export function useShelfDragDrop({
   };
 
   const startRowDrag = (ev: React.DragEvent, path: string) => {
-    if (isExternalRootHeader(path, externalRoots) || isPathLocked(path)) {
+    if (isMountedExternalRoot(path, externalRoots) || isPathLocked(path)) {
       ev.preventDefault();
       return;
     }

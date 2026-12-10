@@ -114,6 +114,25 @@ func TestLocalPathInRoot(t *testing.T) {
 	}
 }
 
+func TestLocalPathInRootsCrossRoot(t *testing.T) {
+	extRoots := []string{"/ext/repo", "C:/ext/win"}
+	for _, tt := range []struct {
+		name, dest, doc, own, primary, want string
+		ok                                  bool
+	}{
+		{"ext doc to primary file", "/ws/app/images/logo.png", "/ext/repo/guide.md", "/ext/repo", "/ws/app", "images/logo.png", true},
+		{"ext doc root-relative stays in ext", "/images/logo.png", "/ext/repo/guide.md", "/ext/repo", "/ws/app", "/ext/repo/images/logo.png", true},
+		{"primary doc to ext file", "/ext/repo/docs/diagram.png", "guide.md", "", "/ws/app", "/ext/repo/docs/diagram.png", true},
+		{"ext doc to win primary file", `C:\ws\app\img\pic.png`, "/ext/repo/guide.md", "/ext/repo", "C:/ws/app", "img/pic.png", true},
+		{"escape primary rejected", "/ws/app/../secret.png", "/ext/repo/guide.md", "/ext/repo", "/ws/app", "", false},
+		{"unmounted drive rejected", "D:/secret/a.png", "/ext/repo/guide.md", "/ext/repo", "/ws/app", "", false},
+	} {
+		got, ok := LocalPathInRoots(tt.dest, tt.doc, tt.own, tt.primary, extRoots)
+		assert.Equal(t, tt.ok, ok, tt.name)
+		assert.Equal(t, tt.want, got, tt.name)
+	}
+}
+
 func TestHTMLPicture(t *testing.T) {
 	p, ok := HTMLPicture(`<img src="figs/plot.png" width="300" alt="A &amp; B">`)
 	assert.True(t, ok)

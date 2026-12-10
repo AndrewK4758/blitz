@@ -171,8 +171,10 @@ func newExportTool(ws *Workspace, hooks *Hooks, f exportFormat) (tool.Tool, erro
 			// blocked path.
 			docPath := filepath.ToSlash(cmp.Or(src, rel))
 			extRoot := ws.UserRootDir(docPath)
+			primaryDir := ws.Dir()
+			extRoots := ws.ExternalRootDirs()
 			doc, size, pages, err := f.render(data, func(dest string) ([]byte, error) {
-				local, ok := markdown.LocalPathInRoot(dest, docPath, extRoot)
+				local, ok := markdown.LocalPathInRoots(dest, docPath, extRoot, primaryDir, extRoots)
 				if !ok {
 					return nil, fmt.Errorf("%s: not in the workspace", dest)
 				}

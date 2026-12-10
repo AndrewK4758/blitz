@@ -78,8 +78,14 @@ export type ReadPicture = (path: string) => Promise<{ mime: string; data: Uint8A
  * written, a workspace file inline as a data URL, or "" when it can't be
  * shown (outside the workspace, unreadable).
  */
-export async function pictureURL(src: string, docPath: string, read: ReadPicture, externalRoots: readonly (string | ExternalRootInfo)[] = []): Promise<string> {
-  const to = resolveLink(src, docPath, externalRoots);
+export async function pictureURL(
+  src: string,
+  docPath: string,
+  read: ReadPicture,
+  externalRoots: readonly (string | ExternalRootInfo)[] = [],
+  workspaceDir = "",
+): Promise<string> {
+  const to = resolveLink(src, docPath, externalRoots, workspaceDir);
   if (to.kind === "url") return /^(https?|data):/i.test(to.href) ? to.href : "";
   if (to.kind !== "path" || to.folder) return "";
   try {
@@ -153,6 +159,7 @@ export async function printablePage(o: {
   userCss: string;
   read: ReadPicture;
   externalRoots?: readonly (string | ExternalRootInfo)[];
+  workspaceDir?: string;
   redraw?: (source: string) => Promise<string>;
   fetchFont?: FetchFont;
 }): Promise<string> {
@@ -171,7 +178,7 @@ export async function printablePage(o: {
     }
   }
   for (const el of Array.from(copy.querySelectorAll<HTMLElement>(".md-image"))) {
-    const url = await pictureURL(el.dataset.src ?? "", o.docPath, o.read, o.externalRoots);
+    const url = await pictureURL(el.dataset.src ?? "", o.docPath, o.read, o.externalRoots, o.workspaceDir);
     if (!url) continue;
     const img = copy.ownerDocument.createElement("img");
     img.src = url;

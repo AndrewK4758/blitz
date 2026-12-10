@@ -91,13 +91,23 @@ export function relInRoot(p: string, root: string): string {
   return np.length <= nr.length ? "" : np.slice(nr.length + 1);
 }
 
-/** Whether p is the top-level directory path of any mounted external root. */
-export function isExternalRootHeader(p: string, roots: readonly (string | ExternalRootInfo)[]): boolean {
+/** Normalized paths of top-level external roots (not nested beneath another mounted external root). */
+export function topLevelRootPaths(roots: readonly (string | ExternalRootInfo)[]): string[] {
+  return topLevelExternalRoots(roots.map((r) => ({ path: rootPathOf(r) }))).map((r) => r.path);
+}
+
+/** Whether p is the root directory path of any configured external root (including nested roots). */
+export function isMountedExternalRoot(p: string, roots: readonly (string | ExternalRootInfo)[]): boolean {
   const np = normalizeSlash(p);
   return roots.some((r) => {
     const nr = rootPathOf(r);
     return nr !== "" && (hasDrive(np) || hasDrive(nr) ? np.toLowerCase() === nr.toLowerCase() : np === nr);
   });
+}
+
+/** Whether p is the top-level directory path of a top-level mounted external root header. */
+export function isExternalRootHeader(p: string, roots: readonly (string | ExternalRootInfo)[]): boolean {
+  return isMountedExternalRoot(p, topLevelRootPaths(roots));
 }
 
 /** Whether p lives inside a read-only external root (longest match wins). */
@@ -168,7 +178,7 @@ function joinRootAndRel(root: string, rel: string): string {
 export function tabBreadcrumbs(path: string, externalRoots: readonly (string | ExternalRootInfo)[] = []): BreadcrumbPart[] {
   if (!path) return [];
   const norm = isAbsPath(path) ? normalizeSlash(path) : path;
-  const extRoot = rootOf(norm, externalRoots);
+  const extRoot = rootOf(norm, topLevelRootPaths(externalRoots));
   if (extRoot) {
     const out: BreadcrumbPart[] = [{ label: displayRootName(extRoot), path: extRoot, title: extRoot }];
     const rel = relInRoot(norm, extRoot);

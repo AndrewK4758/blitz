@@ -182,7 +182,7 @@ func extractNotebook(d DocInput) ([]Node, []Edge) {
 				continue
 			}
 			if n.Kind == KindSpec {
-				specID := strings.TrimPrefix(n.ID, "spec:")
+				specID := n.Label
 				if seenSpecs[specID] {
 					continue
 				}

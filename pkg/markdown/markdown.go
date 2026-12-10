@@ -121,10 +121,7 @@ func LocalPath(dest, docPath string) (rel string, ok bool) {
 	return LocalPathInRoot(dest, docPath, "")
 }
 
-// LocalPathInRoot resolves dest written inside docPath within owning external
-// root (or "" for primary workspace-relative documents), confining traversal
-// inside root and supporting Windows drive prefixes without scheme confusion.
-func LocalPathInRoot(dest, docPath, root string) (rel string, ok bool) {
+func cleanDest(dest string) (string, bool) {
 	d := strings.TrimSpace(dest)
 	if d == "" || strings.HasPrefix(d, "#") || strings.HasPrefix(d, "//") || strings.HasPrefix(d, `\\`) {
 		return "", false
@@ -138,11 +135,52 @@ func LocalPathInRoot(dest, docPath, root string) (rel string, ok bool) {
 	if u, err := url.PathUnescape(d); err == nil {
 		d = u
 	}
-	if hasWindowsDrivePrefix(d) {
-		d = strings.ReplaceAll(d, "\\", "/")
+	if hasWindowsDrivePrefix(d) || strings.HasPrefix(d, "/") {
+		d = strings.ReplaceAll(d, `\`, "/")
+	}
+	return d, d != ""
+}
+
+func cleanRootDir(root string) string {
+	r := strings.ReplaceAll(strings.TrimSpace(root), `\`, "/")
+	if r == "/" {
+		return ""
+	}
+	if len(r) == 3 && hasWindowsDrivePrefix(r) {
+		return r
+	}
+	return strings.TrimRight(r, "/")
+}
+
+func walkRelSegments(parts []string, rel string) (string, bool) {
+	for _, p := range strings.Split(rel, "/") {
+		switch p {
+		case "", ".":
+		case "..":
+			if len(parts) == 0 {
+				return "", false
+			}
+			parts = parts[:len(parts)-1]
+		default:
+			parts = append(parts, p)
+		}
+	}
+	if len(parts) == 0 {
+		return "", false
+	}
+	return strings.Join(parts, "/"), true
+}
+
+// LocalPathInRoot resolves dest written inside docPath within owning external
+// root (or "" for primary workspace-relative documents), confining traversal
+// inside root and supporting Windows drive prefixes without scheme confusion.
+func LocalPathInRoot(dest, docPath, root string) (rel string, ok bool) {
+	d, ok := cleanDest(dest)
+	if !ok {
+		return "", false
 	}
 
-	r := strings.TrimRight(strings.ReplaceAll(root, "\\", "/"), "/")
+	r := cleanRootDir(root)
 	doc := strings.ReplaceAll(docPath, "\\", "/")
 	var relDoc string
 	if r != "" {
@@ -176,26 +214,63 @@ func LocalPathInRoot(dest, docPath, root string) (rel string, ok bool) {
 		}
 	}
 
-	for _, p := range strings.Split(d, "/") {
-		switch p {
-		case "", ".":
-		case "..":
-			if len(parts) == 0 {
-				return "", false
-			}
-			parts = parts[:len(parts)-1]
-		default:
-			parts = append(parts, p)
-		}
-	}
-	if len(parts) == 0 {
+	joined, ok := walkRelSegments(parts, d)
+	if !ok {
 		return "", false
 	}
-	joined := strings.Join(parts, "/")
 	if r != "" {
-		return r + "/" + joined, true
+		return joinRootAndRel(r, joined), true
 	}
 	return joined, true
+}
+
+// LocalPathInRoots resolves dest written inside docPath against explicit
+// mounted workspace/external root paths first (for canonical cross-root paths),
+// falling back to LocalPathInRoot for paths relative to the owning root.
+func LocalPathInRoots(dest, docPath, owningRoot, primaryDir string, extRoots []string) (string, bool) {
+	d, ok := cleanDest(dest)
+	if !ok {
+		return "", false
+	}
+	if strings.HasPrefix(d, "/") || hasWindowsDrivePrefix(d) {
+		bestRoot, bestSub := "", ""
+		bestIsPrimary := false
+		consider := func(raw string, isPrimary bool) {
+			cand := cleanRootDir(raw)
+			if cand == "" {
+				return
+			}
+			if sub, in := trimRootPrefix(d, cand); in && sub != "" {
+				if bestRoot == "" || len(cand) > len(bestRoot) || (len(cand) == len(bestRoot) && !isPrimary && bestIsPrimary) {
+					bestRoot = cand
+					bestSub = sub
+					bestIsPrimary = isPrimary
+				}
+			}
+		}
+		consider(primaryDir, true)
+		for _, r := range extRoots {
+			consider(r, false)
+		}
+		if bestRoot != "" {
+			joined, wok := walkRelSegments(nil, bestSub)
+			if !wok {
+				return "", false
+			}
+			if bestIsPrimary {
+				return joined, true
+			}
+			return joinRootAndRel(bestRoot, joined), true
+		}
+	}
+	return LocalPathInRoot(dest, docPath, owningRoot)
+}
+
+func joinRootAndRel(root, rel string) string {
+	if len(root) == 3 && hasWindowsDrivePrefix(root) {
+		return root + rel
+	}
+	return root + "/" + rel
 }
 
 func hasWindowsDrivePrefix(s string) bool {

@@ -17,7 +17,7 @@
 import type { MutableRefObject } from "react";
 import type { FileEntry } from "../gen/blitz/v1/file_pb";
 import type { Naming } from "./shelfTypes";
-import { isExternalRootHeader, type ExternalRootInfo } from "./roots";
+import { isMountedExternalRoot, type ExternalRootInfo } from "./roots";
 import { isFolder, nextMatch, parentOf, rangeOf, type Row, type Tree } from "./tree";
 
 /** Dependencies needed to handle keyboard actions in the Files shelf tree. */
@@ -98,13 +98,13 @@ export function handleShelfKeyDown(ev: React.KeyboardEvent, ctx: ShelfKeyContext
       if (row) (isFolder(row) ? void toggle(row) : onOpen(row.path));
       break;
     case ev.key === "F2":
-      if (!readOnly && row && !isExternalRootHeader(row.path, externalRoots) && !isPathLocked(row.path)) {
+      if (!readOnly && row && !isMountedExternalRoot(row.path, externalRoots) && !isPathLocked(row.path)) {
         setNaming({ kind: "rename", path: row.path });
       }
       break;
     case ev.key === "Delete" || (ev.key === "Backspace" && ev.metaKey): {
       const sel = selection();
-      if (!readOnly && sel.length > 0 && sel.every((p) => !isExternalRootHeader(p, externalRoots) && !isPathLocked(p))) {
+      if (!readOnly && sel.length > 0 && sel.every((p) => !isMountedExternalRoot(p, externalRoots) && !isPathLocked(p))) {
         void remove(sel);
       }
       break;
@@ -115,14 +115,14 @@ export function handleShelfKeyDown(ev: React.KeyboardEvent, ctx: ShelfKeyContext
       if (!selected) setLead(shown[0].entry.path);
       break;
     case mod && ev.key.toLowerCase() === "c" && !ev.shiftKey: {
-      const sel = selection().filter((p) => !isExternalRootHeader(p, externalRoots));
+      const sel = selection().filter((p) => !isMountedExternalRoot(p, externalRoots));
       if (sel.length === 0) return;
       setClip({ paths: sel, cut: false });
       break;
     }
     case mod && ev.key.toLowerCase() === "x": {
       const sel = selection();
-      if (readOnly || sel.length === 0 || sel.some((p) => isExternalRootHeader(p, externalRoots) || isPathLocked(p))) return;
+      if (readOnly || sel.length === 0 || sel.some((p) => isMountedExternalRoot(p, externalRoots) || isPathLocked(p))) return;
       setClip({ paths: sel, cut: true });
       break;
     }
@@ -132,7 +132,7 @@ export function handleShelfKeyDown(ev: React.KeyboardEvent, ctx: ShelfKeyContext
       break;
     case mod && ev.key.toLowerCase() === "d": {
       const sel = selection();
-      if (readOnly || sel.length === 0 || sel.some((p) => isExternalRootHeader(p, externalRoots) || isPathReadOnly(parentOf(p, externalRoots)))) return;
+      if (readOnly || sel.length === 0 || sel.some((p) => isMountedExternalRoot(p, externalRoots) || isPathReadOnly(parentOf(p, externalRoots)))) return;
       void duplicate(sel);
       break;
     }

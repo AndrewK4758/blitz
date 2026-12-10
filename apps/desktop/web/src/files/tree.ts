@@ -18,7 +18,7 @@
 // loaded so far and which are open. Paths are workspace-relative with "/";
 // "" is the workspace itself.
 import { FileKind, type FileEntry } from "../gen/blitz/v1/file_pb";
-import { isAbsPath, isDriveRoot, isExternalRootHeader, normalizeSlash, relInRoot, rootOf, rootPathOf, sameRoot, type ExternalRootInfo } from "./roots";
+import { isAbsPath, isDriveRoot, isExternalRootHeader, isMountedExternalRoot, normalizeSlash, relInRoot, rootOf, sameRoot, topLevelRootPaths, type ExternalRootInfo } from "./roots";
 
 /** The tree's state: the folders loaded so far, and which are open. */
 export interface Tree {
@@ -289,8 +289,7 @@ export function shownFolders(tree: Tree, externalRoots: readonly (string | Exter
     }
   };
   visit("");
-  for (const r of externalRoots) {
-    const rp = rootPathOf(r);
+  for (const rp of topLevelRootPaths(externalRoots)) {
     if (tree.expanded.has(rp)) {
       out.push(rp);
       visit(rp);
@@ -306,7 +305,7 @@ export function shownFolders(tree: Tree, externalRoots: readonly (string | Exter
 export function moveTarget(path: string, into: string, externalRoots: readonly (string | ExternalRootInfo)[] = []): string | null {
   const np = isAbsPath(path) ? normalizeSlash(path) : path;
   const ni = isAbsPath(into) ? normalizeSlash(into) : into;
-  if (!np || isExternalRootHeader(np, externalRoots) || !sameRoot(np, ni, externalRoots) || ni === np || ni.startsWith(np + "/") || parentOf(np, externalRoots) === ni) {
+  if (!np || isMountedExternalRoot(np, externalRoots) || !sameRoot(np, ni, externalRoots) || ni === np || ni.startsWith(np + "/") || parentOf(np, externalRoots) === ni) {
     return null;
   }
   return joinPath(ni, nameOf(np));
@@ -318,7 +317,7 @@ export function ancestors(path: string, externalRoots: readonly (string | Extern
     const parts = path.split("/");
     return parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join("/"));
   }
-  const root = rootOf(path, externalRoots);
+  const root = rootOf(path, topLevelRootPaths(externalRoots));
   if (root) {
     const rel = relInRoot(path, root);
     if (!rel) return [];

@@ -76,6 +76,37 @@ func inAnyExtRoot(p string, roots []string) bool {
 	return ok
 }
 
+func hasExactExtRoot(p string, roots []string) bool {
+	np := cleanExtRoot(p)
+	if np == "" {
+		return false
+	}
+	fold := runtime.GOOS == "windows" || runtime.GOOS == "darwin" || (len(np) >= 2 && np[1] == ':')
+	for _, r := range roots {
+		nr := cleanExtRoot(r)
+		if nr == "" {
+			continue
+		}
+		if fold || (len(nr) >= 2 && nr[1] == ':') {
+			if strings.EqualFold(np, nr) {
+				return true
+			}
+			continue
+		}
+		if np == nr {
+			return true
+		}
+	}
+	return false
+}
+
+func docStoredHash(d DocInput) string {
+	if cr := cleanExtRoot(d.RootDir); cr != "" {
+		return cr + "\x00" + d.Hash
+	}
+	return d.Hash
+}
+
 func rootScopeOf(ref string, extRoots []string) string {
 	root, _, ok := trimExtRoot(ref, extRoots)
 	if !ok {

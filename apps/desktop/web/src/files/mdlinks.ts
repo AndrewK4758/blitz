@@ -21,7 +21,7 @@
 
 /** What a link in a Markdown document points at. */
 import { joinPath } from "./tree";
-import { isAbsPath, normalizeSlash, relInRoot, rootOf, type ExternalRootInfo } from "./roots";
+import { isAbsPath, isWithinRoot, normalizeSlash, relInRoot, rootOf, type ExternalRootInfo } from "./roots";
 
 /** What a link in a Markdown document points at. */
 export type LinkTarget =
@@ -50,11 +50,41 @@ function walkWithinRoot(partsStart: string[], rel: string): string[] | null {
   return parts;
 }
 
+function resolveAbsTarget(
+  rel: string,
+  folder: boolean,
+  frag: string,
+  externalRoots: readonly (string | ExternalRootInfo)[],
+  workspaceDir: string,
+): LinkTarget | null {
+  const norm = normalizeSlash(rel);
+  const extTargetRoot = rootOf(norm, externalRoots);
+  const wsNorm = workspaceDir ? normalizeSlash(workspaceDir) : "";
+  const wsMatch = wsNorm && isWithinRoot(norm, wsNorm) ? wsNorm : null;
+  if (extTargetRoot && (!wsMatch || extTargetRoot.length >= wsMatch.length)) {
+    const walked = walkWithinRoot([], relInRoot(norm, extTargetRoot));
+    if (!walked) return { kind: "outside" };
+    const outPath = walked.length === 0 ? extTargetRoot : joinPath(extTargetRoot, walked.join("/"));
+    return buildPathTarget(outPath, folder || walked.length === 0, frag);
+  }
+  if (wsMatch) {
+    const walked = walkWithinRoot([], relInRoot(norm, wsMatch));
+    if (!walked) return { kind: "outside" };
+    return buildPathTarget(walked.join("/"), folder || walked.length === 0, frag);
+  }
+  return null;
+}
+
 /**
  * Where href goes from the document at docPath (workspace-relative or inside a
  * mounted external root; null when in chat, where paths start at primary root).
  */
-export function resolveLink(href: string, docPath: string | null, externalRoots: readonly (string | ExternalRootInfo)[] = []): LinkTarget {
+export function resolveLink(
+  href: string,
+  docPath: string | null,
+  externalRoots: readonly (string | ExternalRootInfo)[] = [],
+  workspaceDir = "",
+): LinkTarget {
   const h = href.trim();
   const isWinDrive = /^[a-z]:[\\/]/i.test(h);
   if (!isWinDrive && (/^[a-z][a-z0-9+.-]*:/i.test(h) || h.startsWith("//"))) return { kind: "url", href: h };
@@ -65,23 +95,12 @@ export function resolveLink(href: string, docPath: string | null, externalRoots:
   const folder = rel.endsWith("/") || rel.endsWith("\\");
 
   if (/^[a-z]:[\\/]/i.test(rel)) {
-    const norm = normalizeSlash(rel);
-    const winRoot = rootOf(norm, externalRoots);
-    if (!winRoot) return { kind: "outside" };
-    const walked = walkWithinRoot([], relInRoot(norm, winRoot));
-    if (!walked) return { kind: "outside" };
-    const outPath = walked.length === 0 ? winRoot : joinPath(winRoot, walked.join("/"));
-    return buildPathTarget(outPath, folder || walked.length === 0, frag);
+    return resolveAbsTarget(rel, folder, frag, externalRoots, workspaceDir) ?? { kind: "outside" };
   }
 
   if (rel.startsWith("/")) {
-    const extTargetRoot = rootOf(rel, externalRoots);
-    if (extTargetRoot) {
-      const walked = walkWithinRoot([], relInRoot(rel, extTargetRoot));
-      if (!walked) return { kind: "outside" };
-      const outPath = walked.length === 0 ? extTargetRoot : joinPath(extTargetRoot, walked.join("/"));
-      return buildPathTarget(outPath, folder || walked.length === 0, frag);
-    }
+    const absTarget = resolveAbsTarget(rel, folder, frag, externalRoots, workspaceDir);
+    if (absTarget) return absTarget;
   }
 
   const docRoot = docPath && isAbsPath(docPath) ? rootOf(docPath, externalRoots) : null;

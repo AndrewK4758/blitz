@@ -538,4 +538,192 @@ func TestExternalGraphExtractAndStore(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, extHits)
 	})
+
+	t.Run("spec_nodes_isolated_per_root_and_survive_external_removal", func(t *testing.T) {
+		dir := t.TempDir()
+		extRootA := filepath.ToSlash(filepath.Join(t.TempDir(), "ext-a"))
+		primaryDoc := DocInput{
+			Source: "files",
+			Ref:    "docs/auth.md",
+			Hash:   "p-spec-1",
+			Text:   "# Primary Spec\nImplements AUTH-01.\n",
+		}
+		primaryGo := DocInput{
+			Source: "files",
+			Ref:    "pkg/auth.go",
+			Hash:   "p-go-1",
+			Text:   "// Implements: AUTH-01\npackage auth\nfunc PrimaryAuth() {}\n",
+		}
+		extDoc := DocInput{
+			Source:  "files",
+			RootDir: extRootA,
+			RelPath: "notes/spec.txt",
+			Ref:     path.Join(extRootA, "notes", "spec.txt"),
+			Hash:    "e-spec-1",
+			Text:    "External notes also mention AUTH-01.\n",
+		}
+		extMD := DocInput{
+			Source:  "files",
+			RootDir: extRootA,
+			RelPath: "docs/ext.md",
+			Ref:     path.Join(extRootA, "docs", "ext.md"),
+			Hash:    "e-md-1",
+			Text:    "# Ext Spec\nCovers AUTH-01.\n",
+		}
+
+		idx, err := Open(dir, nil, WithExternalRoots([]string{extRootA}))
+		require.NoError(t, err)
+		require.NoError(t, idx.Sync(ctx, []DocInput{primaryDoc, primaryGo, extDoc, extMD}))
+
+		// Primary and external docs sharing AUTH-01 must never bridge.
+		_, pathErr := idx.ShortestPath("file:docs/auth.md", "file:"+path.Join(extRootA, "docs", "ext.md"), 6)
+		assert.ErrorIs(t, pathErr, ErrNoPath)
+
+		pSub := idx.Neighborhood([]string{"file:docs/auth.md"}, "bfs", 2, 100)
+		pIDs := make(map[string]bool, len(pSub.Nodes))
+		for _, n := range pSub.Nodes {
+			pIDs[n.ID] = true
+		}
+		assert.True(t, pIDs["spec:AUTH-01"])
+		assert.True(t, pIDs["file:pkg/auth.go"])
+		assert.False(t, pIDs["file:"+path.Join(extRootA, "notes", "spec.txt")])
+		require.NoError(t, idx.Close())
+
+		// Removing external root must purge external spec node while leaving primary spec:AUTH-01 intact.
+		idxAfter, err := Open(dir, nil, WithExternalRoots(nil))
+		require.NoError(t, err)
+		defer idxAfter.Close()
+
+		pAfter := idxAfter.Neighborhood([]string{"file:docs/auth.md"}, "bfs", 2, 100)
+		pAfterIDs := make(map[string]bool, len(pAfter.Nodes))
+		for _, n := range pAfter.Nodes {
+			pAfterIDs[n.ID] = true
+		}
+		assert.True(t, pAfterIDs["spec:AUTH-01"])
+		assert.True(t, pAfterIDs["file:pkg/auth.go"])
+
+		// Syncing again with unchanged primary hashes must preserve primary spec:AUTH-01.
+		require.NoError(t, idxAfter.Sync(ctx, []DocInput{primaryDoc, primaryGo}))
+		pSynced := idxAfter.Neighborhood([]string{"file:docs/auth.md"}, "bfs", 2, 100)
+		foundPrimarySpec := false
+		for _, n := range pSynced.Nodes {
+			if n.ID == "spec:AUTH-01" {
+				foundPrimarySpec = true
+			}
+		}
+		assert.True(t, foundPrimarySpec)
+	})
+
+	t.Run("nested_external_root_purge_and_rescope", func(t *testing.T) {
+		dir := t.TempDir()
+		parentRoot := filepath.ToSlash(filepath.Join(t.TempDir(), "ext"))
+		childRoot := parentRoot + "/sub"
+		subGoRef := path.Join(childRoot, "svc.go")
+		subText := "// Implements: NEST-01\npackage sub\nfunc NestedWork() {}\n"
+
+		idx, err := Open(dir, nil, WithExternalRoots([]string{parentRoot, childRoot}))
+		require.NoError(t, err)
+		require.NoError(t, idx.Sync(ctx, []DocInput{{
+			Source:  "files",
+			RootDir: childRoot,
+			RelPath: "svc.go",
+			Ref:     subGoRef,
+			Hash:    "same-hash",
+			Text:    subText,
+		}}))
+		hits1, err := idx.SearchNodes(ctx, "NestedWork", 10)
+		require.NoError(t, err)
+		require.NotEmpty(t, hits1)
+		assert.Equal(t, "sym:ext:"+childRoot+"::sub.NestedWork", hits1[0].ID)
+		require.NoError(t, idx.Close())
+
+		// Removing childRoot while parentRoot remains mounted must purge child-scoped IDs immediately
+		// and re-extract under parentRoot even if the file's hash did not change.
+		idx2, err := Open(dir, nil, WithExternalRoots([]string{parentRoot}))
+		require.NoError(t, err)
+		hitsPurged, err := idx2.SearchNodes(ctx, "NestedWork", 10)
+		require.NoError(t, err)
+		assert.Empty(t, hitsPurged)
+
+		require.NoError(t, idx2.Sync(ctx, []DocInput{{
+			Source:  "files",
+			RootDir: parentRoot,
+			RelPath: "sub/svc.go",
+			Ref:     subGoRef,
+			Hash:    "same-hash",
+			Text:    subText,
+		}}))
+		hits2, err := idx2.SearchNodes(ctx, "NestedWork", 10)
+		require.NoError(t, err)
+		require.NotEmpty(t, hits2)
+		assert.Equal(t, "sym:ext:"+parentRoot+"::sub.NestedWork", hits2[0].ID)
+		require.NoError(t, idx2.Close())
+
+		// Re-mounting childRoot with unchanged Hash must re-extract back to childRoot scope.
+		idx3, err := Open(dir, nil, WithExternalRoots([]string{parentRoot, childRoot}))
+		require.NoError(t, err)
+		defer idx3.Close()
+		require.NoError(t, idx3.Sync(ctx, []DocInput{{
+			Source:  "files",
+			RootDir: childRoot,
+			RelPath: "svc.go",
+			Ref:     subGoRef,
+			Hash:    "same-hash",
+			Text:    subText,
+		}}))
+		hits3, err := idx3.SearchNodes(ctx, "NestedWork", 10)
+		require.NoError(t, err)
+		require.NotEmpty(t, hits3)
+		assert.Equal(t, "sym:ext:"+childRoot+"::sub.NestedWork", hits3[0].ID)
+	})
+
+	t.Run("filtered_community_redacts_disallowed_top_nodes_and_label", func(t *testing.T) {
+		dir := t.TempDir()
+		extRoot := filepath.ToSlash(filepath.Join(t.TempDir(), "ext-filter"))
+
+		idx, err := Open(dir, nil, WithExternalRoots([]string{extRoot}))
+		require.NoError(t, err)
+		require.NoError(t, idx.Sync(ctx, []DocInput{
+			{
+				Source:  "files",
+				RootDir: extRoot,
+				RelPath: "secret/secret.go",
+				Ref:     path.Join(extRoot, "secret", "secret.go"),
+				Hash:    "s1",
+				Text:    "package sec\nfunc HiddenHub() {}\nfunc H1() { HiddenHub() }\nfunc H2() { HiddenHub() }\n",
+			},
+			{
+				Source:  "files",
+				RootDir: extRoot,
+				RelPath: "public/pub.go",
+				Ref:     path.Join(extRoot, "public", "pub.go"),
+				Hash:    "p1",
+				Text:    "package pub\nimport \"secret\"\nfunc PublicEntry() { sec.HiddenHub() }\n",
+			},
+		}))
+		require.NoError(t, idx.Close())
+
+		allowed := func(_, ref string) bool {
+			return !strings.Contains(ref, "/secret/")
+		}
+		idxFiltered, err := Open(dir, allowed, WithExternalRoots([]string{extRoot}))
+		require.NoError(t, err)
+		defer idxFiltered.Close()
+
+		comms := idxFiltered.Communities(10)
+		require.NotEmpty(t, comms)
+		for _, c := range comms {
+			assert.NotContains(t, c.Label, "HiddenHub")
+			assert.NotContains(t, c.Label, "/secret")
+			for _, id := range c.TopNodes {
+				assert.NotContains(t, id, "HiddenHub")
+				assert.NotContains(t, id, "/secret")
+			}
+			fullC, mems, ok := idxFiltered.Community(c.ID)
+			require.True(t, ok)
+			assert.Equal(t, len(mems), fullC.Size)
+			assert.NotContains(t, fullC.Label, "HiddenHub")
+			assert.NotContains(t, fullC.Label, "/secret")
+		}
+	})
 }

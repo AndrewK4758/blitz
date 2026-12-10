@@ -35,11 +35,16 @@ export function isDataImage(src: string): boolean {
 export type PictureSource = { kind: "data"; url: string } | { kind: "file"; path: string } | { kind: "web"; url: string } | { kind: "none" };
 
 /** Where src (as written in the document at docPath; null for the chat) comes from. */
-export function pictureSource(src: string, docPath: string | null, externalRoots: readonly (string | ExternalRootInfo)[] = []): PictureSource {
+export function pictureSource(
+  src: string,
+  docPath: string | null,
+  externalRoots: readonly (string | ExternalRootInfo)[] = [],
+  workspaceDir = "",
+): PictureSource {
   const s = src.trim();
   if (isDataImage(s)) return { kind: "data", url: s };
   if (!s || docPath === null) return /^https?:/i.test(s) ? { kind: "web", url: s } : { kind: "none" };
-  const to = resolveLink(s, docPath, externalRoots);
+  const to = resolveLink(s, docPath, externalRoots, workspaceDir);
   if (to.kind === "url") return /^https?:/i.test(to.href) ? { kind: "web", url: to.href } : { kind: "none" };
   if (to.kind === "path" && !to.folder) return { kind: "file", path: to.path };
   return { kind: "none" };
@@ -113,7 +118,7 @@ export function setReadPicture(read: typeof readPicture) {
  * read).
  */
 export function pictureURL(dir: string, docPath: string | null, src: string, externalRoots: readonly (string | ExternalRootInfo)[] = []): Promise<string> {
-  const from = pictureSource(src, docPath, externalRoots);
+  const from = pictureSource(src, docPath, externalRoots, dir);
   if (from.kind === "data") return Promise.resolve(from.url);
   if (from.kind !== "file") return Promise.resolve("");
   const key = `${dir}\u0000${from.path}`;

@@ -50,6 +50,29 @@ describe("relativeLink", () => {
       expect(back.kind === "path" && back.path).toBe(tgt);
     }
   });
+
+  it("round-trips links between external docs and primary workspace files across POSIX and Windows", () => {
+    const extPosix = path.posix.join("/ext", "rw");
+    const wsPosix = path.posix.join("/ws", "app");
+    const wsWin = path.posix.join("C:", "ws", "my repo");
+    const roots = [extPosix];
+
+    const posixLink = relativeLink(path.posix.join(extPosix, "guide.md"), "images/my logo.png", roots, wsPosix);
+    expect(posixLink).toBe(path.posix.join(wsPosix, "images", "my%20logo.png"));
+    expect(resolveLink(posixLink, path.posix.join(extPosix, "guide.md"), roots, wsPosix)).toEqual({
+      kind: "path",
+      path: "images/my logo.png",
+      folder: false,
+    });
+
+    const winLink = relativeLink(path.posix.join(extPosix, "guide.md"), "assets/diagram.png", roots, wsWin);
+    expect(winLink).toBe("C:/ws/my%20repo/assets/diagram.png");
+    expect(resolveLink(winLink, path.posix.join(extPosix, "guide.md"), roots, wsWin)).toEqual({
+      kind: "path",
+      path: "assets/diagram.png",
+      folder: false,
+    });
+  });
 });
 
 describe("the names", () => {
