@@ -25,6 +25,7 @@ go_library(
         "extract_lang.go",
         "extract_md.go",
         "extract_paths.go",
+        "roots.go",
         "snapshot.go",
         "store.go",
         "types.go",
@@ -48,6 +49,7 @@ go_test(
     srcs = [
         "bench_test.go",
         "cluster_analyze_test.go",
+        "external_roots_test.go",
         "extract_test.go",
         "leak_isolation_test.go",
         "store_test.go",

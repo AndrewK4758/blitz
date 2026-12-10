@@ -28,6 +28,7 @@ const tab = (url: string): Tab & { web: NonNullable<Tab["web"]> } => ({
   binary: false,
   tooLarge: false,
   agentRule: "",
+  readOnly: false,
   dirty: false,
   web: { url, title: "", loading: true, back: false, forward: false },
 });

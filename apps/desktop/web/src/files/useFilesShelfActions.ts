@@ -20,6 +20,7 @@ import { message } from "../errors";
 import { GitAction, type FileEntry } from "../gen/blitz/v1/file_pb";
 import { gitKeys } from "./gitMenu";
 import { t, tn } from "../i18n";
+import { isAbsPath, isMountedExternalRoot, sameRoot, type ExternalRootInfo } from "./roots";
 import { findEntry, type Naming } from "./shelfTypes";
 import {
   copyName,
@@ -58,6 +59,10 @@ export function useFilesShelfActions({
   onOpen,
   onChanged,
   snack,
+  readOnly = "",
+  externalRoots = [],
+  isPathReadOnly = () => false,
+  isPathLocked = isPathReadOnly,
 }: {
   dir: string;
   tree: Tree;
@@ -77,14 +82,19 @@ export function useFilesShelfActions({
   onOpen: (path: string) => void;
   onChanged: () => void;
   snack: (msg: string, opts?: { error?: boolean; action?: { label: string; run: () => void } }) => void;
+  readOnly?: string;
+  externalRoots?: readonly ExternalRootInfo[];
+  isPathReadOnly?: (path: string) => boolean;
+  isPathLocked?: (path: string) => boolean;
 }) {
   const targetFolder = () => {
     if (!selected) return "";
-    const e = findEntry(tree, selected);
-    return e && isFolder(e) ? e.path : parentOf(selected);
+    const e = findEntry(tree, selected, externalRoots);
+    return e && isFolder(e) ? e.path : parentOf(selected, externalRoots);
   };
 
   const startNew = async (kind: "file" | "folder", folder = targetFolder()) => {
+    if (readOnly || isPathReadOnly(folder)) return;
     if (folder) {
       setTree((tr) => setExpanded(tr, folder, true));
       if (!tree.children.has(folder)) await load(folder).catch(() => undefined);
@@ -100,22 +110,26 @@ export function useFilesShelfActions({
   const finishNaming = async (name: string) => {
     const n = naming;
     setNaming(null);
-    if (!n || !(n.kind === "rename" ? validName(name) : validNewName(name))) return;
+    if (!n || readOnly || !(n.kind === "rename" ? validName(name) : validNewName(name))) return;
     try {
       if (n.kind === "rename") {
-        const to = joinPath(parentOf(n.path), name.trim());
+        if (isMountedExternalRoot(n.path, externalRoots) || isPathLocked(n.path)) return;
+        const parent = parentOf(n.path, externalRoots);
+        const to = joinPath(parent, name.trim());
         if (to === n.path) return;
         await files.renameFile({ workspace: dir, from: n.path, to });
         onMoved(n.path, to);
-        await load(parentOf(n.path));
+        await load(parent);
         setSelected(to);
         focusRow(to);
         return;
       }
+      if (isPathReadOnly(n.dir)) return;
       const path = joinPath(n.dir, name.trim());
+      const pathParent = parentOf(path, externalRoots);
       if (n.kind === "folder") await files.createFolder({ workspace: dir, path });
       else {
-        if (parentOf(path) !== n.dir) await files.createFolder({ workspace: dir, path: parentOf(path) }).catch(() => undefined);
+        if (pathParent !== n.dir) await files.createFolder({ workspace: dir, path: pathParent }).catch(() => undefined);
         await files.writeFile({ workspace: dir, path, text: "", version: "" });
       }
       await load(n.dir);
@@ -128,9 +142,12 @@ export function useFilesShelfActions({
   };
 
   const remove = async (paths: string[]) => {
+    if (readOnly) return;
+    const writable = topmost(paths).filter((p) => !isMountedExternalRoot(p, externalRoots) && !isPathLocked(p));
+    if (writable.length === 0) return;
     const gone: { path: string; id: string }[] = [];
     try {
-      for (const path of topmost(paths)) {
+      for (const path of writable) {
         const res = await files.deleteFile({ workspace: dir, path, undoable: true });
         gone.push({ path, id: res.restoreId });
         onMoved(path, null);
@@ -142,11 +159,11 @@ export function useFilesShelfActions({
     const under = (p: string) => gone.some((g) => p === g.path || p.startsWith(g.path + "/"));
     setLead((s) => (s && under(s) ? null : s));
     setPicked(new Set());
-    await Promise.all([...new Set(gone.map((g) => parentOf(g.path)))].map((f) => load(f).catch(() => undefined)));
+    await Promise.all([...new Set(gone.map((g) => parentOf(g.path, externalRoots)))].map((f) => load(f).catch(() => undefined)));
     const undo = async () => {
       try {
         for (const g of [...gone].reverse()) if (g.id) await files.restoreFile({ workspace: dir, restoreId: g.id, path: g.path });
-        await Promise.all([...new Set(gone.map((g) => parentOf(g.path)))].map((f) => load(f).catch(() => undefined)));
+        await Promise.all([...new Set(gone.map((g) => parentOf(g.path, externalRoots)))].map((f) => load(f).catch(() => undefined)));
         onChanged();
         snack(gone.length === 1 ? t("desktop.files.restored", { name: nameOf(gone[0].path) }) : tn("desktop.files.restored_n", gone.length));
       } catch (err) {
@@ -158,19 +175,25 @@ export function useFilesShelfActions({
   };
 
   const paste = async (into = targetFolder()) => {
-    if (!clip) return;
+    if (!clip || readOnly || isPathReadOnly(into)) return;
+    const sources = topmost(clip.paths).filter((from) => !isMountedExternalRoot(from, externalRoots));
+    if (sources.length === 0) return;
+    if (clip.cut && sources.some((from) => !sameRoot(from, into, externalRoots))) {
+      snack(t("desktop.files.cross_root_move_unsupported"), { error: true });
+      return;
+    }
     try {
       const listing = await files.listDir({ workspace: dir, path: into, showHidden: true, limit: 0 });
       const taken = new Set(listing.entries.map((e) => e.name));
       const done: string[] = [];
-      for (const from of topmost(clip.paths)) {
+      for (const from of sources) {
         if (clip.cut) {
-          if (moveTarget(from, into) === null) continue;
+          if (isPathLocked(from) || moveTarget(from, into, externalRoots) === null) continue;
           const name = copyName(nameOf(from), taken);
           const to = joinPath(into, name);
           await files.renameFile({ workspace: dir, from, to });
           onMoved(from, to);
-          await load(parentOf(from)).catch(() => undefined);
+          await load(parentOf(from, externalRoots)).catch(() => undefined);
           taken.add(name);
           done.push(to);
         } else {
@@ -198,10 +221,13 @@ export function useFilesShelfActions({
   };
 
   const duplicate = async (paths: string[]) => {
+    if (readOnly) return;
     try {
       const done: string[] = [];
       for (const from of topmost(paths)) {
-        const folder = parentOf(from);
+        if (isMountedExternalRoot(from, externalRoots)) continue;
+        const folder = parentOf(from, externalRoots);
+        if (isPathReadOnly(folder)) continue;
         const listing = await files.listDir({ workspace: dir, path: folder, showHidden: true, limit: 0 });
         const to = joinPath(folder, copyName(nameOf(from), new Set(listing.entries.map((e) => e.name))));
         await files.copyFile({ workspace: dir, from, to });
@@ -216,6 +242,7 @@ export function useFilesShelfActions({
   };
 
   const runGit = async (e: FileEntry, action: GitAction) => {
+    if (isAbsPath(e.path)) return;
     try {
       await files.gitFileAction({ workspace: dir, path: e.path, action });
       snack(t(gitKeys[action].done, { name: e.name }));

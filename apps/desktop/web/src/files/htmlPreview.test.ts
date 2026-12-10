@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import path from "node:path";
 import { Window } from "happy-dom";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { inlineHtml, isRelative, previewSandbox, resolveRef } from "./htmlPreview";
@@ -47,6 +48,13 @@ describe("an HTML file's preview", () => {
     expect(resolveRef("site/pages/b.html", "../img/My%20Pic.png?v=2#x")).toBe("site/img/My Pic.png");
     expect(resolveRef("index.html", "./a.js")).toBe("a.js");
     expect(resolveRef("index.html", "../../etc/passwd")).toBe("");
+    const extPosix = path.posix.join("/ext", "ro");
+    const extWin = path.posix.join("C:", "ext", "ro");
+    const roots = [extPosix, extWin];
+    expect(resolveRef(path.posix.join(extPosix, "site", "index.html"), "../css/a.css", roots)).toBe(path.posix.join(extPosix, "css", "a.css"));
+    expect(resolveRef(path.posix.join(extPosix, "site", "index.html"), "../../escape.js", roots)).toBe("");
+    expect(resolveRef(path.posix.join(extWin, "site", "index.html"), "app.js", roots)).toBe(path.posix.join(extWin, "site", "app.js"));
+    expect(resolveRef(path.posix.join(extWin, "index.html"), "../escape.js", roots)).toBe("");
   });
 
   it("puts the page's own stylesheets, scripts and images inline, and leaves the rest", async () => {
@@ -66,5 +74,20 @@ describe("an HTML file's preview", () => {
     expect(out).toContain(`src="data:image/png;base64,${btoa("site/img/logo.png")}"`);
     expect(out).toContain('src="https://example.com/a.png"');
     expect(text).not.toHaveBeenCalledWith(expect.stringContaining("cdn.example"));
+  });
+
+  it("blocks encoded .. traversal and malformed percent sequences safely", async () => {
+    const extPosix = path.posix.join("/ext", "ro");
+    const text = vi.fn(async () => "");
+    const dataURL = vi.fn(async () => "");
+    const out = await inlineHtml(
+      '<img src="%2e%2e/%2e%2e/etc/passwd"><script src="%ZZ"></script>',
+      path.posix.join(extPosix, "sub", "page.html"),
+      { text, dataURL },
+      [{ path: extPosix, readOnly: true }],
+    );
+    expect(out).toContain('%2e%2e/%2e%2e/etc/passwd');
+    expect(text).not.toHaveBeenCalled();
+    expect(dataURL).not.toHaveBeenCalled();
   });
 });

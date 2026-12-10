@@ -39,6 +39,7 @@ go_test(
     name = "search_test",
     srcs = [
         "enrich_test.go",
+        "external_roots_test.go",
         "faults_test.go",
         "search_test.go",
         "vectors_test.go",

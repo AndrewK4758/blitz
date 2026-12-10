@@ -20,6 +20,8 @@ import { blockAt, defaultSources, findTerms, hitTarget, indexCounts, markTerms, 
 describe("hitTarget", () => {
   it.each([
     [{ source: "files", ref: "a/b.go", line: 12 }, { kind: "file", path: "a/b.go", line: 12 }],
+    [{ source: "files", ref: "/ext/ro/lib.ts", line: 18 }, { kind: "file", path: "/ext/ro/lib.ts", line: 18 }],
+    [{ source: "documents", ref: "C:/ext/win/Report.PDF", line: 40 }, { kind: "file", path: "C:/ext/win/Report.PDF", line: undefined }],
     [{ source: "documents", ref: "Report.PDF", line: 40 }, { kind: "file", path: "Report.PDF", line: undefined }],
     [{ source: "documents", ref: "model.ipynb", line: 7 }, { kind: "file", path: "model.ipynb", line: 7 }],
     [{ source: "chats", ref: "session-1", line: 3 }, { kind: "chat", id: "session-1" }],

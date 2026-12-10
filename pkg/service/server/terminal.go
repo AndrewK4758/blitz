@@ -67,6 +67,10 @@ func terminalInfo(dir string, i terminal.Info) *pb.TerminalInfo {
 	return &pb.TerminalInfo{Id: i.ID, Dir: filepath.ToSlash(rel), Shell: i.Shell, Started: timestamp(i.Started), Exited: i.Exited, ExitCode: int32(i.ExitCode)}
 }
 
+func terminalInfoFor(w *engine.Workspace, i terminal.Info) *pb.TerminalInfo {
+	return &pb.TerminalInfo{Id: i.ID, Dir: w.TerminalDir(i.Dir), Shell: i.Shell, Started: timestamp(i.Started), Exited: i.Exited, ExitCode: int32(i.ExitCode)}
+}
+
 // size is a requested size as a terminal's, 0 for its default.
 func size(n uint32) uint16 {
 	if n > 0xffff {
@@ -84,7 +88,7 @@ func (h terminalService) OpenTerminal(ctx context.Context, r req[pb.OpenTerminal
 	if err != nil {
 		return nil, terminalError(err)
 	}
-	return ok(&pb.OpenTerminalResponse{Terminal: terminalInfo(w.Dir(), t.Info())})
+	return ok(&pb.OpenTerminalResponse{Terminal: terminalInfoFor(w.Workspace, t.Info())})
 }
 
 // terminal is the workspace's terminal id.
@@ -183,7 +187,7 @@ func (h terminalService) ListTerminals(ctx context.Context, r req[pb.ListTermina
 	}
 	res := &pb.ListTerminalsResponse{}
 	for _, i := range w.Terminals().List() {
-		res.Terminals = append(res.Terminals, terminalInfo(w.Dir(), i))
+		res.Terminals = append(res.Terminals, terminalInfoFor(w.Workspace, i))
 	}
 	return ok(res)
 }

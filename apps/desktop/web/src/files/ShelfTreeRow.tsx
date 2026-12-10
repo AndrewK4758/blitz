@@ -22,6 +22,7 @@ import { t } from "../i18n";
 import { stagedKey } from "./gitMenu";
 import { fileIcon } from "./icons";
 import { NameInput } from "./ShelfDialogs";
+import { isExternalRootHeader, type ExternalRootInfo } from "./roots";
 import { gitLetters, type Naming } from "./shelfTypes";
 import { isFolder, rangeOf, rowLabel, type Row, type Tree } from "./tree";
 
@@ -39,6 +40,9 @@ export function ShelfTreeRow({
   clip,
   more,
   anchor,
+  externalRoots = [],
+  readOnly = "",
+  isPathReadOnly = () => false,
   isPicked,
   onSetSelected,
   onSetLead,
@@ -64,6 +68,9 @@ export function ShelfTreeRow({
   clip: { paths: string[]; cut: boolean } | null;
   more: string | undefined;
   anchor: MutableRefObject<string | null>;
+  externalRoots?: readonly ExternalRootInfo[];
+  readOnly?: string;
+  isPathReadOnly?: (path: string) => boolean;
   isPicked: (path: string) => boolean;
   onSetSelected: (path: string | null) => void;
   onSetLead: (path: string | null) => void;
@@ -87,6 +94,8 @@ export function ShelfTreeRow({
   const cut = clip?.cut && clip.paths.some((p) => e.path === p || e.path.startsWith(p + "/"));
   // The folder of r's compacted chain a new name is being given in, if any.
   const chainNaming = naming && naming.kind !== "rename" ? r.chain?.find((c) => c.path === naming.dir)?.path : undefined;
+  const isRootHeader = isExternalRootHeader(e.path, externalRoots);
+  const isRO = Boolean(readOnly) || Boolean(e.readOnly) || isPathReadOnly(e.path);
 
   return (
     <div role="none">
@@ -98,11 +107,12 @@ export function ShelfTreeRow({
           aria-expanded={opens ? open : undefined}
           aria-selected={isPicked(e.path)}
           data-path={e.path}
-          className={`tree-row ${e.path === selected ? "selected" : ""} ${picked.has(e.path) ? "picked" : ""} ${cut ? "cut" : ""} ${e.path === active ? "active" : ""} ${e.path === dropInto ? "drop-target" : ""} ${e.hidden ? "hidden-entry" : ""} git-${e.git || "clean"} ${problem ? `problem-${problem}` : ""}`}
+          data-external-root={isRootHeader ? e.path : undefined}
+          className={`tree-row ${isRootHeader ? "tree-external-root" : ""} ${e.path === selected ? "selected" : ""} ${picked.has(e.path) ? "picked" : ""} ${cut ? "cut" : ""} ${e.path === active ? "active" : ""} ${e.path === dropInto ? "drop-target" : ""} ${e.hidden ? "hidden-entry" : ""} git-${e.git || "clean"} ${problem ? `problem-${problem}` : ""}`}
           style={{ paddingLeft: 8 + depth * 14 }}
-          title={[e.path, e.agentRule && t(`desktop.files.rule.${e.agentRule}.detail`), problem && t(`desktop.files.problem.${problem}`)].filter(Boolean).join("\n")}
+          title={[e.path, e.agentRule && t(`desktop.files.rule.${e.agentRule}.detail`), isRO && t("desktop.files.external_read_only.detail"), problem && t(`desktop.files.problem.${problem}`)].filter(Boolean).join("\n")}
           tabIndex={e.path === selected || (!selected && shown[0]?.entry.path === e.path) ? 0 : -1}
-          draggable
+          draggable={!isRootHeader && !isRO}
           onDragStart={(ev) => onStartRowDrag(ev, e.path)}
           onDragEnd={onEndDrag}
           onClick={(ev) => {
@@ -189,8 +199,9 @@ export function ShelfTreeRow({
                 })
               : rowLabel(r)}
           </span>
+          {isRootHeader && isRO && <span className="tree-ro-badge muted">{t("desktop.files.external_read_only")}</span>}
           {e.kind === FileKind.SYMLINK && <Icon path={mdiLinkVariant} size="sm" className="muted" />}
-          {e.agentRule && <Icon path={mdiLockOutline} size="sm" className="muted" />}
+          {(e.agentRule || isRO) && <Icon path={mdiLockOutline} size="sm" className="muted" />}
           {problem && !isFolder(e) && <span className="tree-problem" aria-label={t(`desktop.files.problem.${problem}`)} />}
           {e.git === "changed" ? <span className="git-dot" /> : e.git && (
               <span className={`git-letter ${e.staged ? `staged-${e.staged}` : ""}`} title={t(stagedKey(e.staged))}>

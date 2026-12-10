@@ -122,7 +122,7 @@ type AppMethods = {
   PreviewPrintPDF(id: string, pageSize: string): Promise<string>;
   PreviewPicture(id: string, url: string): Promise<{ ext: string; data: string }>;
   DragOut(paths: string[]): Promise<boolean>;
-  TrashDropped(paths: string[], workspace?: string): Promise<string[]>;
+  TrashDropped(paths: string[], workspace?: string, extraRoots?: string[]): Promise<string[]>;
   SignInWindow(profile: string, url: string): Promise<void>;
   AgentBrowserOpen(id: string, show: string, profile: string, allowLocal: boolean, deny: string[], sites: string[]): Promise<void>;
   AgentBrowserSend(id: string, message: string): Promise<void>;
@@ -466,8 +466,9 @@ export const dragOut = (paths: string[]) => app().DragOut(paths);
  * Moves dropped files (droppedPaths') to the trash, once they're copied
  * into the workspace; returns those it couldn't.
  */
-/** Moves dropped files to the Trash once copied, never one that's really inside workspace (the copy itself, by another spelling). */
-export const trashDropped = (paths: string[], workspace: string) => app().TrashDropped(paths, workspace);
+/** Moves dropped files to the Trash once copied, never one inside workspace or an external root. */
+export const trashDropped = (paths: string[], workspace: string, extraRoots?: string[]) =>
+  extraRoots && extraRoots.length > 0 ? app().TrashDropped(paths, workspace, extraRoots) : app().TrashDropped(paths, workspace);
 
 /**
  * The agent's browser in the app (spec_050_agent_browser, EL-17): the

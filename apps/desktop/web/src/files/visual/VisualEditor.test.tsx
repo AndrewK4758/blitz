@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import path from "node:path";
 import type { Editor } from "@tiptap/core";
 import { Window } from "happy-dom";
 import { act } from "react";
@@ -137,5 +138,53 @@ describe("VisualEditor's HTML", () => {
     const raws = [...doc.querySelectorAll(".raw-block")];
     expect(raws.filter((r) => !r.classList.contains("visual-html")).length).toBe(1); // the script, as source
     expect(changes).toEqual([]); // drawing isn't an edit
+  });
+});
+
+describe("VisualEditor read-only gating", () => {
+  it("disables editing controls, hides toolbar/context menu, and blocks paste/save", () => {
+    const extRO = path.posix.join("/ext", "ro");
+    const roDoc = path.posix.join(extRO, "readme.md");
+    const rwDoc = path.posix.join("/ext", "rw", "doc.md");
+    const changes: string[] = [];
+    let saves = 0;
+    host ??= document.body.appendChild(document.createElement("div"));
+    root ??= createRoot(host);
+    act(() =>
+      root!.render(
+        <VisualEditor
+          dir="/w"
+          path={roDoc}
+          readOnly
+          externalRoots={[{ path: extRO, readOnly: true }]}
+          text={readme}
+          onChange={(t) => changes.push(t)}
+          onSave={() => void saves++}
+        />,
+      ),
+    );
+    expect(view().isEditable).toBe(false);
+    expect(host.querySelector(".visual-toolbar")).toBeNull();
+    // Cmd/Ctrl+S should not fire onSave in read-only mode.
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true }));
+    });
+    expect(saves).toBe(0);
+    // Switching an editable document to readOnly removes toolbar and sets editable=false.
+    act(() =>
+      root!.render(
+        <VisualEditor dir="/w" path={rwDoc} readOnly={false} text={readme} onChange={(t) => changes.push(t)} onSave={() => void saves++} />,
+      ),
+    );
+    expect(view().isEditable).toBe(true);
+    expect(host.querySelector(".visual-toolbar")).not.toBeNull();
+    act(() =>
+      root!.render(
+        <VisualEditor dir="/w" path={rwDoc} readOnly={true} text={readme} onChange={(t) => changes.push(t)} onSave={() => void saves++} />,
+      ),
+    );
+    expect(view().isEditable).toBe(false);
+    expect(host.querySelector(".visual-toolbar")).toBeNull();
+    expect(changes).toEqual([]);
   });
 });

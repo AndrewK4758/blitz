@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import nodePath from "node:path";
 import { Window } from "happy-dom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
@@ -23,20 +24,46 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 const fs = vi.hoisted(() => {
   const FOLDER = 2; // FileKind.FOLDER, checked below
   const FILE = 1;
-  const tree = new Map<string, { name: string; kind: number }[]>();
+  const tree = new Map<string, { name: string; kind: number; hidden?: boolean; agentRule?: string; readOnly?: boolean; git?: string }[]>();
+  const externalRoots: { path: string; readOnly: boolean }[] = [];
   const renames: { from: string; to: string }[] = [];
+  const copies: { from: string; to: string }[] = [];
+  const deletes: string[] = [];
   const created: string[] = [];
-  const entry = (folder: string, e: { name: string; kind: number }) => ({ ...e, path: folder ? `${folder}/${e.name}` : e.name, git: "", hidden: false, agentRule: "", staged: "" });
+  const writes: { path: string; text: string }[] = [];
+  let listCalls = 0;
+  let repo = false;
+  const parentDir = (p: string) => {
+    const d = nodePath.posix.dirname(p);
+    return d === "." ? "" : d;
+  };
+  const baseName = (p: string) => nodePath.posix.basename(p);
   return {
     FOLDER,
     FILE,
     tree,
+    externalRoots,
     renames,
+    copies,
+    deletes,
     created,
+    writes,
+    get listCalls() {
+      return listCalls;
+    },
+    set repo(v: boolean) {
+      repo = v;
+    },
     reset() {
       tree.clear();
+      externalRoots.length = 0;
       renames.length = 0;
+      copies.length = 0;
+      deletes.length = 0;
       created.length = 0;
+      writes.length = 0;
+      listCalls = 0;
+      repo = false;
       tree.set("", [
         { name: "a", kind: FOLDER },
         { name: "x.md", kind: FILE },
@@ -45,22 +72,54 @@ const fs = vi.hoisted(() => {
       tree.set("a/b", []);
     },
     files: {
-      listDir: async ({ path }: { path: string }) => ({ entries: (tree.get(path) ?? []).map((e) => entry(path, e)), truncated: false, repository: false }),
+      listDir: async ({ path, showHidden }: { path: string; showHidden?: boolean }) => {
+        listCalls++;
+        const entries = (tree.get(path) ?? []).map((e) => ({
+          git: "",
+          hidden: false,
+          agentRule: "",
+          readOnly: false,
+          staged: "",
+          ...e,
+          path: path ? nodePath.posix.join(path, e.name) : e.name,
+        })).filter((e) => showHidden || !e.hidden);
+        return {
+          entries,
+          truncated: false,
+          repo: path === "" ? repo : false,
+          externalRoots: path === "" ? externalRoots.map((r) => ({ ...r })) : [],
+        };
+      },
       createFolder: async ({ path }: { path: string }) => {
         created.push(path);
-        const parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
-        tree.set(parent, [...(tree.get(parent) ?? []), { name: path.slice(path.lastIndexOf("/") + 1), kind: FOLDER }]);
+        const parent = parentDir(path);
+        tree.set(parent, [...(tree.get(parent) ?? []), { name: baseName(path), kind: FOLDER }]);
         tree.set(path, []);
         return {};
       },
+      writeFile: async ({ path, text }: { path: string; text: string }) => {
+        writes.push({ path, text });
+        const parent = parentDir(path);
+        tree.set(parent, [...(tree.get(parent) ?? []), { name: baseName(path), kind: FILE }]);
+        return { version: "v1" };
+      },
       renameFile: async ({ from, to }: { from: string; to: string }) => {
         renames.push({ from, to });
-        const name = (p: string) => p.slice(p.lastIndexOf("/") + 1);
-        const parent = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
-        const moved = tree.get(parent(from))!.find((e) => e.name === name(from))!;
-        tree.set(parent(from), tree.get(parent(from))!.filter((e) => e !== moved));
-        tree.set(parent(to), [...(tree.get(parent(to)) ?? []), { ...moved, name: name(to) }]);
+        const moved = tree.get(parentDir(from))!.find((e) => e.name === baseName(from))!;
+        tree.set(parentDir(from), tree.get(parentDir(from))!.filter((e) => e !== moved));
+        tree.set(parentDir(to), [...(tree.get(parentDir(to)) ?? []), { ...moved, name: baseName(to) }]);
         return {};
+      },
+      copyFile: async ({ from, to }: { from: string; to: string }) => {
+        copies.push({ from, to });
+        const src = tree.get(parentDir(from))?.find((e) => e.name === baseName(from));
+        if (src) tree.set(parentDir(to), [...(tree.get(parentDir(to)) ?? []), { ...src, name: baseName(to) }]);
+        return {};
+      },
+      deleteFile: async ({ path }: { path: string }) => {
+        deletes.push(path);
+        tree.set(parentDir(path), (tree.get(parentDir(path)) ?? []).filter((e) => e.name !== baseName(path)));
+        return { restoreId: "" };
       },
     },
   };
@@ -78,6 +137,8 @@ vi.mock("../state", async (orig) => {
 const win = new Window({ url: "http://localhost/" });
 win.document.write("<!doctype html><html><head></head><body></body></html>");
 let FilesShelf: typeof import("./FilesShelf").FilesShelf;
+let SnackbarProvider: typeof import("@blitz/webui").SnackbarProvider;
+let configChanged: typeof import("../events").configChanged;
 let createRoot: typeof import("react-dom/client").createRoot;
 let t: typeof import("../i18n").t;
 beforeAll(async () => {
@@ -89,6 +150,8 @@ beforeAll(async () => {
   vi.stubGlobal("requestAnimationFrame", (f: () => void) => setTimeout(f, 0));
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   ({ FilesShelf } = await import("./FilesShelf"));
+  ({ SnackbarProvider } = await import("@blitz/webui"));
+  ({ configChanged } = await import("../events"));
   ({ t } = await import("../i18n"));
   const { FileKind } = await import("../gen/blitz/v1/file_pb");
   expect([FileKind.FILE, FileKind.FOLDER]).toEqual([fs.FILE, fs.FOLDER]);
@@ -134,7 +197,7 @@ describe("FilesShelf, read-only", () => {
   });
 });
 
-const row = (path: string) => host!.querySelector<HTMLElement>(`[data-path="${path}"]`);
+const row = (path: string) => host!.querySelector<HTMLElement>(`[data-path="${CSS.escape(path)}"]`);
 
 // A drag of a row onto target, as the browser sends it.
 async function drag(from: HTMLElement, to: HTMLElement) {
@@ -253,5 +316,203 @@ describe("FilesShelf's compacted folders", () => {
     const input = host!.querySelector<HTMLInputElement>(field);
     expect(input, "the name's field").not.toBeNull();
     expect(document.activeElement).toBe(input);
+  });
+});
+
+describe("FilesShelf external directories", () => {
+  const wsDir = "/w";
+  const extRO = nodePath.posix.join("/ext", "ro");
+  const extRW = nodePath.posix.join("/ext", "rw");
+  const nestedRO = nodePath.posix.join(wsDir, "vendor-ro");
+  const extSubRW = nodePath.posix.join(extRO, "sub-rw");
+
+  async function mountExternal(showHidden = false) {
+    fs.reset();
+    fs.repo = true;
+    fs.externalRoots.push(
+      { path: extRO, readOnly: true },
+      { path: extRW, readOnly: false },
+      { path: nestedRO, readOnly: true },
+    );
+    fs.tree.set(extRO, [
+      { name: "notes.md", kind: fs.FILE, readOnly: true },
+      { name: "index.html", kind: fs.FILE, readOnly: true },
+      { name: ".env", kind: fs.FILE, hidden: true, agentRule: "blocked", readOnly: true },
+    ]);
+    fs.tree.set(extRW, [{ name: "rw.md", kind: fs.FILE, readOnly: false }]);
+
+    host = document.body.appendChild(document.createElement("div"));
+    root = createRoot(host);
+    const noop = () => {};
+    act(() =>
+      root!.render(
+        <SnackbarProvider>
+          <FilesShelf
+            dir={wsDir}
+            width={260}
+            onResize={noop}
+            showHidden={showHidden}
+            onToggleHidden={noop}
+            active={null}
+            refresh={0}
+            reveal={null}
+            onOpen={noop}
+            onMoved={noop}
+            onChanged={noop}
+            onClose={noop}
+          />
+        </SnackbarProvider>,
+      ),
+    );
+    await settle();
+  }
+
+  const menuLabels = () => [...document.querySelectorAll<HTMLElement>(".context-menu [role=menuitem], .context-menu button")].map((b) => b.textContent ?? "");
+
+  it("renders external RO/RW roots under section header while excluding nested workspace subdirs", async () => {
+    await mountExternal();
+    expect(host!.querySelector(".tree-section-head")?.textContent).toBe(t("desktop.files.external_section"));
+    const roHeader = row(extRO);
+    const rwHeader = row(extRW);
+    expect(roHeader).not.toBeNull();
+    expect(rwHeader).not.toBeNull();
+    expect(roHeader!.getAttribute("draggable")).toBe("false");
+    expect(rwHeader!.getAttribute("draggable")).toBe("false");
+    expect(roHeader!.textContent).toContain(t("desktop.files.external_read_only"));
+    expect(host!.querySelector(`[data-external-root="${nestedRO}"]`)).toBeNull();
+  });
+
+  it("enforces read-only gating on menus and keyboard shortcuts for external RO entries", async () => {
+    await mountExternal(true);
+    act(() => row(extRO)!.click());
+    await settle();
+
+    const noteRow = row(nodePath.posix.join(extRO, "notes.md"))!;
+    const envRow = row(nodePath.posix.join(extRO, ".env"))!;
+    expect(noteRow).not.toBeNull();
+    expect(noteRow.getAttribute("draggable")).toBe("false");
+    expect(envRow).not.toBeNull();
+    expect(envRow.getAttribute("draggable")).toBe("false");
+
+    // Context menu on RO root header and RO files hides all mutating/primary-only actions.
+    act(() => void row(extRO)!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })));
+    await settle();
+    let labels = menuLabels();
+    expect(labels).not.toContain(t("desktop.files.new_file"));
+    expect(labels).not.toContain(t("desktop.files.new_folder"));
+    expect(labels).not.toContain(t("desktop.files.rename"));
+    expect(labels).not.toContain(t("desktop.files.delete"));
+    expect(labels).not.toContain(t("desktop.files.picture_here"));
+    expect(labels.some((l) => l.includes(t("desktop.files.find_in_folder")))).toBe(true);
+    expect(labels.some((l) => l.includes(t("desktop.files.copy_path")))).toBe(true);
+
+    act(() => void noteRow.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })));
+    await settle();
+    labels = menuLabels();
+    expect(labels).toContain(t("desktop.files.open"));
+    expect(labels.some((l) => l.startsWith(t("desktop.files.copy")))).toBe(true);
+    expect(labels.some((l) => l.includes(t("desktop.files.add_file_to_context")))).toBe(true);
+    expect(labels).not.toContain(t("desktop.files.rename"));
+    expect(labels).not.toContain(t("desktop.files.delete"));
+    expect(labels.some((l) => l.startsWith(t("desktop.files.cut")))).toBe(false);
+    expect(labels.some((l) => l.startsWith(t("desktop.files.duplicate")))).toBe(false);
+    expect(labels).not.toContain(t("desktop.files.open_in_browser"));
+
+    // Blocked .env inside RO omits add_file_to_context while staying read-only.
+    act(() => void envRow.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })));
+    await settle();
+    expect(menuLabels().some((l) => l.includes(t("desktop.files.add_file_to_context")))).toBe(false);
+
+    // Keyboard shortcuts F2 / Delete / Ctrl+X / Ctrl+D do not mutate RO files or headers.
+    const treeEl = host!.querySelector<HTMLElement>('[role="tree"]')!;
+    act(() => noteRow.click());
+    await settle();
+    for (const ev of [
+      new KeyboardEvent("keydown", { key: "F2", bubbles: true }),
+      new KeyboardEvent("keydown", { key: "Delete", bubbles: true }),
+      new KeyboardEvent("keydown", { key: "x", ctrlKey: true, bubbles: true }),
+      new KeyboardEvent("keydown", { key: "d", ctrlKey: true, bubbles: true }),
+    ]) {
+      act(() => void treeEl.dispatchEvent(ev));
+    }
+    await settle();
+    expect(host!.querySelector(".tree-input")).toBeNull();
+    expect(fs.deletes).toEqual([]);
+    expect(noteRow.classList.contains("cut")).toBe(false);
+  });
+
+  it("refuses cross-root cut+paste cleanly while allowing cross-root copy+paste and RW writes", async () => {
+    await mountExternal();
+    const treeEl = host!.querySelector<HTMLElement>('[role="tree"]')!;
+
+    // Cut primary x.md and try pasting into extRW -> refused with snackbar notice.
+    act(() => row("x.md")!.click());
+    await settle();
+    act(() => void treeEl.dispatchEvent(new KeyboardEvent("keydown", { key: "x", ctrlKey: true, bubbles: true })));
+    act(() => row(extRW)!.click());
+    await settle();
+    act(() => void treeEl.dispatchEvent(new KeyboardEvent("keydown", { key: "v", ctrlKey: true, bubbles: true })));
+    await settle();
+    expect(fs.renames).toEqual([]);
+    expect(document.body.querySelector(".snackbar")?.textContent).toContain(t("desktop.files.cross_root_move_unsupported"));
+
+    // Copy primary x.md and paste into extRW -> copies cleanly.
+    act(() => row("x.md")!.click());
+    await settle();
+    act(() => void treeEl.dispatchEvent(new KeyboardEvent("keydown", { key: "c", ctrlKey: true, bubbles: true })));
+    act(() => row(extRW)!.click());
+    await settle();
+    act(() => void treeEl.dispatchEvent(new KeyboardEvent("keydown", { key: "v", ctrlKey: true, bubbles: true })));
+    await settle();
+    expect(fs.copies).toEqual([{ from: "x.md", to: nodePath.posix.join(extRW, "x.md") }]);
+  });
+
+  it("reloads and reflects added or removed external roots on configChanged", async () => {
+    await mountExternal();
+    expect(row(extRO)).not.toBeNull();
+    fs.externalRoots.splice(0, fs.externalRoots.length, { path: extRW, readOnly: false });
+    act(() => configChanged({ dir: wsDir }));
+    await settle();
+    expect(row(extRO)).toBeNull();
+    expect(row(extRW)).not.toBeNull();
+  });
+
+  it("renders nested external roots without duplicate rows and locks ancestor folders with RO descendants", async () => {
+    await mountExternal();
+    fs.externalRoots.push({ path: extSubRW, readOnly: false });
+    fs.tree.set(extRO, [{ name: "sub-rw", kind: fs.FOLDER, readOnly: false }]);
+    fs.tree.set(extSubRW, [{ name: "inside.ts", kind: fs.FILE, readOnly: false }]);
+    fs.tree.set("parent", [
+      { name: "vendor-ro", kind: fs.FOLDER, readOnly: true },
+      { name: "note.txt", kind: fs.FILE, readOnly: false },
+    ]);
+    fs.tree.set("", [
+      { name: "parent", kind: fs.FOLDER },
+      { name: "x.md", kind: fs.FILE },
+    ]);
+    act(() => configChanged({ dir: wsDir }));
+    await settle();
+
+    // Expanding extRO renders extSubRW exactly once (no duplicate depth-0 section).
+    act(() => row(extRO)!.click());
+    await settle();
+    expect(host!.querySelectorAll(`[data-path="${extSubRW}"]`)).toHaveLength(1);
+
+    // Expanding parent loads vendor-ro (readOnly=true); deleting/renaming/cutting parent is blocked, while New file works.
+    act(() => row("parent")!.click());
+    await settle();
+    const treeEl = host!.querySelector<HTMLElement>('[role="tree"]')!;
+    act(() => void treeEl.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true })));
+    act(() => void treeEl.dispatchEvent(new KeyboardEvent("keydown", { key: "F2", bubbles: true })));
+    await settle();
+    expect(fs.deletes).toEqual([]);
+    expect(host!.querySelector(".tree-input")).toBeNull();
+
+    act(() => row("parent")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 10, clientY: 10 })));
+    await settle();
+    const labels = menuLabels();
+    expect(labels.some((s) => s.includes(t("desktop.files.new_file")))).toBe(true);
+    expect(labels.some((s) => s.includes(t("desktop.files.delete")))).toBe(false);
+    expect(labels.some((s) => s.includes(t("desktop.files.rename")))).toBe(false);
   });
 });

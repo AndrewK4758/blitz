@@ -17,6 +17,7 @@
 import type { MutableRefObject } from "react";
 import type { FileEntry } from "../gen/blitz/v1/file_pb";
 import type { Naming } from "./shelfTypes";
+import { isMountedExternalRoot, type ExternalRootInfo } from "./roots";
 import { isFolder, nextMatch, parentOf, rangeOf, type Row, type Tree } from "./tree";
 
 /** Dependencies needed to handle keyboard actions in the Files shelf tree. */
@@ -41,6 +42,10 @@ export interface ShelfKeyContext {
   remove: (paths: string[]) => Promise<void>;
   paste: (into?: string) => Promise<void>;
   duplicate: (paths: string[]) => Promise<void>;
+  readOnly?: string;
+  externalRoots?: readonly ExternalRootInfo[];
+  isPathReadOnly?: (path: string) => boolean;
+  isPathLocked?: (path: string) => boolean;
 }
 
 /**
@@ -48,7 +53,7 @@ export interface ShelfKeyContext {
  * renaming, and type-to-find in the Files shelf tree.
  */
 export function handleShelfKeyDown(ev: React.KeyboardEvent, ctx: ShelfKeyContext): void {
-  const { naming, shown, selected, picked, clip, tree, anchor, list, typed, selection, setSelected, setLead, setPicked, setNaming, setClip, toggle, onOpen, remove, paste, duplicate } = ctx;
+  const { naming, shown, selected, picked, clip, tree, anchor, list, typed, selection, setSelected, setLead, setPicked, setNaming, setClip, toggle, onOpen, remove, paste, duplicate, readOnly = "", externalRoots = [], isPathReadOnly = () => false, isPathLocked = isPathReadOnly } = ctx;
   if (naming || (ev.target as HTMLElement).tagName === "INPUT") return;
   const i = shown.findIndex((r) => r.entry.path === selected || r.chain?.some((c) => c.path === selected));
   const cur = shown[i];
@@ -81,7 +86,7 @@ export function handleShelfKeyDown(ev: React.KeyboardEvent, ctx: ShelfKeyContext
       if (cur && opens(cur) && tree.expanded.has(cur.entry.path)) void toggle(cur.entry, false);
       else if (cur) {
         // Up to the row it's under: a compacted chain's parent is the chain's first's.
-        const up = parentOf((cur.chain?.[0] ?? cur.entry).path);
+        const up = parentOf((cur.chain?.[0] ?? cur.entry).path, externalRoots);
         const j = shown.findIndex((r) => r.entry.path === up || r.chain?.some((c) => c.path === up));
         const nester = shown.slice(0, i).reverse().find((r) => r.nests && r.depth === cur.depth - 1);
         if (j >= 0) go(j);
@@ -93,32 +98,44 @@ export function handleShelfKeyDown(ev: React.KeyboardEvent, ctx: ShelfKeyContext
       if (row) (isFolder(row) ? void toggle(row) : onOpen(row.path));
       break;
     case ev.key === "F2":
-      if (row) setNaming({ kind: "rename", path: row.path });
+      if (!readOnly && row && !isMountedExternalRoot(row.path, externalRoots) && !isPathLocked(row.path)) {
+        setNaming({ kind: "rename", path: row.path });
+      }
       break;
-    case ev.key === "Delete" || (ev.key === "Backspace" && ev.metaKey):
-      if (selection().length > 0) void remove(selection());
+    case ev.key === "Delete" || (ev.key === "Backspace" && ev.metaKey): {
+      const sel = selection();
+      if (!readOnly && sel.length > 0 && sel.every((p) => !isMountedExternalRoot(p, externalRoots) && !isPathLocked(p))) {
+        void remove(sel);
+      }
       break;
+    }
     case mod && ev.key.toLowerCase() === "a":
       if (shown.length === 0) return;
       setPicked(new Set(shown.map((r) => r.entry.path)));
       if (!selected) setLead(shown[0].entry.path);
       break;
-    case mod && ev.key.toLowerCase() === "c" && !ev.shiftKey:
-      if (selection().length === 0) return;
-      setClip({ paths: selection(), cut: false });
+    case mod && ev.key.toLowerCase() === "c" && !ev.shiftKey: {
+      const sel = selection().filter((p) => !isMountedExternalRoot(p, externalRoots));
+      if (sel.length === 0) return;
+      setClip({ paths: sel, cut: false });
       break;
-    case mod && ev.key.toLowerCase() === "x":
-      if (selection().length === 0) return;
-      setClip({ paths: selection(), cut: true });
+    }
+    case mod && ev.key.toLowerCase() === "x": {
+      const sel = selection();
+      if (readOnly || sel.length === 0 || sel.some((p) => isMountedExternalRoot(p, externalRoots) || isPathLocked(p))) return;
+      setClip({ paths: sel, cut: true });
       break;
+    }
     case mod && ev.key.toLowerCase() === "v":
-      if (!clip) return;
+      if (!clip || readOnly) return;
       void paste();
       break;
-    case mod && ev.key.toLowerCase() === "d":
-      if (selection().length === 0) return;
-      void duplicate(selection());
+    case mod && ev.key.toLowerCase() === "d": {
+      const sel = selection();
+      if (readOnly || sel.length === 0 || sel.some((p) => isMountedExternalRoot(p, externalRoots) || isPathReadOnly(parentOf(p, externalRoots)))) return;
+      void duplicate(sel);
       break;
+    }
     case ev.key === "Escape":
       if (clip) setClip(null);
       else if (selected || picked.size > 0) setSelected(null);

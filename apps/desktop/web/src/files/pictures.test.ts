@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { htmlPicture, isDataImage, pictureSource, pictureURL, setReadPicture } from "./pictures";
 
@@ -46,6 +47,37 @@ describe("pictures", () => {
     ["", "a.md", { kind: "none" }],
   ])("%s in %s comes from %j", (src, doc, want) => {
     expect(pictureSource(src, doc)).toEqual(want);
+  });
+
+  it("resolves pictures within an external root and blocks parent escapes", async () => {
+    const extPosix = path.posix.join("/ext", "ro");
+    const extWinNative = path.win32.join("C:\\", "ext", "win");
+    const extWinSlash = path.posix.join("C:", "ext", "win");
+    const extRoots = [
+      { path: extPosix, readOnly: true },
+      { path: extWinNative, readOnly: false },
+    ];
+    const posixGuide = path.posix.join(extPosix, "docs", "guide.md");
+    expect(pictureSource("../img/diagram.png", posixGuide, extRoots)).toEqual({
+      kind: "file",
+      path: path.posix.join(extPosix, "img", "diagram.png"),
+    });
+    expect(pictureSource("/assets/banner.png", posixGuide, extRoots)).toEqual({
+      kind: "file",
+      path: path.posix.join(extPosix, "assets", "banner.png"),
+    });
+    expect(pictureSource("../../outside.png", posixGuide, extRoots)).toEqual({
+      kind: "none",
+    });
+    expect(pictureSource("pics/shot.png", path.posix.join(extWinSlash, "docs", "note.md"), extRoots)).toEqual({
+      kind: "file",
+      path: path.posix.join(extWinSlash, "docs", "pics", "shot.png"),
+    });
+    const wsPosix = path.posix.join("/ws", "app");
+    expect(pictureSource(path.posix.join(wsPosix, "images", "logo.png"), posixGuide, extRoots, wsPosix)).toEqual({
+      kind: "file",
+      path: "images/logo.png",
+    });
   });
 
   it.each([

@@ -169,7 +169,7 @@ func extractPython(d DocInput) ([]Node, []Edge) {
 			}
 			edges = append(edges, Edge{
 				SourceID:   fileNode.ID,
-				TargetID:   "pkg:" + mod,
+				TargetID:   scopedID("pkg:", d.RootDir, mod),
 				Relation:   RelImports,
 				Confidence: ConfExtracted,
 				Weight:     1.0,
@@ -178,7 +178,7 @@ func extractPython(d DocInput) ([]Node, []Edge) {
 			continue
 		}
 		if m := pyClassRe.FindStringSubmatch(trimmed); m != nil {
-			symID := "sym:" + m[1]
+			symID := scopedID("sym:", d.RootDir, m[1])
 			nodes = append(nodes, Node{
 				ID:     symID,
 				Label:  m[1],
@@ -201,7 +201,7 @@ func extractPython(d DocInput) ([]Node, []Edge) {
 					if base != "" && base != "object" {
 						edges = append(edges, Edge{
 							SourceID:   symID,
-							TargetID:   "sym:" + base,
+							TargetID:   scopedID("sym:", d.RootDir, base),
 							Relation:   RelImplements,
 							Confidence: ConfInferred,
 							Weight:     0.8,
@@ -213,7 +213,7 @@ func extractPython(d DocInput) ([]Node, []Edge) {
 			continue
 		}
 		if m := pyDefRe.FindStringSubmatch(trimmed); m != nil {
-			symID := "sym:" + m[1]
+			symID := scopedID("sym:", d.RootDir, m[1])
 			nodes = append(nodes, Node{
 				ID:     symID,
 				Label:  m[1],
@@ -241,7 +241,7 @@ func extractTSJS(d DocInput) ([]Node, []Edge) {
 	var edges []Edge
 	seenEdges := make(map[string]bool)
 	seenTargetNodes := make(map[string]bool)
-	dir := path.Dir(d.Ref)
+	dir := docRelDir(d)
 
 	lines := strings.Split(d.Text, "\n")
 	for i, raw := range lines {
@@ -256,9 +256,13 @@ func extractTSJS(d DocInput) ([]Node, []Edge) {
 		extractPathRefsFromLine(d, fileNode.ID, raw, RelReferences, seenEdges, seenTargetNodes, &nodes, &edges)
 		if m := tsImportRe.FindStringSubmatch(trimmed); m != nil {
 			imp := m[1]
-			tgt := "pkg:" + imp
+			tgt := scopedID("pkg:", d.RootDir, imp)
 			if strings.HasPrefix(imp, ".") {
-				tgt = "path:" + path.Clean(path.Join(dir, imp))
+				resolved, ok := resolveWorkspaceRef(d.RootDir, dir, imp)
+				if !ok {
+					continue
+				}
+				tgt = "path:" + resolved
 			}
 			edges = append(edges, Edge{
 				SourceID:   fileNode.ID,
@@ -271,7 +275,7 @@ func extractTSJS(d DocInput) ([]Node, []Edge) {
 			continue
 		}
 		if m := tsExportClassRe.FindStringSubmatch(trimmed); m != nil {
-			symID := "sym:" + m[1]
+			symID := scopedID("sym:", d.RootDir, m[1])
 			nodes = append(nodes, Node{
 				ID:     symID,
 				Label:  m[1],
@@ -295,7 +299,7 @@ func extractTSJS(d DocInput) ([]Node, []Edge) {
 			if m[1] == "interface" {
 				kind = KindInterface
 			}
-			symID := "sym:" + m[2]
+			symID := scopedID("sym:", d.RootDir, m[2])
 			nodes = append(nodes, Node{
 				ID:     symID,
 				Label:  m[2],
@@ -315,7 +319,7 @@ func extractTSJS(d DocInput) ([]Node, []Edge) {
 			continue
 		}
 		if m := tsFuncRe.FindStringSubmatch(trimmed); m != nil {
-			symID := "sym:" + m[1]
+			symID := scopedID("sym:", d.RootDir, m[1])
 			nodes = append(nodes, Node{
 				ID:     symID,
 				Label:  m[1],
@@ -354,7 +358,7 @@ func extractSQL(d DocInput) ([]Node, []Edge) {
 		extractPathRefsFromLine(d, fileNode.ID, raw, RelReferences, seenEdges, seenTargetNodes, &nodes, &edges)
 		if m := sqlTableRe.FindStringSubmatch(raw); m != nil {
 			tbl := strings.Trim(m[1], `"`+"`")
-			tblID := "table:" + tbl
+			tblID := scopedID("table:", d.RootDir, tbl)
 			currentTable = tblID
 			nodes = append(nodes, Node{
 				ID:     tblID,
@@ -380,7 +384,7 @@ func extractSQL(d DocInput) ([]Node, []Edge) {
 			if currentTable != "" {
 				src = currentTable
 			}
-			tgt := "table:" + refTbl
+			tgt := scopedID("table:", d.RootDir, refTbl)
 			if src != tgt {
 				edges = append(edges, Edge{
 					SourceID:   src,
@@ -415,7 +419,7 @@ func extractProto(d DocInput) ([]Node, []Edge) {
 		}
 		if m := protoPkgRe.FindStringSubmatch(trimmed); m != nil {
 			pkgPrefix = m[1]
-			pkgID := "pkg:" + pkgPrefix
+			pkgID := scopedID("pkg:", d.RootDir, pkgPrefix)
 			nodes = append(nodes, Node{
 				ID:     pkgID,
 				Label:  pkgPrefix,
@@ -435,9 +439,17 @@ func extractProto(d DocInput) ([]Node, []Edge) {
 			continue
 		}
 		if m := protoImportRe.FindStringSubmatch(trimmed); m != nil {
+			tgtRef := m[1]
+			if d.RootDir != "" {
+				resolved, ok := resolveWorkspaceRef(d.RootDir, "", m[1])
+				if !ok {
+					continue
+				}
+				tgtRef = resolved
+			}
 			edges = append(edges, Edge{
 				SourceID:   fileNode.ID,
-				TargetID:   "file:" + m[1],
+				TargetID:   "file:" + tgtRef,
 				Relation:   RelImports,
 				Confidence: ConfExtracted,
 				Weight:     1.0,
@@ -446,9 +458,9 @@ func extractProto(d DocInput) ([]Node, []Edge) {
 			continue
 		}
 		if m := protoServiceRe.FindStringSubmatch(trimmed); m != nil {
-			svcID := "svc:" + m[1]
+			svcID := scopedID("svc:", d.RootDir, m[1])
 			if pkgPrefix != "" {
-				svcID = "svc:" + pkgPrefix + "." + m[1]
+				svcID = scopedID("svc:", d.RootDir, pkgPrefix+"."+m[1])
 			}
 			curService = svcID
 			nodes = append(nodes, Node{
@@ -470,9 +482,9 @@ func extractProto(d DocInput) ([]Node, []Edge) {
 			continue
 		}
 		if m := protoMessageRe.FindStringSubmatch(trimmed); m != nil {
-			msgID := "msg:" + m[1]
+			msgID := scopedID("msg:", d.RootDir, m[1])
 			if pkgPrefix != "" {
-				msgID = "msg:" + pkgPrefix + "." + m[1]
+				msgID = scopedID("msg:", d.RootDir, pkgPrefix+"."+m[1])
 			}
 			nodes = append(nodes, Node{
 				ID:     msgID,
@@ -493,7 +505,7 @@ func extractProto(d DocInput) ([]Node, []Edge) {
 			continue
 		}
 		if m := protoRPCRe.FindStringSubmatch(trimmed); m != nil {
-			rpcID := "rpc:" + m[1]
+			rpcID := scopedID("rpc:", d.RootDir, m[1])
 			if curService != "" {
 				rpcID = "rpc:" + strings.TrimPrefix(curService, "svc:") + "." + m[1]
 			}

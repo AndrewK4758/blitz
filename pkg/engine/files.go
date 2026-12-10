@@ -22,10 +22,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -78,6 +80,8 @@ type FileEntry struct {
 	// AgentRule is the agent's rule for the path: "blocked", "read_only"
 	// or "".
 	AgentRule string
+	// ReadOnly reports whether user writes to this entry are disallowed.
+	ReadOnly bool
 }
 
 // DirListing is a folder's entries.
@@ -86,6 +90,10 @@ type DirListing struct {
 	Truncated bool
 	// Repo means the workspace is in a git repository.
 	Repo bool
+	// ReadOnly reports whether the listed directory is read-only for the user.
+	ReadOnly bool
+	// ExternalRoots lists configured external sandbox roots (populated on root listing "").
+	ExternalRoots []tools.ExternalRoot
 }
 
 // FileContent is a file as the editor opens it.
@@ -97,6 +105,7 @@ type FileContent struct {
 	Binary    bool
 	TooLarge  bool
 	AgentRule string
+	ReadOnly  bool
 }
 
 // FileChangedError reports that a write's version doesn't match the file's
@@ -148,13 +157,23 @@ func (w *Workspace) files() *tools.Workspace { return w.tools.Workspace() }
 var ErrBadPath = errors.New("not a path in the workspace")
 
 // userPath checks a path from the user; it returns the OS form and the
-// "/" form.
+// "/" form, strictly relative to the primary workspace.
 func userPath(p string) (string, string, error) {
 	rel, err := tools.UserPath(p)
 	if err != nil {
 		return "", "", fmt.Errorf("%w: %w", ErrBadPath, err)
 	}
 	return rel, filepath.ToSlash(rel), nil
+}
+
+// resolveUserPath resolves p across primary and configured external roots,
+// reporting whether it sits outside the primary root and whether it is read-only.
+func (w *Workspace) resolveUserPath(p string) (osPath, slashPath string, external, readOnly bool, err error) {
+	osPath, slashPath, _, external, readOnly, err = w.files().ResolveUserPath(p)
+	if err != nil {
+		return "", "", false, false, fmt.Errorf("%w: %w", ErrBadPath, err)
+	}
+	return osPath, slashPath, external, readOnly, nil
 }
 
 // agentFile reports whether name is an agent instruction file's
@@ -176,7 +195,7 @@ func (w *Workspace) ListDirUpTo(ctx context.Context, p string, showHidden bool, 
 	if limit <= 0 {
 		limit = maxListed
 	}
-	rel, slash, err := userPath(p)
+	rel, slash, external, readOnly, err := w.resolveUserPath(p)
 	if err != nil {
 		return DirListing{}, err
 	}
@@ -185,24 +204,37 @@ func (w *Workspace) ListDirUpTo(ctx context.Context, p string, showHidden bool, 
 	if err != nil {
 		return DirListing{}, err
 	}
-	g := w.gitInfo(ctx, slash)
-	out := DirListing{Repo: g.repo}
+	var g gitStatus
+	if !external {
+		g = w.gitInfo(ctx, slash)
+	}
+	out := DirListing{Repo: g.repo, ReadOnly: readOnly}
+	if p == "" {
+		for _, ext := range fsys.ExternalRoots() {
+			if w.isNestedInPrimary(ext.Dir) {
+				continue
+			}
+			out.ExternalRoots = append(out.ExternalRoots, ext)
+		}
+	}
+	isRoot := fsys.UserIsRoot(rel)
 	for _, e := range entries {
-		if rel == "." && e.Name() == ".git" {
+		if isRoot && tools.IsGitPathComponent(e.Name()) {
 			continue
 		}
 		child := path.Join(slash, e.Name())
 		if slash == "." {
 			child = e.Name()
 		}
-		entry := FileEntry{Name: e.Name(), Path: child, Kind: KindFile}
+		childOS := filepath.FromSlash(child)
+		entry := FileEntry{Name: e.Name(), Path: child, Kind: KindFile, ReadOnly: fsys.UserIsReadOnly(childOS)}
 		if info, err := e.Info(); err == nil {
 			entry.Size, entry.Modified = info.Size(), info.ModTime()
 			switch {
 			case info.Mode()&fs.ModeSymlink != 0:
 				entry.Kind = KindSymlink
-				// A link to a folder in the workspace opens as a folder.
-				if t, err := fsys.UserStat(filepath.FromSlash(child)); err == nil && t.IsDir() {
+				// A link to a folder in the root opens as a folder.
+				if t, err := fsys.UserStat(childOS); err == nil && t.IsDir() {
 					entry.Kind = KindFolder
 				}
 			case info.IsDir():
@@ -210,7 +242,7 @@ func (w *Workspace) ListDirUpTo(ctx context.Context, p string, showHidden bool, 
 				entry.Size = 0
 			}
 		}
-		entry.AgentRule = fsys.AgentRule(filepath.FromSlash(child))
+		entry.AgentRule = fsys.AgentRule(childOS)
 		if entry.AgentRule == "blocked" {
 			entry.Hidden = "blocked"
 		} else if strings.HasPrefix(entry.Name, ".") {
@@ -252,7 +284,7 @@ func (w *Workspace) ListDirUpTo(ctx context.Context, p string, showHidden bool, 
 // ReadFile opens the file p for the editor: binary files and files over
 // the editor's limit come without their text.
 func (w *Workspace) ReadFile(p string) (FileContent, error) {
-	rel, slash, err := userPath(p)
+	rel, slash, _, readOnly, err := w.resolveUserPath(p)
 	if err != nil {
 		return FileContent{}, err
 	}
@@ -262,7 +294,7 @@ func (w *Workspace) ReadFile(p string) (FileContent, error) {
 	}
 	fsys := w.files()
 	data, info, err := fsys.UserReadFile(rel, limit)
-	out := FileContent{Path: slash, AgentRule: fsys.AgentRule(rel)}
+	out := FileContent{Path: slash, AgentRule: fsys.AgentRule(rel), ReadOnly: readOnly}
 	if info != nil {
 		out.Size = info.Size()
 	}
@@ -306,7 +338,7 @@ var ErrNoPreview = errors.New("no preview")
 // for the editor to show or play (FIL-54); a Word document's, its text as
 // Markdown.
 func (w *Workspace) ReadPreview(p string) (string, []byte, error) {
-	rel, _, err := userPath(p)
+	rel, _, _, _, err := w.resolveUserPath(p)
 	if err != nil {
 		return "", nil, err
 	}
@@ -355,7 +387,7 @@ func (w *Workspace) WriteFile(ctx context.Context, p, text, version string) (str
 
 // WriteBinaryFile is WriteFile for bytes: a PDF the editor exported.
 func (w *Workspace) WriteBinaryFile(ctx context.Context, p string, data []byte, version string) (string, error) {
-	rel, slash, err := userPath(p)
+	rel, slash, _, _, err := w.resolveUserPath(p)
 	if err != nil {
 		return "", err
 	}
@@ -380,7 +412,7 @@ func (w *Workspace) WriteBinaryFile(ctx context.Context, p string, data []byte, 
 
 // CreateFolder creates the folder p.
 func (w *Workspace) CreateFolder(p string) error {
-	rel, slash, err := userPath(p)
+	rel, slash, _, _, err := w.resolveUserPath(p)
 	if err != nil {
 		return err
 	}
@@ -393,19 +425,21 @@ func (w *Workspace) CreateFolder(p string) error {
 
 // RenameFile moves from to to (a file or a folder); to must not exist.
 func (w *Workspace) RenameFile(ctx context.Context, from, to string) error {
-	fromRel, fromSlash, err := userPath(from)
+	fromRel, fromSlash, fromExt, _, err := w.resolveUserPath(from)
 	if err != nil {
 		return err
 	}
-	toRel, toSlash, err := userPath(to)
+	toRel, toSlash, toExt, _, err := w.resolveUserPath(to)
 	if err != nil {
 		return err
 	}
 	if err := w.files().UserRename(ctx, fromRel, toRel); err != nil {
 		return err
 	}
-	if files := w.unstageGone(ctx, fromSlash); len(files) > 0 {
-		w.restage(ctx, movedTo(files, fromSlash, toSlash)...) // the new names in git in the old ones' place (FIL-61)
+	if !fromExt && !toExt {
+		if files := w.unstageGone(ctx, fromSlash); len(files) > 0 {
+			w.restage(ctx, movedTo(files, fromSlash, toSlash)...) // the new names in git in the old ones' place (FIL-61)
+		}
 	}
 	w.userEdited(fromSlash, "renamed to "+toSlash)
 	return nil
@@ -413,14 +447,16 @@ func (w *Workspace) RenameFile(ctx context.Context, from, to string) error {
 
 // DeleteFile deletes p, a folder with everything in it.
 func (w *Workspace) DeleteFile(ctx context.Context, p string) error {
-	rel, slash, err := userPath(p)
+	rel, slash, external, _, err := w.resolveUserPath(p)
 	if err != nil {
 		return err
 	}
 	if err := w.files().UserRemove(ctx, rel); err != nil {
 		return err
 	}
-	w.unstageGone(ctx, slash) // FIL-61
+	if !external {
+		w.unstageGone(ctx, slash) // FIL-61
+	}
 	w.userEdited(slash, "deleted")
 	return nil
 }
@@ -428,11 +464,11 @@ func (w *Workspace) DeleteFile(ctx context.Context, p string) error {
 // CopyFile copies from (a file, or a folder with everything in it) to to;
 // to must not exist (FIL-38).
 func (w *Workspace) CopyFile(ctx context.Context, from, to string) error {
-	fromRel, fromSlash, err := userPath(from)
+	fromRel, fromSlash, _, _, err := w.resolveUserPath(from)
 	if err != nil {
 		return err
 	}
-	toRel, toSlash, err := userPath(to)
+	toRel, toSlash, _, _, err := w.resolveUserPath(to)
 	if err != nil {
 		return err
 	}
@@ -449,7 +485,7 @@ func (w *Workspace) CopyFile(ctx context.Context, from, to string) error {
 func (w *Workspace) StatFiles(paths []string) map[string]string {
 	out := make(map[string]string, len(paths))
 	for _, p := range paths {
-		rel, slash, err := userPath(p)
+		rel, slash, _, _, err := w.resolveUserPath(p)
 		if err != nil {
 			continue
 		}
@@ -697,7 +733,7 @@ func (w *Workspace) FindPaths(ctx context.Context, query string, limit int, fold
 		folders = false
 	}
 	if folders {
-		paths = withFolders(paths)
+		paths = withFolders(paths, w.externalRootSlashes())
 	}
 	if limit <= 0 {
 		limit = 50
@@ -728,17 +764,56 @@ func (w *Workspace) FindPaths(ctx context.Context, query string, limit int, fold
 	return out, nil
 }
 
-// withFolders adds the folders of paths (each once, with a trailing slash).
-func withFolders(paths []string) []string {
+// withFolders adds the folders of paths (each once, with a trailing slash),
+// stopping external paths at their owning root boundary.
+func withFolders(paths, extRoots []string) []string {
 	seen := map[string]bool{}
 	out := slices.Clone(paths)
 	for _, p := range paths {
+		bound := matchingSlashRoot(p, extRoots)
 		for d := path.Dir(p); d != "." && d != "/" && !seen[d]; d = path.Dir(d) {
+			if bound != "" && !withinSlashRoot(bound, d) {
+				break
+			}
 			seen[d] = true
 			out = append(out, d+"/")
 		}
 	}
 	return out
+}
+
+func (w *Workspace) externalRootSlashes() []string {
+	var out []string
+	for _, ext := range w.files().ExternalRoots() {
+		if w.isNestedInPrimary(ext.Dir) {
+			continue
+		}
+		out = append(out, strings.TrimRight(filepath.ToSlash(ext.Dir), "/"))
+	}
+	return out
+}
+
+func (w *Workspace) isNestedInPrimary(dir string) bool {
+	root := strings.TrimRight(filepath.ToSlash(w.Dir()), "/")
+	sub := strings.TrimRight(filepath.ToSlash(dir), "/")
+	return withinSlashRoot(root, sub)
+}
+
+func matchingSlashRoot(p string, roots []string) string {
+	best := ""
+	for _, r := range roots {
+		if withinSlashRoot(r, p) && len(r) > len(best) {
+			best = r
+		}
+	}
+	return best
+}
+
+func withinSlashRoot(root, p string) bool {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		return strings.EqualFold(p, root) || (len(p) > len(root) && strings.EqualFold(p[:len(root)], root) && p[len(root)] == '/')
+	}
+	return p == root || strings.HasPrefix(p, root+"/")
 }
 
 // allFiles lists the workspace's files that aren't hidden, kept for 5 seconds.
@@ -796,34 +871,106 @@ func (w *Workspace) listFilesCapped(ctx context.Context, dots bool) ([]string, b
 		truncated = len(paths) >= maxWalked
 	}
 	fsys := w.files()
-	paths = slices.DeleteFunc(paths, func(p string) bool {
-		if isClutterPath(p) {
-			return true
-		}
-		for i, seg := range strings.Split(p, "/") {
-			if !strings.HasPrefix(seg, ".") {
-				continue
-			}
-			if !dots || seg == ".git" || (i == 0 && seg == ".blitz") {
-				return true
-			}
-		}
+	paths = filterWalkedPaths(paths, dots, func(p string) bool {
 		if _, err := fsys.UserStat(filepath.FromSlash(p)); err != nil {
-			return true // deleted, but still in git's index
+			return false // deleted, or symlink outside root
 		}
-		return fsys.AgentRule(filepath.FromSlash(p)) == "blocked"
+		return fsys.AgentRule(filepath.FromSlash(p)) != "blocked"
 	})
 	if len(paths) > maxWalked {
 		paths, truncated = paths[:maxWalked], true
 	}
+
+	// Enumerate non-nested external roots within the remaining budget so
+	// primary files always retain priority and nested roots do not duplicate.
+	if !truncated && len(paths) < maxWalked {
+		seen := make(map[string]bool, len(paths))
+		for _, p := range paths {
+			seen[p] = true
+		}
+		var topExts []tools.ExternalRoot
+		for _, ext := range fsys.ExternalRoots() {
+			if !w.isNestedInPrimary(ext.Dir) {
+				topExts = append(topExts, ext)
+			}
+		}
+		for _, ext := range topExts {
+			if ctx.Err() != nil || len(paths) >= maxWalked {
+				if len(paths) >= maxWalked {
+					truncated = true
+				}
+				break
+			}
+			extSlash := strings.TrimRight(filepath.ToSlash(ext.Dir), "/")
+			nestedInExt := false
+			for _, other := range topExts {
+				otherSlash := strings.TrimRight(filepath.ToSlash(other.Dir), "/")
+				if otherSlash != extSlash && !withinSlashRoot(extSlash, otherSlash) && withinSlashRoot(otherSlash, extSlash) {
+					nestedInExt = true
+					break
+				}
+			}
+			if nestedInExt {
+				continue
+			}
+			rem := maxWalked - len(paths)
+			extRels, err := walkRootFiles(ext.Dir, dots, false, rem)
+			if err != nil {
+				slog.Warn("external_root_unreadable", "root", ext.Dir, "error", err)
+				continue
+			}
+			extRels = filterWalkedPaths(extRels, dots, func(rel string) bool {
+				full := filepath.Join(ext.Dir, filepath.FromSlash(rel))
+				if _, err := fsys.UserStat(full); err != nil {
+					return false
+				}
+				return fsys.AgentRule(full) != "blocked"
+			})
+			for _, rel := range extRels {
+				if len(paths) >= maxWalked {
+					truncated = true
+					break
+				}
+				full := extSlash + "/" + rel
+				if !seen[full] {
+					seen[full] = true
+					paths = append(paths, full)
+				}
+			}
+			if len(extRels) >= rem {
+				truncated = true
+			}
+		}
+	}
 	return paths, truncated, nil
+}
+
+func filterWalkedPaths(paths []string, dots bool, allow func(rel string) bool) []string {
+	return slices.DeleteFunc(paths, func(p string) bool {
+		if isClutterPath(p) {
+			return true
+		}
+		for i, seg := range strings.Split(p, "/") {
+			if tools.IsGitPathComponent(seg) || (i == 0 && seg == ".blitz") {
+				return true
+			}
+			if !dots && strings.HasPrefix(seg, ".") {
+				return true
+			}
+		}
+		return !allow(p)
+	})
 }
 
 // walkFiles lists the files outside a repository, skipping dot folders
 // and common caches/dependencies (with dots, only .git and the top .blitz).
 func (w *Workspace) walkFiles(dots bool) ([]string, error) {
+	return walkRootFiles(w.Dir(), dots, true, maxWalked)
+}
+
+func walkRootFiles(dir string, dots, skipTopBlitz bool, limit int) ([]string, error) {
 	var paths []string
-	root, err := os.OpenRoot(w.Dir())
+	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -840,12 +987,12 @@ func (w *Workspace) walkFiles(dots bool) ([]string, error) {
 			return nil
 		}
 		if d.IsDir() {
-			if p != "." && strings.HasPrefix(name, ".") && (!dots || name == ".git" || p == ".blitz") {
+			if p != "." && (tools.IsGitPathComponent(name) || (skipTopBlitz && p == ".blitz") || (!dots && strings.HasPrefix(name, "."))) {
 				return fs.SkipDir
 			}
 			return nil
 		}
-		if len(paths) >= maxWalked {
+		if len(paths) >= limit {
 			return fs.SkipAll
 		}
 		paths = append(paths, p)

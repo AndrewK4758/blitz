@@ -86,6 +86,61 @@ func TestLocalPath(t *testing.T) {
 	}
 }
 
+func TestLocalPathInRoot(t *testing.T) {
+	for _, tt := range []struct {
+		dest, doc, root, want string
+		ok                    bool
+	}{
+		{"figs/a.png", "/ext/repo/docs/guide.md", "/ext/repo", "/ext/repo/docs/figs/a.png", true},
+		{"/images/logo.png", "/ext/repo/docs/guide.md", "/ext/repo", "/ext/repo/images/logo.png", true},
+		{"/ext/repo/images/logo.png", "/ext/repo/docs/guide.md", "/ext/repo", "/ext/repo/images/logo.png", true},
+		{"../../other-ext/secret.png", "/ext/repo/docs/guide.md", "/ext/repo", "", false},
+		{"figs/a.png", "C:/ext/repo/docs/guide.md", "C:/ext/repo", "C:/ext/repo/docs/figs/a.png", true},
+		{"C:/ext/repo/img/a.png", "C:/ext/repo/docs/guide.md", "C:/ext/repo", "C:/ext/repo/img/a.png", true},
+		{"D:/other/secret.png", "C:/ext/repo/docs/guide.md", "C:/ext/repo", "", false},
+		{`C:\ext\repo\img\b.png`, "C:/ext/repo/docs/guide.md", "C:/ext/repo", "C:/ext/repo/img/b.png", true},
+		{"figs/a.png", "/other/guide.md", "/ext/repo", "", false},
+		{`C:\ext\img.png`, "docs/a.md", "", "", false},
+		{`c:/ext/assets/logo.png`, "C:/Ext/docs/a.md", "C:/Ext", "C:/Ext/assets/logo.png", true},
+		{"C:/Ext", "C:/Ext/docs/a.md", "C:/Ext", "", false},
+		{"/ext/ro", "/ext/ro/docs/a.md", "/ext/ro", "", false},
+		{"/ext/ro/img.png", "/ext/ro/docs/a.md", "/ext/ro", "/ext/ro/img.png", true},
+		{".", "/ext/ro/a.md", "/ext/ro", "", false},
+		{"img.png", "/other/a.md", "/ext/ro", "", false},
+	} {
+		got, ok := LocalPathInRoot(tt.dest, tt.doc, tt.root)
+		assert.Equal(t, tt.ok, ok, "%s in %s", tt.dest, tt.root)
+		assert.Equal(t, tt.want, got, "%s in %s", tt.dest, tt.root)
+	}
+}
+
+func TestLocalPathInRootsCrossRoot(t *testing.T) {
+	extRoots := []string{"/ext/repo", "C:/ext/win"}
+	for _, tt := range []struct {
+		name, dest, doc, own, primary, want string
+		ok                                  bool
+	}{
+		{"ext doc to primary file", "/ws/app/images/logo.png", "/ext/repo/guide.md", "/ext/repo", "/ws/app", "images/logo.png", true},
+		{"ext doc root-relative stays in ext", "/images/logo.png", "/ext/repo/guide.md", "/ext/repo", "/ws/app", "/ext/repo/images/logo.png", true},
+		{"primary doc to ext file", "/ext/repo/docs/diagram.png", "guide.md", "", "/ws/app", "/ext/repo/docs/diagram.png", true},
+		{"ext doc to win primary file", `C:\ws\app\img\pic.png`, "/ext/repo/guide.md", "/ext/repo", "C:/ws/app", "img/pic.png", true},
+		{"escape primary rejected", "/ws/app/../secret.png", "/ext/repo/guide.md", "/ext/repo", "/ws/app", "", false},
+		{"unmounted drive rejected", "D:/secret/a.png", "/ext/repo/guide.md", "/ext/repo", "/ws/app", "", false},
+		{"win drive root external", "C:/img/a.png", "/ext/repo/guide.md", "/ext/repo", "/ws/app", "C:/img/a.png", true},
+		{"empty dest rejected", "   ", "/ext/repo/guide.md", "/ext/repo", "/ws/app", "", false},
+		{"url dest rejected", "https://example.com/a.png", "/ext/repo/guide.md", "/ext/repo", "/ws/app", "", false},
+		{"fragment dest rejected", "#top", "/ext/repo/guide.md", "/ext/repo", "/ws/app", "", false},
+		{"nested ext inside primary wins longest match", "/ws/app/vendor-ro/pic.png", "guide.md", "", "/ws/app", "/ws/app/vendor-ro/pic.png", true},
+		{"bare root path rejected", "/ws/app", "/ext/repo/guide.md", "/ext/repo", "/ws/app", "", false},
+	} {
+		roots := append([]string{"", "/"}, extRoots...)
+		roots = append(roots, "C:/", "/ws/app/vendor-ro")
+		got, ok := LocalPathInRoots(tt.dest, tt.doc, tt.own, tt.primary, roots)
+		assert.Equal(t, tt.ok, ok, tt.name)
+		assert.Equal(t, tt.want, got, tt.name)
+	}
+}
+
 func TestHTMLPicture(t *testing.T) {
 	p, ok := HTMLPicture(`<img src="figs/plot.png" width="300" alt="A &amp; B">`)
 	assert.True(t, ok)

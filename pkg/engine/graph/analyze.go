@@ -59,11 +59,26 @@ func (x *Index) Stats() Stats {
 			}
 		}
 	}
+	allowedComms := 0
+	for cid := range g.communities {
+		for _, id := range g.commNodes[cid] {
+			if n, ok := g.nodes[id]; ok && x.nodeAllowed(n) {
+				allowedComms++
+				break
+			}
+		}
+	}
+	allowedDocs := 0
+	for _, d := range g.docs {
+		if x.isAllowed(d.source, d.ref) {
+			allowedDocs++
+		}
+	}
 	return Stats{
-		Docs:           g.docCount,
+		Docs:           allowedDocs,
 		Nodes:          nodes,
 		Edges:          edges,
-		Communities:    len(g.communities),
+		Communities:    allowedComms,
 		ExtractedEdges: extracted,
 		InferredEdges:  inferred,
 		AmbiguousEdges: ambiguous,
@@ -688,6 +703,38 @@ func (x *Index) matchNode(g *memGraph, q string) string {
 	return bestID
 }
 
+func (x *Index) filterCommunity(g *memGraph, c Community, ids []string) (Community, []Node, bool) {
+	nodes := make([]Node, 0, len(ids))
+	allowedIDs := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if n, ok := g.nodes[id]; ok && x.nodeAllowed(n) {
+			nodes = append(nodes, n)
+			allowedIDs = append(allowedIDs, id)
+		}
+	}
+	if len(nodes) == 0 {
+		return Community{}, nil, false
+	}
+	c.Size = len(nodes)
+	if len(nodes) < len(ids) {
+		top := make([]string, len(allowedIDs))
+		copy(top, allowedIDs)
+		sort.Slice(top, func(i, j int) bool {
+			di, dj := g.nodes[top[i]].Degree, g.nodes[top[j]].Degree
+			if di != dj {
+				return di > dj
+			}
+			return top[i] < top[j]
+		})
+		if len(top) > 5 {
+			top = top[:5]
+		}
+		c.TopNodes = top
+		c.Label = communityLabel(g, allowedIDs, top)
+	}
+	return c, nodes, true
+}
+
 // Community returns the metadata and allowed member nodes for community cid.
 func (x *Index) Community(cid int) (Community, []Node, bool) {
 	g := x.getSnap()
@@ -695,14 +742,31 @@ func (x *Index) Community(cid int) (Community, []Node, bool) {
 	if !ok {
 		return Community{}, nil, false
 	}
-	ids := g.commNodes[cid]
-	nodes := make([]Node, 0, len(ids))
-	for _, id := range ids {
-		if n, ok := g.nodes[id]; ok && x.nodeAllowed(n) {
-			nodes = append(nodes, n)
+	return x.filterCommunity(g, c, g.commNodes[cid])
+}
+
+// Communities returns allowed communities sorted by size descending then ID
+// ascending, truncated to limit when limit > 0.
+func (x *Index) Communities(limit int) []Community {
+	g := x.getSnap()
+	out := make([]Community, 0, len(g.communities))
+	for cid, c := range g.communities {
+		fc, _, ok := x.filterCommunity(g, c, g.commNodes[cid])
+		if !ok {
+			continue
 		}
+		out = append(out, fc)
 	}
-	return c, nodes, true
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Size != out[j].Size {
+			return out[i].Size > out[j].Size
+		}
+		return out[i].ID < out[j].ID
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out
 }
 
 // ResolveSeeds fuses SearchNodes matches for query with nodes belonging to

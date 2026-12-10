@@ -24,15 +24,16 @@ import (
 // data/media targets (.csv, .xlsx, .png, etc.) and materialize stub KindFile nodes.
 var quotedPathRe = regexp.MustCompile(`["'\x60]([^"'\x60\s<>|*?]+\.(?:csv|tsv|xlsx|xls|ods|parquet|json|pdf|docx|png|jpg|jpeg|gif|webp|svg|md|markdown|py|go|ts|tsx|js|jsx|sql|sh|yaml|yml|toml|txt|ipynb))["'\x60]`)
 
-func resolveWorkspaceRef(baseDir, raw string) (string, bool) {
-	dest := strings.TrimSpace(raw)
+func resolveWorkspaceRef(rootDir, baseDir, raw string) (string, bool) {
+	dest := strings.TrimSpace(strings.ReplaceAll(raw, `\`, "/"))
 	if dest == "" ||
 		strings.HasPrefix(dest, "http://") ||
 		strings.HasPrefix(dest, "https://") ||
 		strings.HasPrefix(dest, "mailto:") ||
 		strings.HasPrefix(dest, "data:") ||
 		strings.HasPrefix(dest, "#") ||
-		strings.HasPrefix(dest, "/") {
+		strings.HasPrefix(dest, "/") ||
+		(len(dest) >= 2 && dest[1] == ':') {
 		return "", false
 	}
 	if idx := strings.IndexAny(dest, "#?"); idx >= 0 {
@@ -44,6 +45,9 @@ func resolveWorkspaceRef(baseDir, raw string) (string, bool) {
 	resolved := path.Clean(path.Join(baseDir, dest))
 	if resolved == "." || resolved == ".." || strings.HasPrefix(resolved, "../") || strings.HasPrefix(resolved, "/") {
 		return "", false
+	}
+	if rootDir != "" {
+		return rootDir + "/" + resolved, true
 	}
 	return resolved, true
 }
@@ -79,9 +83,9 @@ func extractPathRefsFromLine(d DocInput, sourceID, line string, rel Relation, se
 	if len(line) > maxRegexLineBytes {
 		return
 	}
-	dir := path.Dir(d.Ref)
+	dir := docRelDir(d)
 	for _, m := range quotedPathRe.FindAllStringSubmatch(line, -1) {
-		if resolved, ok := resolveWorkspaceRef(dir, m[1]); ok {
+		if resolved, ok := resolveWorkspaceRef(d.RootDir, dir, m[1]); ok {
 			addFileTargetEdge(d, sourceID, resolved, rel, ConfExtracted, 1.0, seenEdges, seenNodes, nodes, edges)
 		}
 	}
@@ -97,7 +101,7 @@ func extractSpecIDsFromLine(d DocInput, sourceID, line string, seenSpecs map[str
 			continue
 		}
 		seenSpecs[specID] = true
-		specNodeID := "spec:" + specID
+		specNodeID := scopedID("spec:", d.RootDir, specID)
 		*nodes = append(*nodes, Node{
 			ID:     specNodeID,
 			Label:  specID,

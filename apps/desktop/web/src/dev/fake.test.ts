@@ -16,7 +16,8 @@
 
 import path from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { config, workers, workspaces } from "../api";
+import { config, files, workers, workspaces } from "../api";
+import { GitAction } from "../gen/blitz/v1/file_pb";
 
 // ?fake as strict as the service: what the service refuses, the fake
 // refuses; what it keeps, the fake gives back. The fake reads its
@@ -107,5 +108,36 @@ describe("the fake service", () => {
     expect(updated.dirs.find((d) => d.path === extra)?.mode).toBe(2);
     const removed = await workspaces.removeExternalDir({ workspace: ws, path: extra });
     expect(removed.dirs.some((d) => d.path === extra)).toBe(false);
+  });
+
+  it("enforces external root read-only, cross-root move, findFiles bounds, and git path guards in fake FileService", async () => {
+    const ws = path.posix.join("/w");
+    const roRoot = path.posix.join("/opt", "shared-docs");
+    const rwRoot = path.posix.join("/opt", "ext-rw");
+    const rootList = await files.listDir({ workspace: ws, path: "" });
+    expect(rootList.externalRoots.map((r) => ({ path: r.path, readOnly: r.readOnly }))).toEqual([{ path: roRoot, readOnly: true }]);
+
+    // Default global external root is READ_ONLY across write, folder, and delete operations.
+    const roFile = path.posix.join(roRoot, "notes.md");
+    await expect(files.writeFile({ workspace: ws, path: roFile, text: "x", version: "" })).rejects.toThrow("read-only");
+    await expect(files.createFolder({ workspace: ws, path: path.posix.join(roRoot, "sub") })).rejects.toThrow("read-only");
+    await expect(files.deleteFile({ workspace: ws, path: roFile, undoable: false })).rejects.toThrow("read-only");
+
+    // Adding an RW external root propagates live to FileService and stays isolated from primary git and cross-root rename.
+    await workspaces.addExternalDir({ workspace: ws, path: rwRoot, mode: 2 });
+    const rwFile = path.posix.join(rwRoot, "sub", "note.md");
+    const rwBackslash = String.raw`\opt\ext-rw\sub\note.md`.replace(/^\\/, "/opt/ext-rw/sub/note.md");
+    const written = await files.writeFile({ workspace: ws, path: rwFile, text: "hello", version: "" });
+    expect(written.version).toBeTruthy();
+    expect((await files.statFiles({ workspace: ws, paths: [rwFile, rwBackslash] })).versions[rwFile]).toBe(written.version);
+    expect((await files.readFile({ workspace: ws, path: rwFile })).readOnly).toBe(false);
+    await expect(files.renameFile({ workspace: ws, from: rwFile, to: "moved.md" })).rejects.toThrow("cannot move across workspace roots");
+    await expect(files.gitFileAction({ workspace: ws, path: rwFile, action: GitAction.STAGE })).rejects.toThrow("primary workspace");
+    await expect(files.getFileHistory({ workspace: ws, path: rwFile })).rejects.toThrow("primary workspace");
+    expect((await files.findFiles({ workspace: ws, query: "note", folders: true })).paths).toContain(rwFile);
+
+    await files.deleteFile({ workspace: ws, path: rwFile, undoable: false });
+    await workspaces.removeExternalDir({ workspace: ws, path: rwRoot });
+    expect((await files.findFiles({ workspace: ws, query: "note" })).paths).not.toContain(rwFile);
   });
 });

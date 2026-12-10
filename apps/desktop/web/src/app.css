@@ -866,6 +866,9 @@ body.resizing iframe, body.resizing .cm-editor { pointer-events: none; }
 .tree-row .tree-where { flex: none; max-width: 45%; color: var(--md-on-surface-variant); font-size: 12px; }
 .tree-row.naming { cursor: default; }
 .tree-row.naming:hover { background: none; }
+.tree-section-head { padding: 10px 8px 4px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+.tree-row.tree-external-root .tree-name { font-weight: 500; }
+.tree-ro-badge { flex: none; font-size: 11px; padding: 1px 6px; border-radius: var(--md-shape-xs); border: 1px solid var(--md-outline-variant); }
 .tree-input { flex: 1; min-width: 0; height: 24px; padding: 0 6px; font: 400 13px/20px var(--md-font); }
 
 .editor-pane { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--md-surface); }

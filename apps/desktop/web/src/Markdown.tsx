@@ -40,6 +40,8 @@ import { FileKind } from "./gen/blitz/v1/file_pb";
 import { useFileLinks, useFileRef } from "./files/links";
 import { resolveLink, slugger, type LinkTarget } from "./files/mdlinks";
 import { githubMath } from "./files/math";
+import { normalizeSlash, rootOf, type ExternalRootInfo } from "./files/roots";
+import { parentOf } from "./files/tree";
 import { isLocalLink } from "./files/webTabs";
 import { htmlPicture, isDataImage, pictureURL } from "./files/pictures";
 import { closingIndex, safeHTML, type SafeNode } from "./files/safeHtml";
@@ -52,6 +54,7 @@ import { Icon, useSnackbar } from "@blitz/webui";
 interface MarkdownDoc {
   dir: string;
   path: string;
+  externalRoots?: readonly ExternalRootInfo[];
 }
 
 const DocContext = createContext<MarkdownDoc | null>(null);
@@ -85,10 +88,11 @@ export function scrollToHeading(el: Element | null, id: string): boolean {
 // Opens a path in the workspace: a file in the editor (at a line, or at a
 // heading of a Markdown file), a folder in the tree; one that isn't there
 // says so.
-async function openPath(dir: string, to: Extract<LinkTarget, { kind: "path" }>) {
+async function openPath(dir: string, to: Extract<LinkTarget, { kind: "path" }>, externalRoots: readonly ExternalRootInfo[] = []) {
   if (to.folder) return revealInTree({ dir, path: to.path });
-  const slash = to.path.lastIndexOf("/");
-  const parent = slash < 0 ? "" : to.path.slice(0, slash);
+  const extRoot = rootOf(to.path, externalRoots);
+  if (extRoot && normalizeSlash(to.path) === extRoot) return revealInTree({ dir, path: extRoot });
+  const parent = parentOf(to.path, externalRoots);
   const { entries } = await files.listDir({ workspace: dir, path: parent, showHidden: true });
   const entry = entries.find((e) => e.path === to.path);
   if (!entry) throw new Error(t("desktop.markdown.missing", { path: to.path }));
@@ -103,11 +107,11 @@ async function openPath(dir: string, to: Extract<LinkTarget, { kind: "path" }>) 
  * shows them: spec_038_electron EL-102), #heading to it in el's document,
  * a workspace path in the editor or the tree; fail says why not.
  */
-export function followLink(href: string, doc: { dir: string; path: string }, el: Element, fail: (message: string) => void) {
-  follow(resolveLink(href, doc.path), href, doc, doc.dir, el, fail);
+export function followLink(href: string, doc: { dir: string; path: string; externalRoots?: readonly ExternalRootInfo[] }, el: Element, fail: (message: string) => void) {
+  follow(resolveLink(href, doc.path, doc.externalRoots, doc.dir), href, doc, doc.dir, el, fail, doc.externalRoots);
 }
 
-function follow(to: LinkTarget, href: string, doc: { path: string } | null, dir: string | undefined, el: Element, fail: (message: string) => void) {
+function follow(to: LinkTarget, href: string, doc: { path: string } | null, dir: string | undefined, el: Element, fail: (message: string) => void, externalRoots?: readonly ExternalRootInfo[]) {
   const failed = (err: unknown) => fail(message(err));
   if (to.kind === "url") {
     if (dir && canPreview() && isLocalLink(to.href)) openWeb({ dir, url: to.href });
@@ -117,7 +121,7 @@ function follow(to: LinkTarget, href: string, doc: { path: string } | null, dir:
   else if (to.kind === "outside") fail(t("desktop.markdown.outside", { href }));
   else if (doc && to.path === doc.path && !to.folder && !to.line) {
     if (to.anchor) scrollToHeading(el, to.anchor);
-  } else if (dir !== undefined) openPath(dir, to).catch(failed);
+  } else if (dir !== undefined) openPath(dir, to, externalRoots).catch(failed);
 }
 
 // A link in a page of the user docs: another page, a heading, or the web.
@@ -145,14 +149,15 @@ function Link({ href, children }: { href?: string; children?: ReactNode }) {
   const links = useFileLinks();
   if (!href) return <>{children}</>;
   if (docs) return <DocsLink docs={docs} href={href}>{children}</DocsLink>;
-  let to = resolveLink(href, doc ? doc.path : null);
+  const externalRoots = doc?.externalRoots ?? links?.externalRoots ?? [];
   const dir = doc?.dir ?? links?.dir;
+  let to = resolveLink(href, doc ? doc.path : null, externalRoots, dir ?? "");
   // In the chat, only paths to files the workspace has are links to them.
   if (to.kind === "path" && !doc && !(links?.known.has(to.path) || (to.folder && to.path))) to = { kind: "url", href };
   if (to.kind === "anchor" && !doc) to = { kind: "url", href };
   const onClick = (e: MouseEvent<HTMLAnchorElement>) => {
     e.preventDefault();
-    follow(to, href, doc, dir, e.currentTarget, (m) => snack(m, { error: true }));
+    follow(to, href, doc, dir, e.currentTarget, (m) => snack(m, { error: true }), externalRoots);
   };
   return (
     <a href={href} title={href} onClick={onClick}>
@@ -201,15 +206,16 @@ function Picture({ src, alt, width, height }: { src: string; alt: string; width?
   const docs = useContext(DocsContext);
   const links = useFileLinks();
   const dir = doc?.dir ?? links?.dir ?? "";
+  const externalRoots = doc?.externalRoots ?? links?.externalRoots;
   const [url, setUrl] = useState(() => (isDataImage(src) ? src.trim() : (docs?.picture(src) ?? "")));
   useEffect(() => {
     if (docs) return; // the docs' pictures are the app's own
     let live = true;
-    void pictureURL(dir, doc ? doc.path : null, src).then((u) => live && setUrl(u));
+    void pictureURL(dir, doc ? doc.path : null, src, externalRoots).then((u) => live && setUrl(u));
     return () => {
       live = false;
     };
-  }, [dir, doc, docs, src]);
+  }, [dir, doc, docs, src, externalRoots]);
   return (
     <span className="md-image" data-src={src} data-alt={alt}>
       {url ? (

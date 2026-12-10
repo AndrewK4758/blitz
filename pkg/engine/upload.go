@@ -60,7 +60,7 @@ type upload struct {
 // version. A failed call ends the upload; one left ten minutes without a
 // chunk is dropped.
 func (w *Workspace) UploadFile(ctx context.Context, p, id string, data []byte, done, replace bool) (string, string, error) {
-	rel, slash, err := userPath(p)
+	rel, slash, _, _, err := w.resolveUserPath(p)
 	if err != nil {
 		return "", "", err
 	}

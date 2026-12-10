@@ -14,18 +14,20 @@
  * limitations under the License.
  */
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { files } from "./api";
 import { Conversation } from "./Conversation";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { addToContext, compose, filesTouchedEvent, openFileEvent, type OpenFileDetail } from "./events";
 import { FileLinksProvider } from "./files/links";
+import { filterNonNestedRoots, normalizeSlash, type ExternalRootInfo } from "./files/roots";
 import { editorConfig, onEditorMessage, toEditor } from "./host";
 import { t } from "./i18n";
 import { waiting } from "./project";
 import { ProjectDialog } from "./ProjectDialog";
 import { AppStateProvider, useApp } from "./state";
 import { SnackbarProvider } from "@blitz/webui";
-import { useWorkspaceSettings } from "./workspaceSettings";
+import { useOnConfigChanged, useWorkspaceSettings } from "./workspaceSettings";
 
 /**
  * The page inside an editor (spec_027_parity PAR-INT-02): one workspace's
@@ -50,6 +52,30 @@ function Panel() {
   const { loaded } = useApp();
   const { settings, modelProblem, project, reviewing, setReviewing, refreshSettings } = useWorkspaceSettings(dir);
   const [touched, setTouched] = useState(0);
+  const [externalRoots, setExternalRoots] = useState<ExternalRootInfo[]>([]);
+  const shownDir = useRef(dir);
+  shownDir.current = dir;
+  const refreshExternalRoots = useCallback(async () => {
+    try {
+      const r = await files.listDir({ workspace: dir, path: "" });
+      if (shownDir.current !== dir) return;
+      setExternalRoots(
+        filterNonNestedRoots(
+          dir,
+          (r.externalRoots ?? []).map((er) => ({ path: normalizeSlash(er.path), readOnly: er.readOnly })),
+        ),
+      );
+    } catch {
+      // Transient list error; retries on configChanged.
+    }
+  }, [dir]);
+  useEffect(() => {
+    void refreshExternalRoots();
+  }, [refreshExternalRoots]);
+  useOnConfigChanged(dir, () => {
+    void refreshExternalRoots();
+    setTouched((n) => n + 1);
+  });
 
   // The editor's selection and files come into the composer.
   useEffect(() => {
@@ -80,7 +106,7 @@ function Panel() {
   const name = dir.slice(dir.lastIndexOf("/") + 1) || dir;
   return (
     <main className="editor-panel" aria-label={t("desktop.view.chat")}>
-      <FileLinksProvider dir={dir} refresh={touched}>
+      <FileLinksProvider dir={dir} refresh={touched} externalRoots={externalRoots}>
         <Conversation
           dir={dir}
           name={name}

@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import {
   mdiChevronDoubleLeft,
   mdiClose,
@@ -33,17 +33,30 @@ import { ContextMenu, Icon, IconButton, ResizeHandle, useSnackbar } from "@blitz
 import { files } from "../api";
 import { fileManager } from "../desktop";
 import { message } from "../errors";
+import { configChangedEvent, type ConfigChangedDetail } from "../events";
 import { type FileEntry } from "../gen/blitz/v1/file_pb";
 import { t } from "../i18n";
 import { useOrgBranding } from "../orgBranding";
 import { useAdvanced, useApp } from "../state";
 import { fileIcon } from "./icons";
 import { languageSession } from "./language";
+import {
+  absolutePath,
+  filterNonNestedRoots,
+  isAbsPath,
+  isMountedExternalRoot,
+  isReadOnlyRoot,
+  isWithinRoot,
+  normalizeSlash,
+  rootOf,
+  topLevelExternalRoots,
+  type ExternalRootInfo,
+} from "./roots";
 import { NameInput, ShelfDialogs } from "./ShelfDialogs";
 import { handleShelfKeyDown } from "./shelfKeyHandler";
 import { buildShelfMenuItems } from "./shelfMenus";
 import { ShelfTreeRow } from "./ShelfTreeRow";
-import { findEntry, liveRelistMs, slowOpen, type Naming } from "./shelfTypes";
+import { externalRootEntry, findEntry, liveRelistMs, slowOpen, type Naming } from "./shelfTypes";
 import {
   ancestors,
   emptyTree,
@@ -51,11 +64,13 @@ import {
   nameOf,
   parentOf,
   problemsUp,
+  pruneRemovedRoots,
   rows,
   setExpanded,
   shownFolders,
   topmost,
   withChildren,
+  type Row,
   type Tree,
 } from "./tree";
 import { useShelfDragDrop } from "./useShelfDragDrop";
@@ -86,10 +101,13 @@ export function FilesShelf({
   width,
   onResize,
   readOnly = "",
+  onExternalRoots,
 }: {
   dir: string;
   /** Why the workspace's files can only be read (a Viewer's clone, EN-60); "" when they can change. */
   readOnly?: string;
+  /** Called when the workspace's active external roots change. */
+  onExternalRoots?: (roots: ExternalRootInfo[]) => void;
   /** Its width in pixels; dragging its edge sets another. */
   width: number;
   onResize: (w: number) => void;
@@ -146,14 +164,62 @@ export function FilesShelf({
   // Big folders listed further (FIL-39): how many each lists, and which are cut short.
   const limits = useRef(new Map<string, number>());
   const [truncated, setTruncated] = useState<ReadonlySet<string>>(new Set());
+  const [externalRoots, setExternalRoots] = useState<ExternalRootInfo[]>([]);
+  const externalRootsRef = useRef(externalRoots);
+  externalRootsRef.current = externalRoots;
+  const treeRef = useRef(tree);
+  treeRef.current = tree;
+  const isPathReadOnly = useCallback(
+    (p: string): boolean => {
+      if (readOnly) return true;
+      if (!p) return false;
+      if (isReadOnlyRoot(p, externalRootsRef.current)) return true;
+      if (findEntry(treeRef.current, p, externalRootsRef.current)?.readOnly) return true;
+      const ownRoot = rootOf(p, externalRootsRef.current);
+      return ancestors(p, externalRootsRef.current).some(
+        (a) => (!ownRoot || isWithinRoot(a, ownRoot)) && Boolean(findEntry(treeRef.current, a, externalRootsRef.current)?.readOnly),
+      );
+    },
+    [readOnly],
+  );
+  const isPathLocked = useCallback(
+    (p: string): boolean => {
+      if (isPathReadOnly(p)) return true;
+      if (isMountedExternalRoot(p, externalRootsRef.current)) return true;
+      const np = normalizeSlash(p);
+      if (
+        externalRootsRef.current.some(
+          (r) => r.readOnly && normalizeSlash(r.path) !== np && (np === "" ? !isAbsPath(r.path) : isWithinRoot(r.path, np)),
+        )
+      ) {
+        return true;
+      }
+      const prefix = np ? np + "/" : "";
+      const stack = [...(treeRef.current.children.get(p) ?? [])];
+      const seen = new Set<string>();
+      while (stack.length > 0) {
+        const entry = stack.pop()!;
+        if (seen.has(entry.path)) continue;
+        seen.add(entry.path);
+        if (prefix && !entry.path.startsWith(prefix)) continue;
+        if (entry.readOnly) return true;
+        if (isFolder(entry)) {
+          const sub = treeRef.current.children.get(entry.path);
+          if (sub) stack.push(...sub);
+        }
+      }
+      return false;
+    },
+    [isPathReadOnly],
+  );
   // The language servers' problems, each file's and folder's worst (FIL-46).
   const [problems, setProblems] = useState<ReadonlyMap<string, "error" | "warning">>(new Map());
   useEffect(() => {
     const session = languageSession(dir);
-    const show = () => setProblems(problemsUp(session.worstProblems()));
-    show();
-    return session.subscribeAll(show);
-  }, [dir]);
+    const showProblems = () => setProblems(problemsUp(session.worstProblems(), externalRootsRef.current));
+    showProblems();
+    return session.subscribeAll(showProblems);
+  }, [dir, externalRoots]);
   // The workspace is a git repository (from its listing): git actions are offered.
   const [repo, setRepo] = useState(false);
   const [error, setError] = useState("");
@@ -166,18 +232,30 @@ export function FilesShelf({
   useEffect(() => {
     setOpened(false);
     setWaiting("");
+    externalRootsRef.current = [];
+    setExternalRoots([]);
     // Shown only when opening takes a while, so a quick one doesn't flash.
     const ids = [window.setTimeout(() => setWaiting("opening"), 300), window.setTimeout(() => setWaiting("slow"), slowOpen)];
     return () => ids.forEach((id) => window.clearTimeout(id));
   }, [dir]);
   const list = useRef<HTMLDivElement>(null);
-  const treeRef = useRef(tree);
-  treeRef.current = tree;
 
   const load = useCallback(
     async (folder: string) => {
       const res = await files.listDir({ workspace: dir, path: folder, showHidden, limit: limits.current.get(folder) ?? 0 });
-      setTree((tr) => withChildren(tr, folder, res.entries));
+      if (folder === "") {
+        setRepo(res.repo);
+        const nextRoots = filterNonNestedRoots(
+          dir,
+          (res.externalRoots ?? []).map((r) => ({ path: r.path, readOnly: r.readOnly })),
+        );
+        externalRootsRef.current = nextRoots;
+        setExternalRoots(nextRoots);
+        onExternalRoots?.(nextRoots);
+        setTree((tr) => pruneRemovedRoots(withChildren(tr, folder, res.entries), nextRoots));
+      } else {
+        setTree((tr) => withChildren(tr, folder, res.entries));
+      }
       setTruncated((s) => {
         if (s.has(folder) === res.truncated) return s;
         const next = new Set(s);
@@ -185,18 +263,17 @@ export function FilesShelf({
         else next.delete(folder);
         return next;
       });
-      if (folder === "") setRepo(res.repo);
       return res.entries;
     },
-    [dir, showHidden],
+    [dir, showHidden, onExternalRoots],
   );
 
   // Everything shown, listed again: at first, when hidden files are
-  // toggled, and on a refresh.
+  // toggled, and on a refresh or config change.
   const reloadAll = useCallback(async () => {
-    const [root, ...rest] = shownFolders(treeRef.current);
+    const [, ...rest] = shownFolders(treeRef.current, externalRootsRef.current);
     try {
-      await load(root);
+      await load("");
       setError("");
     } catch (e) {
       setError(message(e));
@@ -204,7 +281,8 @@ export function FilesShelf({
     } finally {
       setOpened(true);
     }
-    await Promise.all(rest.map((f) => load(f).catch(() => undefined)));
+    const valid = rest.filter((f) => !isAbsPath(f) || rootOf(f, externalRootsRef.current) !== null);
+    await Promise.all(valid.map((f) => load(f).catch(() => undefined)));
   }, [load]);
   const reloadRef = useRef(reloadAll);
   reloadRef.current = reloadAll;
@@ -214,12 +292,20 @@ export function FilesShelf({
   useEffect(() => {
     if (refresh) void reloadRef.current();
   }, [refresh]);
+  useEffect(() => {
+    const onConfig = (ev: Event) => {
+      const detail = (ev as CustomEvent<ConfigChangedDetail | undefined>).detail;
+      if (!detail || !detail.dir || detail.dir === dir) void reloadRef.current();
+    };
+    window.addEventListener(configChangedEvent, onConfig);
+    return () => window.removeEventListener(configChangedEvent, onConfig);
+  }, [dir]);
 
   // The service watches the open folders and says which changed, so the
   // tree lists just those (FIL-33b); while it can't, the tree lists on the
   // poll, and when it can, once a minute anyway.
   const [live, setLive] = useState(false);
-  const watched = shownFolders(tree).join("\n");
+  const watched = shownFolders(tree, externalRoots).join("\n");
   const onDiskRef = useRef(onDiskChange);
   onDiskRef.current = onDiskChange;
   useEffect(() => {
@@ -268,7 +354,7 @@ export function FilesShelf({
   // Shows a path: opens its folders, selects it, scrolls to it.
   const show = useCallback(
     async (path: string, select = true) => {
-      for (const folder of ancestors(path)) {
+      for (const folder of ancestors(path, externalRootsRef.current)) {
         setTree((tr) => setExpanded(tr, folder, true));
         if (!treeRef.current.children.has(folder)) await load(folder).catch(() => undefined);
       }
@@ -291,7 +377,7 @@ export function FilesShelf({
   }, [active, follow, opened, show]);
 
   // The folder new files go in: the selected folder, or the selected file's.
-  const { startNew, finishNaming, remove, paste, duplicate, runGit } = useFilesShelfActions({
+  const { startNew, finishNaming, remove, paste, duplicate, runGit, targetFolder } = useFilesShelfActions({
     dir,
     tree,
     setTree,
@@ -310,6 +396,10 @@ export function FilesShelf({
     onOpen,
     onChanged,
     snack,
+    readOnly,
+    externalRoots,
+    isPathReadOnly,
+    isPathLocked,
   });
 
   // Show in Finder / Dolphin / …, in the app only.
@@ -319,12 +409,12 @@ export function FilesShelf({
   }, []);
 
   const copy = (text: string) => navigator.clipboard?.writeText(text).then(() => snack(t("desktop.files.copied")));
-  const absolute = (p: string) => (p ? `${dir.replace(/\/+$/, "")}/${p}` : dir);
+  const absolute = (p: string) => absolutePath(dir, p);
 
   // The context paths of paths: a folder's ends in "/".
   const contextPaths = (paths: string[]) =>
     paths.map((p) => {
-      const e = findEntry(treeRef.current, p);
+      const e = findEntry(treeRef.current, p, externalRootsRef.current);
       return e && isFolder(e) ? `${p}/` : p;
     });
 
@@ -345,16 +435,27 @@ export function FilesShelf({
     onMoved,
     onChanged,
     snack,
+    readOnly,
+    externalRoots,
+    isPathReadOnly,
+    isPathLocked,
   });
 
-  const shown = rows(tree, "", 0, view);
+  const primaryRows = rows(tree, "", 0, view);
+  const externalRows: Row[] = topLevelExternalRoots(externalRoots).flatMap((r) => {
+    const out: Row[] = [{ entry: externalRootEntry(r), depth: 0 }];
+    if (tree.expanded.has(r.path)) out.push(...rows(tree, r.path, 1, view));
+    return out;
+  });
+  const shown = [...primaryRows, ...externalRows];
+  const targetRO = Boolean(readOnly) || isPathReadOnly(targetFolder());
   // Where a big folder's "Show more" goes: after the last row under it (FIL-39).
   const moreAfter = new Map<number, string>();
   for (const folder of truncated) {
     if (folder !== "" && !tree.expanded.has(folder)) continue;
     let last = -1;
     shown.forEach((r, i) => {
-      if (folder === "" || r.entry.path.startsWith(folder + "/")) last = i;
+      if (folder === "" ? !isAbsPath(r.entry.path) : r.entry.path === folder || r.entry.path.startsWith(folder + "/")) last = i;
     });
     if (last >= 0) moreAfter.set(last, folder);
   }
@@ -396,8 +497,12 @@ export function FilesShelf({
   const openFound = (p: string) => {
     const path = p.endsWith("/") ? p.slice(0, -1) : p;
     setFilter(null);
-    if (p.endsWith("/")) void show(path).then(() => findEntry(treeRef.current, path) && toggle(findEntry(treeRef.current, path)!, true));
-    else {
+    if (p.endsWith("/")) {
+      void show(path).then(() => {
+        const foundEntry = findEntry(treeRef.current, path, externalRootsRef.current);
+        if (foundEntry) void toggle(foundEntry, true);
+      });
+    } else {
       void show(path);
       onOpen(path);
     }
@@ -413,8 +518,8 @@ export function FilesShelf({
       <ResizeHandle width={width} edge="right" min={200} max={() => Math.min(560, window.innerWidth - 600)} label={t("desktop.files.resize")} onResize={onResize} />
       <div className="panel-head files-head">
         <span className="t-title-sm spacer">{t("desktop.files.title")}</span>
-        {!readOnly && <IconButton icon={mdiFilePlusOutline} label={t("desktop.files.new_file")} small onClick={() => void startNew("file")} />}
-        {!readOnly && <IconButton icon={mdiFolderPlusOutline} label={t("desktop.files.new_folder")} small onClick={() => void startNew("folder")} />}
+        {!readOnly && <IconButton icon={mdiFilePlusOutline} label={t("desktop.files.new_file")} small disabled={targetRO} onClick={() => void startNew("file")} />}
+        {!readOnly && <IconButton icon={mdiFolderPlusOutline} label={t("desktop.files.new_folder")} small disabled={targetRO} onClick={() => void startNew("folder")} />}
         {advanced && (
           <>
             <IconButton icon={mdiRefresh} label={t("desktop.files.refresh")} small onClick={() => void reloadAll()} />
@@ -459,7 +564,7 @@ export function FilesShelf({
               <span className="tree-twisty" />
               <Icon path={folder ? mdiFolderOutline : fileIcon(nameOf(path))} size="sm" className="tree-icon" />
               <span className="ellipsis tree-name">{nameOf(path)}</span>
-              <span className="ellipsis tree-where">{parentOf(path)}</span>
+              <span className="ellipsis tree-where">{parentOf(path, externalRoots)}</span>
             </button>
           );
         })}
@@ -471,7 +576,7 @@ export function FilesShelf({
         role="tree"
         ref={list}
         onKeyDown={(ev) =>
-          handleShelfKeyDown(ev, { naming, shown, selected, picked, clip, tree, anchor, list, typed, selection, setSelected, setLead, setPicked, setNaming, setClip, toggle, onOpen, remove, paste, duplicate })
+          handleShelfKeyDown(ev, { naming, shown, selected, picked, clip, tree, anchor, list, typed, selection, setSelected, setLead, setPicked, setNaming, setClip, toggle, onOpen, remove, paste, duplicate, readOnly, externalRoots, isPathReadOnly, isPathLocked })
         }
         // A click on the background clears the selection.
         onClick={(e) => {
@@ -495,33 +600,40 @@ export function FilesShelf({
         {error && <p className="error-text t-body-sm files-note">{error}</p>}
         {newRow("", 0)}
         {shown.map((r, index) => (
-          <ShelfTreeRow
-            key={r.entry.path}
-            row={r}
-            shown={shown}
-            tree={tree}
-            selected={selected}
-            picked={picked}
-            active={active}
-            dropInto={drag.dropInto}
-            naming={naming}
-            problems={problems}
-            clip={clip}
-            more={moreAfter.get(index)}
-            anchor={anchor}
-            isPicked={isPicked}
-            onSetSelected={setSelected}
-            onSetLead={setLead}
-            onSetPicked={setPicked}
-            onToggle={toggle}
-            onOpen={onOpen}
-            onFinishNaming={finishNaming}
-            onStartRowDrag={drag.startRowDrag}
-            onEndDrag={drag.endDrag}
-            onContextMenu={setMenu}
-            onShowMore={showMore}
-            renderNewRow={newRow}
-          />
+          <Fragment key={r.entry.path}>
+            {index === primaryRows.length && externalRows.length > 0 && (
+              <div className="tree-section-head muted t-label-sm">{t("desktop.files.external_section")}</div>
+            )}
+            <ShelfTreeRow
+              row={r}
+              shown={shown}
+              tree={tree}
+              selected={selected}
+              picked={picked}
+              active={active}
+              dropInto={drag.dropInto}
+              naming={naming}
+              problems={problems}
+              clip={clip}
+              more={moreAfter.get(index)}
+              anchor={anchor}
+              externalRoots={externalRoots}
+              readOnly={readOnly}
+              isPathReadOnly={isPathReadOnly}
+              isPicked={isPicked}
+              onSetSelected={setSelected}
+              onSetLead={setLead}
+              onSetPicked={setPicked}
+              onToggle={toggle}
+              onOpen={onOpen}
+              onFinishNaming={finishNaming}
+              onStartRowDrag={drag.startRowDrag}
+              onEndDrag={drag.endDrag}
+              onContextMenu={setMenu}
+              onShowMore={showMore}
+              renderNewRow={newRow}
+            />
+          </Fragment>
         ))}
         {!opened && !error && waiting && (
           <p className="muted t-body-sm files-note row" role="status">
@@ -565,6 +677,10 @@ export function FilesShelf({
             onTerminal,
             updatePrefs: update,
             snack,
+            readOnly,
+            externalRoots,
+            isPathReadOnly,
+            isPathLocked,
           })}
           onClose={() => setMenu(null)}
         />

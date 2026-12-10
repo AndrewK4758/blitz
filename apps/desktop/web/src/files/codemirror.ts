@@ -151,6 +151,7 @@ export interface EditorHooks {
 }
 
 const wrapping = new Compartment();
+const readOnlyCompartment = new Compartment();
 
 /** The language CodeMirror knows for a file name, if any. */
 export function languageOf(path: string): LanguageDescription | null {
@@ -192,6 +193,7 @@ export function tabAction(state: EditorState): "indent" | "insert" | "complete" 
 export const tabKey: KeyBinding = {
   key: "Tab",
   run: (view) => {
+    if (view.state.readOnly) return false;
     if (completionStatus(view.state) === "active") return acceptCompletion(view);
     switch (tabAction(view.state)) {
       case "indent":
@@ -204,7 +206,7 @@ export const tabKey: KeyBinding = {
         return true; // never moves focus out of the editor
     }
   },
-  shift: indentLess,
+  shift: (view) => (view.state.readOnly ? false : indentLess(view)),
 };
 
 let layer: HTMLElement | undefined;
@@ -273,7 +275,7 @@ const markdownMath = {
  * A new editor state for a file's text, with its language (languageSupport)
  * and any extra extensions; words completes words from the file too.
  */
-export function fileState(text: string, lang: Extension, hooks: EditorHooks, wrap = false, extra: Extension = [], words = true): EditorState {
+export function fileState(text: string, lang: Extension, hooks: EditorHooks, wrap = false, extra: Extension = [], words = true, readOnly = false): EditorState {
   const extensions: Extension[] = [
     lineNumbers(),
     highlightActiveLineGutter(),
@@ -301,7 +303,7 @@ export function fileState(text: string, lang: Extension, hooks: EditorHooks, wra
     search({ top: true }),
     EditorState.phrases.of(findPhrases()),
     keymap.of([
-      { key: "Mod-s", preventDefault: true, run: () => (hooks.save(), true) },
+      { key: "Mod-s", preventDefault: true, run: (view) => (view.state.readOnly ? true : (hooks.save(), true)) },
       { key: "Ctrl-g", run: gotoLine },
       ...closeBracketsKeymap,
       ...defaultKeymap,
@@ -314,6 +316,7 @@ export function fileState(text: string, lang: Extension, hooks: EditorHooks, wra
     lang,
     extra,
     wrapping.of(wrap ? EditorView.lineWrapping : []),
+    readOnlyCompartment.of(readOnly ? EditorState.readOnly.of(true) : []),
     theme,
     EditorView.updateListener.of((u) => {
       if (u.docChanged) hooks.changed(u.state);
@@ -349,6 +352,17 @@ export function embeddedCode(lang: Extension, keys: KeyBinding[]): Extension {
 /** Turns soft wrapping on or off. */
 export function setWrap(view: EditorView, wrap: boolean) {
   view.dispatch({ effects: wrapping.reconfigure(wrap ? EditorView.lineWrapping : []) });
+}
+
+/** Updates the read-only compartment on a mounted editor view. */
+export function setReadOnly(view: EditorView, readOnly: boolean) {
+  view.dispatch({ effects: readOnlyCompartment.reconfigure(readOnly ? EditorState.readOnly.of(true) : []) });
+}
+
+/** Returns a state updated to reflect readOnly when its current flag differs. */
+export function withReadOnly(state: EditorState, readOnly: boolean): EditorState {
+  if (state.readOnly === readOnly) return state;
+  return state.update({ effects: readOnlyCompartment.reconfigure(readOnly ? EditorState.readOnly.of(true) : []) }).state;
 }
 
 /** Moves the cursor to line (and column), in the middle of the view. */

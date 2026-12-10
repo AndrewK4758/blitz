@@ -35,7 +35,7 @@ import { fakeSessionService } from "./fakeSessionService";
 import { fakeTerminals } from "./fakeTerminal";
 import { fakeVoice } from "./fakeVoice";
 import { fakeWorkerService } from "./fakeWorkerService";
-import { fakeWorkspaceService } from "./fakeWorkspaceService";
+import { fakeExternalRootsFor, fakeWorkspaceService, type FakeExternalDirEntry } from "./fakeWorkspaceService";
 
 /** Replaces the service with the in-page fake (development: ?fake). */
 export function installFake() {
@@ -43,8 +43,9 @@ export function installFake() {
     createRouterTransport((router) => {
       // Every server stream with the page server's keepalives in it.
       const service = keepalivesFor(router);
+      const externalDirs = new Map<string, FakeExternalDirEntry[]>();
       service(SessionService, fakeSessionService());
-      service(WorkspaceService, fakeWorkspaceService());
+      service(WorkspaceService, fakeWorkspaceService({ externalDirs }));
       service(ConfigService, fakeConfigService());
       service(TerminalService, fakeTerminals());
       service(
@@ -54,7 +55,7 @@ export function installFake() {
           return { voice: p?.voice ?? "", locale: p?.locale ?? "", speed: p?.speed ?? 0, pitch: p?.pitch ?? 0 };
         }),
       );
-      service(FileService, fakeFileService());
+      service(FileService, fakeFileService({ getExternalRoots: (ws) => fakeExternalRootsFor(externalDirs, ws) }));
       service(WorkerService, fakeWorkerService());
     }),
   );

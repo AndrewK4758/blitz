@@ -14,13 +14,16 @@
  * limitations under the License.
  */
 
-import { createRouterTransport } from "@connectrpc/connect";
+import path from "node:path";
+import { create } from "@bufbuild/protobuf";
+import { Code, ConnectError, createRouterTransport } from "@connectrpc/connect";
 import { Window } from "happy-dom";
 import { act, createElement } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { setTransport } from "../api";
 import { FileService } from "../gen/blitz/v1/file_pb";
 import { LanguageService, ServerState } from "../gen/blitz/v1/language_pb";
+import { ErrorInfoSchema } from "../gen/blitz/v1/turn_pb";
 import type { EditorModel } from "./useEditor";
 import { openedPreviews } from "./webTabs";
 
@@ -41,8 +44,13 @@ beforeAll(async () => {
 });
 afterEach(() => void (closedPreviews.length = 0));
 
+type FakeFile = { text: string; version: string; readOnly?: boolean; agentRule?: string };
+
 // The service's files (path → text and version), and the reads asked for.
-function fakeService(disk: Record<string, { text: string; version: string }>) {
+function fakeService(
+  disk: Record<string, FakeFile>,
+  opts?: { onWrite?: (path: string, text: string) => void | never },
+) {
   const calls: string[] = [];
   let hold: Promise<void> | undefined;
   setTransport(
@@ -50,7 +58,17 @@ function fakeService(disk: Record<string, { text: string; version: string }>) {
       service(FileService, {
         readFile: async (r) => {
           await hold;
-          return { path: r.path, ...disk[r.path] };
+          const entry = disk[r.path];
+          if (!entry) throw new ConnectError("not found", Code.NotFound);
+          return { path: r.path, ...entry };
+        },
+        writeFile: async (r) => {
+          calls.push(`write ${r.path}`);
+          opts?.onWrite?.(r.path, r.text);
+          const cur = disk[r.path];
+          const nextVer = `v${Number((cur?.version ?? "v0").slice(1)) + 1 || 1}`;
+          disk[r.path] = { ...cur, text: r.text, version: nextVer };
+          return { version: nextVer };
         },
         statFiles: (r) => ({ versions: Object.fromEntries(r.paths.map((p) => [p, disk[p]?.version ?? ""])) }),
       });
@@ -137,6 +155,79 @@ describe("a workspace's editor", () => {
       delete files["a.txt"];
       await act(async () => void ed.ref.model!.check());
       expect(ed.ref.model!.tabs[0].disk).toBe("deleted");
+    } finally {
+      ed.unmount();
+    }
+  });
+
+  it("enforces readOnly independently of agentRule and guards save/setText/READ_ONLY errors", async () => {
+    const roReadme = path.posix.join("/ext", "ro", "readme.md");
+    const roEnv = path.posix.join("/ext", "ro", ".env");
+    const rwNote = path.posix.join("/ext", "rw", "note.md");
+    const files: Record<string, FakeFile> = {
+      [roReadme]: { text: "# Read only\n", version: "v1", readOnly: true, agentRule: "" },
+      [roEnv]: { text: "SECRET=1\n", version: "v1", readOnly: true, agentRule: "blocked" },
+      [rwNote]: { text: "initial\n", version: "v1", readOnly: false, agentRule: "read_only" },
+    };
+    const f = fakeService(files, {
+      onWrite: (p) => {
+        if (p === rwNote && files[p].readOnly) {
+          throw new ConnectError("read-only folder", Code.FailedPrecondition, undefined, [
+            { desc: ErrorInfoSchema, value: create(ErrorInfoSchema, { reason: "READ_ONLY" }) },
+          ]);
+        }
+      },
+    });
+    const ed = mount("/w/notes");
+    try {
+      act(() => ed.ref.model!.open(roReadme));
+      act(() => ed.ref.model!.open(roEnv));
+      act(() => ed.ref.model!.open(rwNote));
+      await vi.waitFor(() => expect(ed.ref.model!.tabs.every((t) => !t.loading)).toBe(true));
+
+      const roTab = ed.ref.model!.tabs.find((t) => t.path === roReadme)!;
+      const blockedRoTab = ed.ref.model!.tabs.find((t) => t.path === roEnv)!;
+      const rwTab = ed.ref.model!.tabs.find((t) => t.path === rwNote)!;
+
+      expect(roTab.readOnly).toBe(true);
+      expect(ed.ref.model!.state(roReadme)?.readOnly).toBe(true);
+      expect(blockedRoTab.readOnly).toBe(true);
+      expect(blockedRoTab.agentRule).toBe("blocked");
+      expect(ed.ref.model!.state(roEnv)?.readOnly).toBe(true);
+      // Agent read_only rule inside a writable root still allows user edits.
+      expect(rwTab.readOnly).toBe(false);
+      expect(ed.ref.model!.state(rwNote)?.readOnly).toBe(false);
+
+      // setText and save on a read-only tab are no-ops.
+      act(() => ed.ref.model!.setText(roReadme, "tampered"));
+      expect(ed.ref.model!.state(roReadme)?.doc.toString()).toBe("# Read only\n");
+      let saved = true;
+      await act(async () => {
+        saved = await ed.ref.model!.save(roReadme);
+      });
+      expect(saved).toBe(false);
+      expect(f.calls.filter((c) => c.startsWith("write "))).toEqual([]);
+
+      // Simulate external root becoming RO right before save attempts.
+      act(() => ed.ref.model!.setText(rwNote, "edited before switch\n"));
+      expect(ed.ref.model!.tabs.find((t) => t.path === rwNote)?.dirty).toBe(true);
+      files[rwNote].readOnly = true;
+      await act(async () => {
+        saved = await ed.ref.model!.save(rwNote);
+      });
+      expect(saved).toBe(false);
+      const updated = ed.ref.model!.tabs.find((t) => t.path === rwNote)!;
+      expect(updated.readOnly).toBe(true);
+      expect(updated.error).toBeUndefined(); // editor body is preserved, never overwritten by error
+      expect(ed.ref.model!.state(rwNote)?.readOnly).toBe(true);
+
+      // refreshMeta updates readOnly transitions and flags removed roots as deleted via check().
+      files[rwNote].readOnly = false;
+      delete files[roReadme];
+      await act(async () => ed.ref.model!.refreshMeta());
+      expect(ed.ref.model!.tabs.find((t) => t.path === rwNote)?.readOnly).toBe(false);
+      expect(ed.ref.model!.state(rwNote)?.readOnly).toBe(false);
+      expect(ed.ref.model!.tabs.find((t) => t.path === roReadme)?.disk).toBe("deleted");
     } finally {
       ed.unmount();
     }

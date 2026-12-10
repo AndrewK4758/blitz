@@ -198,9 +198,12 @@ var extension = regexp.MustCompile(`^\.[A-Za-z0-9+_-]{1,16}$`)
 // Markdown file p, as a file of its own that's never written. In an
 // untrusted workspace the document isn't opened: the state says why.
 func (w *Workspace) OpenDocument(ctx context.Context, client, p, text string, version int64, block *CodeBlock) (lsp.DocumentInfo, error) {
-	rel, _, err := userPath(p)
+	rel, _, external, _, err := w.resolveUserPath(p)
 	if err != nil {
 		return lsp.DocumentInfo{}, err
+	}
+	if external {
+		return lsp.DocumentInfo{State: lsp.StateNone}, nil
 	}
 	if block != nil && (!extension.MatchString(block.Extension) || block.ID == "") {
 		return lsp.DocumentInfo{}, fmt.Errorf("%w: a code block needs an extension (.go) and an ID", ErrBadPath)

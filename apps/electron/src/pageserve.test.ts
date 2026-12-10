@@ -112,6 +112,8 @@ describe("Pages", () => {
     await expect(pages.url(ws, "none.html")).rejects.toThrow("no such page");
     await expect(pages.url(ws, "leak.html")).rejects.toThrow("no such page");
     await expect(pages.url(ws, "../ws/site/../../secret.html")).rejects.toThrow("no such page");
+    await expect(pages.url(ws, "/ext/index.html")).rejects.toThrow("only workspace-relative pages");
+    await expect(pages.url(ws, "C:/ext/index.html")).rejects.toThrow("only workspace-relative pages");
     await expect(pages.url(path.join(ws, "notes.txt"), "a.html")).rejects.toThrow();
   });
 });

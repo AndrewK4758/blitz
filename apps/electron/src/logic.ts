@@ -907,6 +907,11 @@ export function within(p: string, root: string, paths: { relative(from: string, 
   return rel === "" || (!rel.startsWith("..") && !paths.isAbsolute(rel));
 }
 
+/** Whether p is inside any root in roots (real paths checked disk-comparably). */
+export function withinAnyRoot(p: string, roots: readonly string[], paths: { relative(from: string, to: string): string; isAbsolute(p: string): boolean }, foldCase = process.platform !== "linux"): boolean {
+  return roots.some((r) => within(p, r, paths, foldCase));
+}
+
 /**
  * Resolves an optional folder-dialog starting path: expands a leading ~ to
  * home, keeps existing directories, maps existing files to their parent folder,

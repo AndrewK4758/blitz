@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/fsnotify/fsnotify"
+	"github.com/retail-cortex/blitz/pkg/engine/tools"
 )
 
 // FolderChanges is what WatchFolders reports (spec_029_files FIL-33b):
@@ -64,17 +65,38 @@ const watchSettle = 150 * time.Millisecond
 // for each entry of a watched folder.
 var kqueueWatches = goruntime.GOOS != "linux" && goruntime.GOOS != "windows"
 
-// WatchFolders watches folders of the workspace (relative paths, "" for
-// its root; the Files shelf's open folders) until ctx ends, sending which
-// changed. The first send has no folders: the watch is on. Folders it
-// can't watch are reported once as Polling; .git and paths outside the
-// workspace are never watched.
+// WatchFolders watches folders of the workspace (primary relative paths, "" for
+// primary root, or canonical active external paths) until ctx or workspace bgCtx
+// ends, sending which changed. The first send has no folders: the watch is on.
+// Folders it can't watch are reported once as Polling; .git, symlinks, and
+// unconfigured paths are never watched.
 func (w *Workspace) WatchFolders(ctx context.Context, folders []string, send func(FolderChanges) error) error {
-	return watchFolders(ctx, w.Dir(), folders, send)
+	if w.bgCtx != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		stop := context.AfterFunc(w.bgCtx, cancel)
+		defer stop()
+	}
+	var extDirs []string
+	if w.tools != nil {
+		if fsys := w.files(); fsys != nil {
+			for _, ext := range fsys.ExternalRoots() {
+				if !w.isNestedInPrimary(ext.Dir) {
+					extDirs = append(extDirs, ext.Dir)
+				}
+			}
+		}
+	}
+	return watchFoldersMulti(ctx, w.Dir(), extDirs, folders, send)
 }
 
-// watchFolders is WatchFolders for the workspace at root.
+// watchFolders is WatchFolders for the single workspace root.
 func watchFolders(ctx context.Context, root string, folders []string, send func(FolderChanges) error) error {
+	return watchFoldersMulti(ctx, root, nil, folders, send)
+}
+
+func watchFoldersMulti(ctx context.Context, root string, extRoots []string, folders []string, send func(FolderChanges) error) error {
 	if watchStreams.Add(1) > watchMaxStreams {
 		watchStreams.Add(-1)
 		if err := send(FolderChanges{Polling: true}); err != nil {
@@ -95,7 +117,7 @@ func watchFolders(ctx context.Context, root string, folders []string, send func(
 	}
 	defer watcher.Close()
 
-	watched, polling := addWatches(watcher, root, folders)
+	watched, absToFolder, polling := addWatchesWithMap(watcher, root, extRoots, folders)
 	if err := send(FolderChanges{Polling: polling}); err != nil {
 		return err
 	}
@@ -127,7 +149,7 @@ func watchFolders(ctx context.Context, root string, folders []string, send func(
 			if ev.Op == fsnotify.Chmod {
 				continue // a mode or time touched: nothing the tree shows
 			}
-			if f, ok := changedFolder(root, ev.Name); ok {
+			if f, ok := absToFolder[normalizeWatchKey(filepath.Dir(ev.Name))]; ok {
 				pending[f] = true
 				settle.Reset(watchSettle)
 			}
@@ -151,22 +173,28 @@ func watchFolders(ctx context.Context, root string, folders []string, send func(
 	}
 }
 
-// addWatches watches each of folders under root that is a real folder
-// (not a link, not .git), within the bounds, returning those watched and
-// whether any were left to polling.
+// addWatches watches folders under primary root (legacy helper kept for tests).
 func addWatches(watcher *fsnotify.Watcher, root string, folders []string) (watched []string, polling bool) {
+	w, _, p := addWatchesWithMap(watcher, root, nil, folders)
+	return w, p
+}
+
+// addWatchesWithMap watches each of folders under root or extRoots that is a
+// real folder (not a link or under a symlink, not .git), within FIL-33c bounds,
+// returning watched caller tokens, the abs-dir -> token map, and polling state.
+func addWatchesWithMap(watcher *fsnotify.Watcher, root string, extRoots []string, folders []string) (watched []string, absToFolder map[string]string, polling bool) {
+	absToFolder = map[string]string{}
 	entries := 0
 	seen := map[string]bool{}
 	for _, f := range folders {
-		rel, ok := watchable(f)
-		if !ok || seen[rel] {
+		abs, matchRoot, token, ok := watchableForRoots(f, root, extRoots)
+		if !ok || seen[token] {
 			continue
 		}
-		seen[rel] = true
-		abs := filepath.Join(root, filepath.FromSlash(rel))
-		info, err := os.Lstat(abs)
-		if err != nil || !info.IsDir() {
-			continue // gone, a file or a link: nothing to watch
+		seen[token] = true
+		realAbs, ok := realWatchDir(matchRoot, abs)
+		if !ok {
+			continue // gone, a file, a link, or escaping root: nothing to watch
 		}
 		if len(watched) == watchMaxFolders {
 			polling = true
@@ -186,9 +214,131 @@ func addWatches(watcher *fsnotify.Watcher, root string, folders []string) (watch
 			}
 			continue
 		}
-		watched = append(watched, rel)
+		watched = append(watched, token)
+		absToFolder[normalizeWatchKey(abs)] = token
+		if realAbs != "" {
+			absToFolder[normalizeWatchKey(realAbs)] = token
+		}
 	}
-	return watched, polling
+	return watched, absToFolder, polling
+}
+
+func realWatchDir(matchRoot, abs string) (string, bool) {
+	info, err := os.Lstat(abs)
+	if err != nil || !info.IsDir() {
+		return "", false
+	}
+	rel, err := filepath.Rel(matchRoot, abs)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	if rel != "." {
+		cur := matchRoot
+		for _, seg := range strings.Split(rel, string(filepath.Separator)) {
+			cur = filepath.Join(cur, seg)
+			st, err := os.Lstat(cur)
+			if err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
+				return "", false
+			}
+		}
+	}
+	realRoot, err := filepath.EvalSymlinks(matchRoot)
+	if err != nil {
+		return "", false
+	}
+	realAbs, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", false
+	}
+	relReal, err := filepath.Rel(realRoot, realAbs)
+	if err != nil || relReal == ".." || strings.HasPrefix(relReal, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	return realAbs, true
+}
+
+func watchableForRoots(folder, primary string, extRoots []string) (absDir, matchedRoot, token string, ok bool) {
+	if !tools.IsAbsExternalPath(folder) {
+		rel, ok := watchable(folder)
+		if !ok {
+			return "", "", "", false
+		}
+		abs := primary
+		if rel != "" {
+			abs = filepath.Join(primary, filepath.FromSlash(rel))
+		}
+		return abs, primary, rel, true
+	}
+	rawSlash := strings.ReplaceAll(folder, "\\", "/")
+	if slices.Contains(strings.Split(rawSlash, "/"), "..") {
+		return "", "", "", false
+	}
+	pSlash := cleanExtSlash(rawSlash)
+	bestExt := ""
+	bestExtSlash := ""
+	for _, ext := range extRoots {
+		extSlash := cleanExtSlash(ext)
+		if withinExtSlash(extSlash, pSlash) && len(extSlash) > len(bestExtSlash) {
+			bestExt = ext
+			bestExtSlash = extSlash
+		}
+	}
+	if bestExt == "" {
+		return "", "", "", false
+	}
+	tail := strings.TrimPrefix(pSlash[len(bestExtSlash):], "/")
+	if tail != "" {
+		first, _, _ := strings.Cut(tail, "/")
+		if tools.IsGitPathComponent(first) {
+			return "", "", "", false
+		}
+	}
+	abs := bestExt
+	if tail != "" {
+		if strings.Contains(bestExt, `\`) {
+			abs = strings.TrimRight(bestExt, `\`) + `\` + strings.ReplaceAll(tail, "/", `\`)
+		} else {
+			abs = filepath.Join(bestExt, filepath.FromSlash(tail))
+		}
+	}
+	return abs, bestExt, pSlash, true
+}
+
+func cleanExtSlash(p string) string {
+	s := strings.ReplaceAll(p, `\`, "/")
+	switch {
+	case strings.HasPrefix(s, "//"):
+		return "/" + path.Clean(s[1:])
+	case len(s) >= 3 && s[1] == ':' && s[2] == '/':
+		return s[:2] + path.Clean("/"+s[2:])
+	default:
+		return strings.TrimRight(path.Clean(s), "/")
+	}
+}
+
+func withinExtSlash(root, p string) bool {
+	fold := goruntime.GOOS == "windows" || goruntime.GOOS == "darwin" || (len(root) >= 2 && root[1] == ':')
+	if len(p) == len(root) {
+		if fold {
+			return strings.EqualFold(p, root)
+		}
+		return p == root
+	}
+	if len(p) > len(root) && p[len(root)] == '/' {
+		if fold {
+			return strings.EqualFold(p[:len(root)], root)
+		}
+		return p[:len(root)] == root
+	}
+	return false
+}
+
+func normalizeWatchKey(p string) string {
+	c := filepath.Clean(p)
+	if goruntime.GOOS == "windows" || goruntime.GOOS == "darwin" {
+		return strings.ToLower(c)
+	}
+	return c
 }
 
 // watchable is folder as a clean relative path ("" for the root) and

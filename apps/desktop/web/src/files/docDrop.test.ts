@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { altText, insertMarkdown, spaced, insertsFor, inWorkspace, isImagePath, pastedName, relativeLink, saveFolder } from "./docDrop";
 import { resolveLink } from "./mdlinks";
@@ -32,6 +33,45 @@ describe("relativeLink", () => {
     expect(relativeLink(doc, target)).toBe(want);
     const back = resolveLink(want, doc);
     expect(back.kind === "path" && back.path).toBe(target); // the editor reads it back to the same file
+  });
+
+  it("round-trips links inside POSIX and Windows external roots", () => {
+    const extPosix = path.posix.join("/ext", "rw");
+    const extWin = path.posix.join("C:", "ext", "rw");
+    const roots = [extPosix, extWin];
+    for (const [doc, tgt, want] of [
+      [path.posix.join(extPosix, "docs", "a.md"), path.posix.join(extPosix, "img", "pic.png"), "../img/pic.png"],
+      [path.posix.join(extWin, "docs", "a.md"), path.posix.join(extWin, "img", "my pic.png"), "../img/my%20pic.png"],
+      [path.posix.join(extPosix, "docs", "a.md"), path.posix.join(extWin, "img", "my pic.png"), `${path.posix.join(extWin, "img", "my%20pic.png")}`],
+    ] as const) {
+      const link = relativeLink(doc, tgt, roots);
+      expect(link).toBe(want);
+      const back = resolveLink(link, doc, roots);
+      expect(back.kind === "path" && back.path).toBe(tgt);
+    }
+  });
+
+  it("round-trips links between external docs and primary workspace files across POSIX and Windows", () => {
+    const extPosix = path.posix.join("/ext", "rw");
+    const wsPosix = path.posix.join("/ws", "app");
+    const wsWin = path.posix.join("C:", "ws", "my repo");
+    const roots = [extPosix];
+
+    const posixLink = relativeLink(path.posix.join(extPosix, "guide.md"), "images/my logo.png", roots, wsPosix);
+    expect(posixLink).toBe(path.posix.join(wsPosix, "images", "my%20logo.png"));
+    expect(resolveLink(posixLink, path.posix.join(extPosix, "guide.md"), roots, wsPosix)).toEqual({
+      kind: "path",
+      path: "images/my logo.png",
+      folder: false,
+    });
+
+    const winLink = relativeLink(path.posix.join(extPosix, "guide.md"), "assets/diagram.png", roots, wsWin);
+    expect(winLink).toBe("C:/ws/my%20repo/assets/diagram.png");
+    expect(resolveLink(winLink, path.posix.join(extPosix, "guide.md"), roots, wsWin)).toEqual({
+      kind: "path",
+      path: "assets/diagram.png",
+      folder: false,
+    });
   });
 });
 
@@ -79,6 +119,31 @@ describe("inWorkspace", () => {
     ["/home/me/shop", "/home/me/shopping/a.png", null],
     ["/home/me/shop", "/home/me/Desktop/a.png", null],
   ])("%s ∋ %s", (dir, abs, want) => expect(inWorkspace(dir, abs)).toBe(want));
+
+  it("recognizes external roots across POSIX and Windows", () => {
+    const extPosix = path.posix.join("/ext", "rw");
+    const ws = path.posix.join("/home", "me", "shop");
+    const roots = [extPosix, path.posix.join("C:", "ext", "rw")];
+    expect(inWorkspace(ws, path.posix.join(extPosix, "img", "a.png"), roots)).toBe(path.posix.join(extPosix, "img", "a.png"));
+    expect(inWorkspace(ws, path.win32.join("c:\\", "ext", "rw", "img", "a.png"), roots)).toBe(path.posix.join("c:", "ext", "rw", "img", "a.png"));
+    expect(inWorkspace(ws, path.posix.join("/ext", "rw-other", "a.png"), roots)).toBeNull();
+  });
+});
+
+describe("saving in external roots", () => {
+  it("picks the external doc folder or its images subfolder", async () => {
+    const extPosix = path.posix.join("/ext", "rw");
+    const extImages = path.posix.join(extPosix, "images");
+    const roots = [extPosix];
+    const tree: Record<string, { name: string; folder: boolean }[]> = {
+      [extPosix]: [{ name: "a.md", folder: false }, { name: "images", folder: true }],
+      [extImages]: [{ name: "x.png", folder: false }],
+    };
+    expect(await saveFolder(async (f) => tree[f] ?? [], path.posix.join(extPosix, "a.md"), roots)).toEqual({
+      folder: extImages,
+      taken: new Set(["x.png"]),
+    });
+  });
 });
 
 describe("saving beside the document", () => {

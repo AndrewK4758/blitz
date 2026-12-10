@@ -40,13 +40,17 @@ type Diagram struct {
 // rules bind the agent, not the user. diagrams are its ```mermaid blocks
 // as the caller drew them, by their text; one not there stays as code.
 func (w *Workspace) RenderDocx(docPath, md string, diagrams map[string]Diagram) ([]byte, error) {
-	slash := ""
+	slash, extRoot := "", ""
 	if docPath != "" {
+		var osPath string
 		var err error
-		if _, slash, err = userPath(docPath); err != nil {
+		if osPath, slash, _, _, err = w.resolveUserPath(docPath); err != nil {
 			return nil, err
 		}
+		extRoot = w.files().UserRootDir(osPath)
 	}
+	primaryDir := w.files().Dir()
+	extRoots := w.files().ExternalRootDirs()
 	return docx.Render([]byte(md), docx.Options{
 		PageSize: mdpdf.PageSizeFor(w.cfg.PDF.PageSize),
 		Diagram: func(_, source string) ([]byte, int, bool) {
@@ -54,13 +58,13 @@ func (w *Workspace) RenderDocx(docPath, md string, diagrams map[string]Diagram) 
 			return d.PNG, d.Width, ok && len(d.PNG) > 0
 		},
 		// Pictures resolve as the preview resolves them (encoded paths,
-		// "/" for the workspace's root).
+		// "/" for the owning root's top, or canonical root-anchored paths across roots).
 		ReadImage: func(dest string) ([]byte, error) {
-			local, ok := markdown.LocalPath(dest, slash)
+			local, ok := markdown.LocalPathInRoots(dest, slash, extRoot, primaryDir, extRoots)
 			if !ok {
 				return nil, fmt.Errorf("%w: %s", ErrBadPath, dest)
 			}
-			rel, _, err := userPath(local)
+			rel, _, _, _, err := w.resolveUserPath(local)
 			if err != nil {
 				return nil, err
 			}

@@ -31,7 +31,7 @@ import { t } from "../i18n";
 import { useApp } from "../state";
 import { isToggleTerminalKey, type TermEntry } from "./drawer";
 import { answerWatch, follow, type LinkState } from "./follow";
-import { bundledFont, fontFamily, pathLinks, termColors, termKey } from "./terminals";
+import { bundledFont, fontFamily, pathLinks, resolvePrintedTries, termColors, termKey } from "./terminals";
 import "./terminal.css";
 
 /**
@@ -371,7 +371,8 @@ export function TerminalView({
  * folder, else from the workspace.
  */
 async function openPrinted(workspace: string, dir: string, path: string, open: (path: string) => void) {
-  const tries = [...new Set([dir ? `${dir}/${path}` : path, path])].filter((p) => !p.startsWith("/") && !p.split("/").includes(".."));
+  const tries = resolvePrintedTries(dir, path);
+  if (tries.length === 0) return;
   try {
     const { versions } = await files.statFiles({ workspace, paths: tries });
     const hit = tries.find((p) => versions[p]);

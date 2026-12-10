@@ -61,7 +61,16 @@ import type { LanguageHooks } from "../language";
 import { files } from "../../api";
 import { altText, imageExtensions, insertsIn, readDocDrop, relativeLink, type Insert } from "../docDrop";
 import { pictureURL } from "../pictures";
+import type { ExternalRootInfo } from "../roots";
 import { CodeBlockView, type BlockContext } from "./codeBlock";
+
+const emptyRoots: readonly ExternalRootInfo[] = [];
+
+interface DocRef {
+  dir: string;
+  path: string;
+  externalRoots: readonly ExternalRootInfo[];
+}
 import { rawInlineView } from "./htmlView";
 import { MathInlineView } from "./mathInline";
 import { fingerprints, parseMarkdown, serializeMarkdown, type Parsed } from "./markdown";
@@ -75,7 +84,7 @@ const writeDelay = 150;
 // pictures shown when they're in the document or the workspace, else as
 // Preview's boxes (a web picture is never loaded, DSK-24), and HTML drawn
 // where it can be (VE-05a).
-function editorExtensions(doc: { dir: string; path: string }, context?: BlockContext) {
+function editorExtensions(doc: DocRef, context?: BlockContext) {
   return visualExtensions().map((ext) => {
     switch (ext.name) {
       case "codeBlock":
@@ -99,7 +108,7 @@ function editorExtensions(doc: { dir: string; path: string }, context?: BlockCon
 }
 
 // A picture in the document: the image when it can be shown, else its box.
-function pictureView(first: PMNode, doc: { dir: string; path: string }) {
+function pictureView(first: PMNode, doc: DocRef) {
   const dom = document.createElement("span");
   let node = first;
   let seq = 0;
@@ -111,7 +120,7 @@ function pictureView(first: PMNode, doc: { dir: string; path: string }) {
     dom.title = alt || src;
     dom.textContent = alt || src;
     const mine = ++seq;
-    void pictureURL(doc.dir, doc.path, src).then((url) => {
+    void pictureURL(doc.dir, doc.path, src, doc.externalRoots).then((url) => {
       if (!url || mine !== seq) return;
       const img = document.createElement("img");
       img.src = url;
@@ -165,6 +174,10 @@ export interface VisualSpot {
 interface Props {
   dir: string;
   path: string;
+  /** Whether the document lives in a read-only root and cannot be modified. */
+  readOnly?: boolean;
+  /** Active mounted external roots for link/image resolution. */
+  externalRoots?: readonly ExternalRootInfo[];
   /** Where this tab's document was left, to put it back there. */
   spot?: VisualSpot;
   /** Where the document is now, as the cursor moves and it scrolls. */
@@ -181,7 +194,7 @@ interface Props {
 }
 
 /** A Markdown file, edited in its rendered form. */
-export function VisualEditor({ dir, path, spot, onChange, onSave, language, text, onSpot, autoFocus = true }: Props) {
+export function VisualEditor({ dir, path, readOnly = false, externalRoots = emptyRoots, spot, onChange, onSave, language, text, onSpot, autoFocus = true }: Props) {
   const snack = useSnackbar();
   const parsed = useRef<Parsed | null>(null);
   const prints = useRef(new Map<string, string>());
@@ -193,6 +206,14 @@ export function VisualEditor({ dir, path, spot, onChange, onSave, language, text
   save.current = onSave;
   const spotTo = useRef(onSpot);
   spotTo.current = onSpot;
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
+  const extRootsRef = useRef(externalRoots);
+  extRootsRef.current = externalRoots;
+  const docBox = useRef<DocRef>({ dir, path, externalRoots });
+  docBox.current.dir = dir;
+  docBox.current.path = path;
+  docBox.current.externalRoots = externalRoots;
   const scroller = useRef<HTMLDivElement>(null);
   // Where the tab was left: put back once, when its text first loads.
   const leftAt = useRef(spot);
@@ -204,7 +225,7 @@ export function VisualEditor({ dir, path, spot, onChange, onSave, language, text
   const extensions = useMemo(
     () =>
       editorExtensions(
-        { dir, path },
+        docBox.current,
         hasServers
           ? {
               dir,
@@ -226,9 +247,10 @@ export function VisualEditor({ dir, path, spot, onChange, onSave, language, text
   const [imaging, setImaging] = useState<ImageState | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
 
-  // Markdown out: only when it says something new.
+  // Markdown out: only when editable and it says something new.
   const write = useCallback((editor: Editor) => {
     clearTimeout(timer.current);
+    if (readOnlyRef.current) return;
     const p = parsed.current;
     if (!p) return;
     const md = serializeMarkdown(editor.state.doc, p, prints.current);
@@ -239,6 +261,7 @@ export function VisualEditor({ dir, path, spot, onChange, onSave, language, text
 
   const editor = useEditor({
     extensions,
+    editable: !readOnly,
     injectCSS: false, // the app's styles only (VE-15)
     immediatelyRender: true,
     shouldRerenderOnTransaction: false,
@@ -252,10 +275,11 @@ export function VisualEditor({ dir, path, spot, onChange, onSave, language, text
         const drop = readDocDrop(event.dataTransfer);
         if (!drop) return false;
         event.preventDefault();
+        if (readOnlyRef.current) return true;
         const at = view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos ?? view.state.selection.from;
-        void insertsIn(dir, path, drop).then(
+        void insertsIn(dir, path, drop, extRootsRef.current).then(
           (ins) => {
-            if (!editor) return;
+            if (!editor || readOnlyRef.current) return;
             const pos = Math.min(at, editor.state.doc.content.size);
             const doc = editor.state.doc;
             const before = pos > 0 ? doc.textBetween(pos - 1, pos, "\n", "\n") : "";
@@ -268,11 +292,16 @@ export function VisualEditor({ dir, path, spot, onChange, onSave, language, text
       },
       handlePaste: (view, event) => {
         const data = event.clipboardData;
+        if (readOnlyRef.current) {
+          if (data?.files?.length) event.preventDefault();
+          return true;
+        }
         // A picture pasted (a screenshot): saved beside the document.
         const pics = Array.from(data?.files ?? []).filter((f) => f.type.startsWith("image/"));
         if (pics.length > 0) {
-          void insertsIn(dir, path, { paths: [], files: pics }).then(
-            (ins) => editor?.chain().focus().insertContent(insertContent(ins)).run(),
+          event.preventDefault();
+          void insertsIn(dir, path, { paths: [], files: pics }, extRootsRef.current).then(
+            (ins) => !readOnlyRef.current && editor?.chain().focus().insertContent(insertContent(ins)).run(),
             (e: unknown) => snack(message(e), { error: true }),
           );
           return true;
@@ -288,17 +317,20 @@ export function VisualEditor({ dir, path, spot, onChange, onSave, language, text
         if (!(event.metaKey || event.ctrlKey)) return false;
         const link = view.state.doc.resolve(pos).marks().find((m) => m.type.name === "link");
         if (!link) return false;
-        followLink(link.attrs.href as string, { dir, path }, view.dom, (m) => snack(m, { error: true }));
+        followLink(link.attrs.href as string, { dir, path, externalRoots: extRootsRef.current }, view.dom, (m) => snack(m, { error: true }));
         return true;
       },
-      handleKeyDown: (_view, event) => slashKeys(event),
+      handleKeyDown: (_view, event) => (readOnlyRef.current ? false : slashKeys(event)),
     },
     onUpdate: ({ editor }) => {
+      if (readOnlyRef.current) return;
       clearTimeout(timer.current);
       timer.current = setTimeout(() => write(editor), writeDelay);
     },
-    onBlur: ({ editor }) => write(editor),
-    onTransaction: ({ editor }) => setSlash(slashAt(editor)),
+    onBlur: ({ editor }) => {
+      if (!readOnlyRef.current) write(editor);
+    },
+    onTransaction: ({ editor }) => setSlash(readOnlyRef.current ? null : slashAt(editor)),
     onSelectionUpdate: ({ editor }) => report(editor),
   });
 
@@ -347,9 +379,22 @@ export function VisualEditor({ dir, path, spot, onChange, onSave, language, text
     }
   }, [editor, text, autoFocus]);
 
+  // Keep TipTap editability aligned with readOnly transitions.
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    if (editor.isEditable !== !readOnly) editor.setEditable(!readOnly, false);
+    if (readOnly) {
+      clearTimeout(timer.current);
+      setSlash(null);
+      setMenu(null);
+      setLinking(null);
+      setImaging(null);
+    }
+  }, [editor, readOnly]);
+
   // Written before it goes (a switch to Source, another tab, the window).
   useEffect(() => () => {
-    if (editor && !editor.isDestroyed) write(editor);
+    if (editor && !editor.isDestroyed && !readOnlyRef.current) write(editor);
   }, [editor, write]);
 
   // ⌘S: written, then saved; the code blocks ask for it the same way (an
@@ -359,12 +404,14 @@ export function VisualEditor({ dir, path, spot, onChange, onSave, language, text
     const dom = wrapper.current;
     if (!dom || !editor || editor.isDestroyed) return;
     const onSave = () => {
+      if (readOnlyRef.current) return;
       write(editor);
       save.current();
     };
     // ⌘S from the toolbar or a menu, or with the focus nowhere (a menu
     // just closed), saves too.
     const onKey = (e: KeyboardEvent) => {
+      if (readOnlyRef.current) return;
       if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== "s") return;
       const at = document.activeElement;
       if (!(at === document.body || (at && dom.contains(at))) || dom.offsetParent === null) return;
@@ -382,6 +429,7 @@ export function VisualEditor({ dir, path, spot, onChange, onSave, language, text
 
   // The / menu's keys, while it's open.
   const slashKeys = (event: KeyboardEvent): boolean => {
+    if (readOnlyRef.current) return false;
     if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey) {
       if (event.key === "k" && editor) {
         // The link, not the app's command palette (⌘K elsewhere).
@@ -417,7 +465,7 @@ export function VisualEditor({ dir, path, spot, onChange, onSave, language, text
       ref={wrapper}
       className="visual-editor"
       onContextMenu={(e) => {
-        if ((e.target as HTMLElement).closest(".visual-code, .visual-toolbar")) return; // CodeMirror's, and the browser's on buttons
+        if (readOnly || (e.target as HTMLElement).closest(".visual-code, .visual-toolbar")) return; // CodeMirror's, and the browser's on buttons
         e.preventDefault();
         setMenu({ x: e.clientX, y: e.clientY });
       }}
@@ -425,9 +473,9 @@ export function VisualEditor({ dir, path, spot, onChange, onSave, language, text
       <div className="visual-scroll" ref={scroller} onScroll={() => report(editor)}>
         <EditorContent editor={editor} />
       </div>
-      <Toolbar editor={editor} open={open} />
-      {slash && <SlashMenu editor={editor} state={slash} onPick={(item) => runSlash(editor, slash, item)} />}
-      {menu && (
+      {!readOnly && <Toolbar editor={editor} open={open} />}
+      {!readOnly && slash && <SlashMenu editor={editor} state={slash} onPick={(item) => runSlash(editor, slash, item)} />}
+      {!readOnly && menu && (
         <ContextMenu
           x={menu.x}
           y={menu.y}
@@ -438,8 +486,8 @@ export function VisualEditor({ dir, path, spot, onChange, onSave, language, text
           }}
         />
       )}
-      {linking && <LinkEditor editor={editor} state={linking} onClose={() => setLinking(null)} />}
-      {imaging && <ImageEditor editor={editor} state={imaging} dir={dir} path={path} onClose={() => setImaging(null)} />}
+      {!readOnly && linking && <LinkEditor editor={editor} state={linking} onClose={() => setLinking(null)} />}
+      {!readOnly && imaging && <ImageEditor editor={editor} state={imaging} dir={dir} path={path} externalRoots={externalRoots} onClose={() => setImaging(null)} />}
     </div>
   );
 }
@@ -815,7 +863,7 @@ function imageAt(editor: Editor): ImageState {
   return { src: "", alt: "", pos: null };
 }
 
-function ImageEditor({ editor, state, dir, path, onClose }: { editor: Editor; state: ImageState; dir: string; path: string; onClose: () => void }) {
+function ImageEditor({ editor, state, dir, path, externalRoots, onClose }: { editor: Editor; state: ImageState; dir: string; path: string; externalRoots: readonly ExternalRootInfo[]; onClose: () => void }) {
   const [src, setSrc] = useState(state.src);
   const [alt, setAlt] = useState(state.alt);
   const snack = useSnackbar();
@@ -839,7 +887,7 @@ function ImageEditor({ editor, state, dir, path, onClose }: { editor: Editor; st
     };
   }, [dir, query]);
   const choose = (p: string) => {
-    setSrc(relativeLink(path, p));
+    setSrc(relativeLink(path, p, externalRoots, dir));
     if (!alt.trim()) setAlt(altText(p));
   };
   // A picture from the computer: saved beside the document, then chosen.
@@ -848,7 +896,7 @@ function ImageEditor({ editor, state, dir, path, onClose }: { editor: Editor; st
     const f = list?.[0];
     if (!f) return;
     try {
-      const [ins] = await insertsIn(dir, path, { paths: [], files: [f] });
+      const [ins] = await insertsIn(dir, path, { paths: [], files: [f] }, externalRoots);
       if (!ins) return;
       setSrc(ins.src);
       if (!alt.trim()) setAlt(ins.text);
@@ -894,8 +942,8 @@ function ImageEditor({ editor, state, dir, path, onClose }: { editor: Editor; st
       />
       <div className="visual-image-grid" role="listbox" aria-label={t("desktop.visual.image_find")}>
         {found?.map((p) => (
-          <button key={p} type="button" role="option" aria-selected={relativeLink(path, p) === src.trim()} className={`visual-image-tile ${relativeLink(path, p) === src.trim() ? "selected" : ""}`} title={p} onClick={() => choose(p)}>
-            <Thumbnail dir={dir} path={p} />
+          <button key={p} type="button" role="option" aria-selected={relativeLink(path, p, externalRoots, dir) === src.trim()} className={`visual-image-tile ${relativeLink(path, p, externalRoots, dir) === src.trim() ? "selected" : ""}`} title={p} onClick={() => choose(p)}>
+            <Thumbnail dir={dir} path={p} externalRoots={externalRoots} />
             <span className="ellipsis t-body-sm">{p.split("/").pop()}</span>
           </button>
         ))}
@@ -928,17 +976,17 @@ function ImageEditor({ editor, state, dir, path, onClose }: { editor: Editor; st
 }
 
 /** A workspace picture, small (its bytes read once, as the editor's pictures are). */
-function Thumbnail({ dir, path }: { dir: string; path: string }) {
+function Thumbnail({ dir, path, externalRoots }: { dir: string; path: string; externalRoots: readonly ExternalRootInfo[] }) {
   const [url, setUrl] = useState("");
   useEffect(() => {
     let live = true;
-    pictureURL(dir, "", path).then(
+    pictureURL(dir, "", path, externalRoots).then(
       (u) => live && setUrl(u),
       () => live && setUrl(""),
     );
     return () => {
       live = false;
     };
-  }, [dir, path]);
+  }, [dir, path, externalRoots]);
   return url ? <img src={url} alt="" loading="lazy" /> : <Icon path={mdiImageOutline} />;
 }

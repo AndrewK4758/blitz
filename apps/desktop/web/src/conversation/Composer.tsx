@@ -116,9 +116,10 @@ export function Composer({
   useEffect(() => {
     if (!mention) return;
     const query = mention.query;
+    const searchQuery = /^[A-Za-z]:\\/.test(query) ? query.replace(/\\/g, "/") : query;
     let live = true;
     const timer = setTimeout(() => {
-      files.findFiles({ workspace: dir, query, limit: 12, folders: true }).then(
+      files.findFiles({ workspace: dir, query: searchQuery, limit: 12, folders: true }).then(
         (r) => live && setFound({ query, paths: r.paths }),
         () => live && setFound({ query, paths: [] }),
       );

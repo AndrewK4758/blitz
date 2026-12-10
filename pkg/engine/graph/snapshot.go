@@ -15,6 +15,7 @@
 package graph
 
 import (
+	"cmp"
 	"strings"
 	"sync"
 	"time"
@@ -27,7 +28,7 @@ type memGraph struct {
 	edges       []Edge
 	communities map[int]Community
 	commNodes   map[int][]string
-	docCount    int
+	docs        []docKey
 
 	cacheMu   sync.Mutex
 	hubs      []Hub
@@ -133,9 +134,23 @@ func (x *Index) rebuildSnapshot(recluster bool, keepInMemory bool) error {
 func (x *Index) loadSnapshot(recluster bool) (*memGraph, error) {
 	g := newMemGraph()
 
-	if err := x.db.QueryRow(`SELECT count(*) FROM graph_docs`).Scan(&g.docCount); err != nil {
+	dRows, err := x.db.Query(`SELECT source, ref FROM graph_docs`)
+	if err != nil {
 		return nil, err
 	}
+	for dRows.Next() {
+		var dk docKey
+		if err := dRows.Scan(&dk.source, &dk.ref); err != nil {
+			dRows.Close()
+			return nil, err
+		}
+		g.docs = append(g.docs, dk)
+	}
+	if err := dRows.Err(); err != nil {
+		dRows.Close()
+		return nil, err
+	}
+	dRows.Close()
 
 	nRows, err := x.db.Query(`SELECT id, label, kind, source, ref, line, end_line, community, degree FROM nodes`)
 	if err != nil {
@@ -170,12 +185,17 @@ func (x *Index) loadSnapshot(recluster bool) (*memGraph, error) {
 		case KindFile:
 			fileByRef[n.Ref] = id
 		case KindFunc, KindMethod, KindType, KindInterface, KindService, KindRPC, KindMessage, KindTable:
+			scope := cmp.Or(rootScopeOf(n.Ref, x.extRoots), extRootFromID(id))
 			if len(n.Label) >= 4 {
-				symCount[n.Label]++
-				if symCount[n.Label] == 1 {
-					symByLabel[n.Label] = id
+				key := n.Label
+				if scope != "" {
+					key = scope + "\x00" + n.Label
+				}
+				symCount[key]++
+				if symCount[key] == 1 {
+					symByLabel[key] = id
 				} else {
-					delete(symByLabel, n.Label)
+					delete(symByLabel, key)
 				}
 			}
 			if dir := pathDir(n.Ref); dir != "" {
@@ -271,8 +291,7 @@ func resolveTargetID(tgt, docRef string, nodes map[string]Node, symByLabel, file
 	if _, ok := nodes[tgt]; ok {
 		return tgt
 	}
-	if strings.HasPrefix(tgt, "sym:") {
-		name := strings.TrimPrefix(tgt, "sym:")
+	if rootScope, name, isSym := splitScopedSymTarget(tgt); isSym {
 		if dir := pathDir(docRef); dir != "" {
 			if id, ok := symByLabel[dir+"."+name]; ok {
 				return id
@@ -288,7 +307,11 @@ func resolveTargetID(tgt, docRef string, nodes map[string]Node, symByLabel, file
 			}
 			return tgt
 		}
-		if id, ok := symByLabel[name]; ok {
+		key := name
+		if rootScope != "" {
+			key = rootScope + "\x00" + name
+		}
+		if id, ok := symByLabel[key]; ok {
 			return id
 		}
 	}

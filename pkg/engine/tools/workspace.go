@@ -228,6 +228,18 @@ func (w *Workspace) ExternalRoots() []ExternalRoot {
 	return out
 }
 
+// ExternalRootDirs returns the directory paths of configured external roots in mount order.
+func (w *Workspace) ExternalRootDirs() []string {
+	if w == nil || len(w.roots) <= 1 {
+		return nil
+	}
+	out := make([]string, 0, len(w.roots)-1)
+	for _, r := range w.roots[1:] {
+		out = append(out, r.dir)
+	}
+	return out
+}
+
 // ReadOnlyDirs returns the read-only roots.
 func (w *Workspace) ReadOnlyDirs() []string {
 	var out []string
@@ -274,6 +286,7 @@ func (w *Workspace) Close() error {
 // it and enforces write access and blocked patterns. Relative paths are
 // relative to the workspace.
 func (w *Workspace) resolve(p string, write bool) (location, error) {
+	p = config.ExpandHome(p)
 	if p == "" {
 		p = "."
 	}

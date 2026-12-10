@@ -535,7 +535,7 @@ func (w *Workspace) pictureRefs(s PictureSession, r PictureRequest) ([]PictureTu
 			}
 			data, mime, name = d, m, ref.Picture
 		case ref.Path != "":
-			rel, _, err := userPath(ref.Path)
+			rel, _, _, _, err := w.resolveUserPath(ref.Path)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -783,9 +783,9 @@ func (w *Workspace) SavePicture(ctx context.Context, id, picture, p string) (str
 			}
 		}
 	}
-	// Where the person's file operations may write: never .git (FIL-61b,
+	// Where the person's file operations may write: never .git or read-only roots (FIL-61b,
 	// security review files#7).
-	if _, _, err := userPath(rel); err != nil {
+	if _, _, _, _, err := w.resolveUserPath(rel); err != nil {
 		return "", err
 	}
 	if folder != "" {

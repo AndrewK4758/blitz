@@ -38,6 +38,7 @@ import { embeddedCode, languageSupport } from "../codemirror";
 import { detectIndent } from "../indent";
 import { languageExtension, type LanguageHooks } from "../language";
 import { htmlPicture, pictureURL } from "../pictures";
+import type { ExternalRootInfo } from "../roots";
 import { safeHTML } from "../safeHtml";
 import { drawHTML } from "./htmlView";
 
@@ -151,6 +152,7 @@ export class CodeBlockView implements NodeView {
   private updating = false;
   private language = new Compartment();
   private server = new Compartment();
+  private ro = new Compartment();
   private id = `b${++blocks}`;
   private label: HTMLElement;
   private diagram?: HTMLElement;
@@ -165,7 +167,7 @@ export class CodeBlockView implements NodeView {
     private getPos: () => number | undefined,
     private kind: Kind,
     private context?: BlockContext,
-    private doc?: { dir: string; path: string },
+    private doc?: { dir: string; path: string; externalRoots?: readonly ExternalRootInfo[] },
   ) {
     this.dom = document.createElement("div");
     this.dom.className = kind === "raw" ? "code-block visual-code raw-block" : kind === "math" ? "code-block visual-code math-block" : "code-block visual-code";
@@ -178,6 +180,7 @@ export class CodeBlockView implements NodeView {
     if (this.label instanceof HTMLButtonElement) {
       this.label.type = "button";
       this.label.title = t("desktop.visual.language");
+      this.label.disabled = !this.view.editable;
       this.label.onclick = () => this.pickLanguage();
     }
     head.append(this.label);
@@ -272,7 +275,7 @@ export class CodeBlockView implements NodeView {
     const pic = htmlPicture(this.text());
     const target = this.diagram;
     if (!pic || !target) return;
-    void pictureURL(this.doc?.dir ?? "", this.doc?.path ?? null, pic.src).then((url) => {
+    void pictureURL(this.doc?.dir ?? "", this.doc?.path ?? null, pic.src, this.doc?.externalRoots).then((url) => {
       if (this.diagram !== target) return;
       if (!url) {
         target.textContent = pic.alt || pic.src.slice(0, 80);
@@ -301,10 +304,10 @@ export class CodeBlockView implements NodeView {
       { key: "Mod-Enter", run: () => this.exit() },
       { key: "Ctrl-Enter", run: () => this.exit() },
       { key: "Backspace", run: () => this.backspace() },
-      { key: "Mod-z", run: () => undo(this.view.state, this.view.dispatch) },
-      { key: "Mod-y", run: () => redo(this.view.state, this.view.dispatch) },
-      { key: "Shift-Mod-z", run: () => redo(this.view.state, this.view.dispatch) },
-      { key: "Mod-s", run: () => (this.view.dom.dispatchEvent(new CustomEvent("visual-save", { bubbles: true })), true) },
+      { key: "Mod-z", run: () => (this.view.editable ? undo(this.view.state, this.view.dispatch) : false) },
+      { key: "Mod-y", run: () => (this.view.editable ? redo(this.view.state, this.view.dispatch) : false) },
+      { key: "Shift-Mod-z", run: () => (this.view.editable ? redo(this.view.state, this.view.dispatch) : false) },
+      { key: "Mod-s", run: () => (!this.view.editable ? true : (this.view.dom.dispatchEvent(new CustomEvent("visual-save", { bubbles: true })), true)) },
     ];
     return [
       embeddedCode(this.language.of([]), keys),
@@ -312,7 +315,7 @@ export class CodeBlockView implements NodeView {
       indentUnit.of(this.text().includes("\n\t") || /^go$/i.test(((this.node.attrs.language as string | null) ?? "").trim()) ? "\t" : detectIndent(this.text())),
       CMView.editorAttributes.of({ class: "visual-code-editor" }), // CodeMirror owns its element's classes
       CMView.updateListener.of((u) => this.forward(u)),
-      CMState.readOnly.of(!this.view.editable),
+      this.ro.of(CMState.readOnly.of(!this.view.editable)),
     ];
   }
 
@@ -383,7 +386,7 @@ export class CodeBlockView implements NodeView {
 
   // The editor's changes, to the document, in the same event (VE-22).
   private forward(update: ViewUpdate) {
-    if (this.updating || !this.cm.hasFocus) return;
+    if (this.updating || !this.cm.hasFocus || !this.view.editable) return;
     const pos = this.getPos();
     if (pos === undefined) return;
     if (this.kind !== "code") {
@@ -429,6 +432,7 @@ export class CodeBlockView implements NodeView {
 
   // ⌘Enter: a new paragraph after the block, the cursor in it.
   private exit(): boolean {
+    if (!this.view.editable) return false;
     const pos = this.getPos();
     if (pos === undefined) return false;
     const after = pos + this.node.nodeSize;
@@ -441,7 +445,7 @@ export class CodeBlockView implements NodeView {
 
   // Backspace in an empty block makes it a paragraph.
   private backspace(): boolean {
-    if (this.cm.state.doc.length > 0) return false;
+    if (!this.view.editable || this.cm.state.doc.length > 0) return false;
     const pos = this.getPos();
     if (pos === undefined) return false;
     const tr = this.view.state.tr.replaceWith(pos, pos + this.node.nodeSize, this.view.state.schema.nodes.paragraph.create());
@@ -454,6 +458,7 @@ export class CodeBlockView implements NodeView {
   // The language picker: a search over the usual languages, or any name
   // typed (the fence's info string). Chosen, it's the block's language.
   private pickLanguage() {
+    if (!this.view.editable) return;
     picker.closeAny();
     const at = this.label.getBoundingClientRect();
     const box = document.createElement("div");
@@ -545,6 +550,10 @@ export class CodeBlockView implements NodeView {
 
   update(node: PMNode): boolean {
     if (node.type !== this.node.type) return false;
+    if (this.cm.state.readOnly !== !this.view.editable) {
+      this.cm.dispatch({ effects: this.ro.reconfigure(CMState.readOnly.of(!this.view.editable)) });
+    }
+    if (this.label instanceof HTMLButtonElement) this.label.disabled = !this.view.editable;
     // A diagram and a code block are drawn differently: made again.
     if (this.kind === "code" && isMermaidLang(node.attrs.language) !== this.isMermaid()) return false;
     if (this.kind === "raw" && (node.attrs.kind === "html" && !!htmlPicture((node.attrs.text as string) ?? "")) !== this.isPicture()) return false;

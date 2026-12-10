@@ -40,23 +40,32 @@ func (w *Workspace) Terminals() *terminal.Manager {
 // Blitz's, for TERM_PROGRAM_VERSION.
 func (w *Workspace) OpenTerminal(dir string, cols, rows uint16, version string) (*terminal.Terminal, error) {
 	abs := w.Dir()
+	rootDir := w.Dir()
 	if strings.TrimSpace(dir) != "" {
-		rel, _, err := userPath(dir)
+		rel, _, external, _, err := w.resolveUserPath(dir)
 		if err != nil {
 			return nil, err
 		}
-		abs = filepath.Join(abs, rel)
+		if external {
+			abs = rel
+			if rd := w.files().UserRootDir(rel); rd != "" {
+				rootDir = filepath.FromSlash(rd)
+			}
+		} else {
+			abs = filepath.Join(abs, rel)
+		}
 	}
-	// A link in the workspace mustn't start a shell outside it.
+	// A link in the root mustn't start a shell outside it.
 	real, err := filepath.EvalSymlinks(abs)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrBadPath, err)
 	}
-	root, err := filepath.EvalSymlinks(w.Dir())
+	root, err := filepath.EvalSymlinks(rootDir)
 	if err != nil {
 		return nil, err
 	}
-	if real != root && !strings.HasPrefix(real, root+string(filepath.Separator)) {
+	sepRoot := strings.TrimSuffix(root, string(filepath.Separator)) + string(filepath.Separator)
+	if real != root && !strings.HasPrefix(real, sepRoot) {
 		return nil, fmt.Errorf("%w: %s is outside the workspace", ErrBadPath, dir)
 	}
 	if fi, err := os.Stat(real); err != nil || !fi.IsDir() {
@@ -75,6 +84,21 @@ func (w *Workspace) OpenTerminal(dir string, cols, rows uint16, version string) 
 		slog.Info("terminal ended", "workspace", w.Dir(), "exit_code", t.Info().ExitCode)
 	}()
 	return t, nil
+}
+
+// TerminalDir formats a terminal working directory abs for RPC responses:
+// "" for the primary workspace root, workspace-relative slash path inside the
+// primary root, canonical slash-form path inside a configured external root,
+// or "" if abs is outside configured workspace roots.
+func (w *Workspace) TerminalDir(abs string) string {
+	_, slash, _, external, _, err := w.files().ResolveUserPath(abs)
+	if err != nil {
+		return ""
+	}
+	if !external && slash == "." {
+		return ""
+	}
+	return slash
 }
 
 // closeTerminals ends the workspace's terminals as it closes.

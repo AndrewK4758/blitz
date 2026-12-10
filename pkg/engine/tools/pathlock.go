@@ -20,7 +20,9 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 )
 
@@ -80,10 +82,13 @@ func (p *pathLocks) drop(key string, l *pathLock) {
 }
 
 // lockPaths locks the given paths (as returned by WritablePath) until the
-// returned func is called. Paths are locked in sorted order so overlapping
-// multi-file edits cannot deadlock.
+// returned func is called. Paths are normalized and locked in sorted order so
+// overlapping multi-file edits across roots cannot deadlock or miss locks.
 func (w *Workspace) lockPaths(ctx context.Context, paths ...string) (unlock func(), err error) {
-	keys := slices.Clone(paths)
+	keys := make([]string, len(paths))
+	for i, k := range paths {
+		keys[i] = normalizeLockKey(k)
+	}
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
 	var held []string
@@ -122,4 +127,12 @@ func (w *Workspace) unchanged(p string, existed bool, before []byte) error {
 		return nil
 	}
 	return fmt.Errorf("%s %w", p, errChangedDuringApproval)
+}
+
+func normalizeLockKey(k string) string {
+	c := filepath.Clean(filepath.FromSlash(k))
+	if caseInsensitiveFS {
+		return strings.ToLower(c)
+	}
+	return c
 }

@@ -30,6 +30,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/retail-cortex/blitz/pkg/engine/tools"
 	"github.com/retail-cortex/blitz/pkg/ostrash"
 )
 
@@ -103,14 +104,17 @@ func (w *Workspace) restageRestored(ctx context.Context, id, slash string) {
 // returns the ID that restores it (RestoreFile). Items older than a day
 // are emptied first.
 func (w *Workspace) TrashFile(ctx context.Context, p string) (string, error) {
-	rel, slash, err := userPath(p)
+	rel, slash, external, readOnly, err := w.resolveUserPath(p)
 	if err != nil {
 		return "", err
 	}
-	if rel == "." {
+	if rel == "." || w.files().UserIsRoot(rel) {
 		return "", errors.New("can't delete the workspace")
 	}
-	if slash == trashDir || strings.HasPrefix(slash, trashDir+"/") {
+	if readOnly || w.files().UserContainsReadOnly(rel) {
+		return "", fmt.Errorf("%w: %s", tools.ErrReadOnlyPath, slash)
+	}
+	if !external && (slash == trashDir || strings.HasPrefix(slash, trashDir+"/")) {
 		return "", w.DeleteFile(ctx, p) // the trash itself goes for good
 	}
 	if w.files().UsesSystemTrash() {
@@ -125,14 +129,25 @@ func (w *Workspace) TrashFile(ctx context.Context, p string) (string, error) {
 			}
 			w.trashed.where[id] = where
 			w.trashed.mu.Unlock()
-			w.unstageTrashed(ctx, id, slash)
+			if !external {
+				w.unstageTrashed(ctx, id, slash)
+			}
 			w.userEdited(slash, "deleted")
 			return id, nil
 		}
 		if !errors.Is(err, ostrash.ErrUnavailable) {
 			return "", err
 		}
+		// Never write .blitz/trash inside external roots when system trash
+		// is unavailable (EXDEV); fail explicitly so callers surface it.
+		if external {
+			slog.Warn("trash_exdev_refused", "path", slash)
+			return "", ostrash.ErrUnavailable
+		}
 		// A file the system's trash can't take (another disk): the workspace's.
+	} else if external {
+		slog.Warn("trash_exdev_refused", "path", slash)
+		return "", ostrash.ErrUnavailable
 	}
 	// A trash folder (or .blitz) that's a link, committed by a cloned
 	// repository, would take what's deleted, and the .gitignore below,
@@ -167,12 +182,15 @@ func (w *Workspace) RestoreFile(ctx context.Context, id, p string) error {
 	if !trashIDs.MatchString(id) && !systemTrashIDs.MatchString(id) {
 		return ErrNotInTrash
 	}
-	rel, slash, err := userPath(p)
+	rel, slash, external, _, err := w.resolveUserPath(p)
 	if err != nil {
 		return err
 	}
-	if rel == "." {
+	if rel == "." || w.files().UserIsRoot(rel) {
 		return ErrBadPath
+	}
+	if external && !systemTrashIDs.MatchString(id) {
+		return ErrNotInTrash
 	}
 	if systemTrashIDs.MatchString(id) {
 		w.trashed.mu.Lock()
@@ -190,7 +208,9 @@ func (w *Workspace) RestoreFile(ctx context.Context, id, p string) error {
 		w.trashed.mu.Lock()
 		delete(w.trashed.where, id)
 		w.trashed.mu.Unlock()
-		w.restageRestored(ctx, id, slash)
+		if !external {
+			w.restageRestored(ctx, id, slash)
+		}
 		w.userEdited(slash, "restored")
 		return nil
 	}

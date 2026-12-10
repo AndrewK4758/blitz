@@ -20,6 +20,7 @@ import { canCall, dragOut, droppedPaths, trashDropped } from "../desktop";
 import { message } from "../errors";
 import type { FileEntry } from "../gen/blitz/v1/file_pb";
 import { t, tn } from "../i18n";
+import { isMountedExternalRoot, type ExternalRootInfo } from "./roots";
 import { dragOpenMs, findEntry, slashes, type Incoming } from "./shelfTypes";
 import { dragType, isFolder, joinPath, moveTarget, parentOf, setExpanded, topmost, treeDrag, type Tree } from "./tree";
 import { dropEntries, importDrop, readDrop, type OnConflict } from "./upload";
@@ -45,6 +46,10 @@ export function useShelfDragDrop({
   onMoved,
   onChanged,
   snack,
+  readOnly = "",
+  externalRoots = [],
+  isPathReadOnly = () => false,
+  isPathLocked = isPathReadOnly,
 }: {
   dir: string;
   tree: Tree;
@@ -62,13 +67,22 @@ export function useShelfDragDrop({
   onMoved: (from: string, to: string | null) => void;
   onChanged: () => void;
   snack: (text: string, opts?: { error?: boolean }) => void;
+  readOnly?: string;
+  externalRoots?: readonly ExternalRootInfo[];
+  isPathReadOnly?: (path: string) => boolean;
+  isPathLocked?: (path: string) => boolean;
 }) {
   // Dragging an entry onto a folder (or a file in it) moves it there; onto
   // the tree's background, to the workspace. A closed folder opens when
   // the drag rests on it.
   const dragging = useRef<string[] | null>(null);
   // Every dragged path can move into the folder into.
-  const canMove = (from: string[] | null, into: string) => from !== null && from.length > 0 && from.every((p) => moveTarget(p, into) !== null);
+  const canMove = (from: string[] | null, into: string) =>
+    from !== null &&
+    from.length > 0 &&
+    !readOnly &&
+    !isPathReadOnly(into) &&
+    from.every((p) => !isMountedExternalRoot(p, externalRoots) && !isPathLocked(p) && moveTarget(p, into, externalRoots) !== null);
   const [dropInto, setDropInto] = useState<string | null>(null);
   const openTimer = useRef<{ path: string; id: number } | null>(null);
   const stopOpenTimer = () => {
@@ -86,8 +100,8 @@ export function useShelfDragDrop({
     if (part) return part;
     const path = el.closest<HTMLElement>("[data-path]")?.dataset.path;
     if (path === undefined) return "";
-    const e = findEntry(tree, path);
-    return e && isFolder(e) ? e.path : parentOf(path);
+    const e = findEntry(tree, path, externalRoots);
+    return e && isFolder(e) ? e.path : parentOf(path, externalRoots);
   };
 
   const endDrag = () => {
@@ -99,14 +113,16 @@ export function useShelfDragDrop({
 
   // Moves paths into the folder into (a drag in the tree).
   const moveInTree = async (paths: string[], into: string) => {
+    if (readOnly || isPathReadOnly(into)) return;
     const moved: string[] = [];
     try {
       for (const from of topmost(paths)) {
-        const to = moveTarget(from, into);
+        if (isMountedExternalRoot(from, externalRoots) || isPathLocked(from)) continue;
+        const to = moveTarget(from, into, externalRoots);
         if (to === null) continue;
         await files.renameFile({ workspace: dir, from, to });
         onMoved(from, to);
-        await load(parentOf(from));
+        await load(parentOf(from, externalRoots));
         moved.push(to);
       }
       if (into) setTree((tr) => setExpanded(tr, into, true));
@@ -135,7 +151,13 @@ export function useShelfDragDrop({
     try {
       const { added, done } = await importDrop(files, dir, inc.into, inc.items, inc.taken, onConflict);
       let failed: string[] = [];
-      if (inc.move) failed = await trashDropped(done.map((d) => inc.paths[d.index]).filter(Boolean), dir);
+      if (inc.move) {
+        failed = await trashDropped(
+          done.map((d) => inc.paths[d.index]).filter(Boolean),
+          dir,
+          externalRoots.map((r) => r.path),
+        );
+      }
       if (inc.into) setTree((tr) => setExpanded(tr, inc.into, true));
       await load(inc.into);
       if (added[0]) setSelected(added[0]);
@@ -175,6 +197,11 @@ export function useShelfDragDrop({
     const from = dragging.current;
     const types = ev.dataTransfer.types;
     const into = folderAt(ev.target);
+    if (readOnly || isPathReadOnly(into)) {
+      setDropInto(null);
+      stopOpenTimer();
+      return;
+    }
     // Files from the computer are taken anywhere; in the app a row's own
     // drag is one too (DragOut), told apart at the drop.
     const fromComputer = types.includes("Files");
@@ -189,7 +216,7 @@ export function useShelfDragDrop({
     setDropInto(into);
     if (into && !tree.expanded.has(into) && openTimer.current?.path !== into) {
       stopOpenTimer();
-      const e = findEntry(tree, into);
+      const e = findEntry(tree, into, externalRoots);
       if (e) openTimer.current = { path: into, id: window.setTimeout(() => void toggle(e, true), dragOpenMs) };
     }
   };
@@ -198,6 +225,7 @@ export function useShelfDragDrop({
     const from = dragging.current;
     const into = folderAt(ev.target);
     endDrag();
+    if (readOnly || isPathReadOnly(into)) return;
     // Read while the event lasts: its data is gone after.
     const drop = ev.dataTransfer.types.includes(dragType) ? null : dropEntries(ev.dataTransfer);
     if (drop) {
@@ -216,6 +244,10 @@ export function useShelfDragDrop({
   };
 
   const startRowDrag = (ev: React.DragEvent, path: string) => {
+    if (isMountedExternalRoot(path, externalRoots) || isPathLocked(path)) {
+      ev.preventDefault();
+      return;
+    }
     // A row of the selection drags the selection (FIL-74).
     const paths = isPicked(path) && selection().length > 1 ? selection() : [path];
     dragging.current = paths;

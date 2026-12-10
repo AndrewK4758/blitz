@@ -139,6 +139,9 @@ func (x *Index) scanSource(ctx context.Context, src Source) error {
 		if x.allowed != nil && !x.allowed(name, it.Ref) {
 			continue // dropped below, if it was indexed
 		}
+		if seen[it.Ref] {
+			continue
+		}
 		seen[it.Ref] = true
 		k, ok := have[it.Ref]
 		if ok && k.size == it.Size && k.mtime == it.Modified.UnixNano() {

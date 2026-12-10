@@ -45,7 +45,7 @@ func extractGo(d DocInput) ([]Node, []Edge) {
 		Line:   1,
 	})
 
-	pkgDir := path.Dir(d.Ref)
+	pkgDir := path.Dir(docRelPath(d, nil))
 	if pkgDir == "." {
 		pkgDir = ""
 	}
@@ -53,9 +53,9 @@ func extractGo(d DocInput) ([]Node, []Edge) {
 	if f.Name != nil {
 		pkgName = f.Name.Name
 	}
-	pkgID := "pkg:" + pkgDir
+	pkgID := scopedID("pkg:", d.RootDir, pkgDir)
 	if pkgDir == "" && pkgName != "" {
-		pkgID = "pkg:" + pkgName
+		pkgID = scopedID("pkg:", d.RootDir, pkgName)
 	}
 	pkgLabel := pkgName
 	if pkgLabel == "" {
@@ -91,7 +91,7 @@ func extractGo(d DocInput) ([]Node, []Edge) {
 		}
 		edges = append(edges, Edge{
 			SourceID:   fileID,
-			TargetID:   "pkg:" + impPath,
+			TargetID:   scopedID("pkg:", d.RootDir, impPath),
 			Relation:   RelImports,
 			Confidence: ConfExtracted,
 			Weight:     1.0,
@@ -120,7 +120,7 @@ func extractGo(d DocInput) ([]Node, []Edge) {
 				if _, isIface := ts.Type.(*ast.InterfaceType); isIface {
 					kind = KindInterface
 				}
-				symID := "sym:" + symPrefix + "." + ts.Name.Name
+				symID := scopedID("sym:", d.RootDir, symPrefix+"."+ts.Name.Name)
 				start := fset.Position(ts.Pos()).Line
 				end := fset.Position(ts.End()).Line
 				nodes = append(nodes, Node{
@@ -143,7 +143,7 @@ func extractGo(d DocInput) ([]Node, []Edge) {
 
 				// Struct or interface embeddings.
 				for _, emb := range embeddedTypeNames(ts.Type) {
-					tgt := resolveGoSymbol(symPrefix, emb, importedPkgs)
+					tgt := resolveGoSymbol(d.RootDir, symPrefix, emb, importedPkgs)
 					edges = append(edges, Edge{
 						SourceID:   symID,
 						TargetID:   tgt,
@@ -161,7 +161,7 @@ func extractGo(d DocInput) ([]Node, []Edge) {
 			}
 			kind := KindFunc
 			label := dt.Name.Name
-			symID := "sym:" + symPrefix + "." + dt.Name.Name
+			symID := scopedID("sym:", d.RootDir, symPrefix+"."+dt.Name.Name)
 			recvVar := ""
 			recvType := ""
 			if dt.Recv != nil && len(dt.Recv.List) > 0 {
@@ -172,7 +172,7 @@ func extractGo(d DocInput) ([]Node, []Edge) {
 				if recvType != "" {
 					kind = KindMethod
 					label = recvType + "." + dt.Name.Name
-					symID = "sym:" + symPrefix + "." + recvType + "." + dt.Name.Name
+					symID = scopedID("sym:", d.RootDir, symPrefix+"."+recvType+"."+dt.Name.Name)
 				}
 			}
 			start := fset.Position(dt.Pos()).Line
@@ -203,7 +203,7 @@ func extractGo(d DocInput) ([]Node, []Edge) {
 					if !ok {
 						return true
 					}
-					tgt := resolveGoCallTarget(call.Fun, symPrefix, recvVar, recvType, locals, importedPkgs)
+					tgt := resolveGoCallTarget(d.RootDir, call.Fun, symPrefix, recvVar, recvType, locals, importedPkgs)
 					if tgt == "" || tgt == symID || seenCalls[tgt] {
 						return true
 					}
@@ -232,7 +232,7 @@ func extractGo(d DocInput) ([]Node, []Edge) {
 					continue
 				}
 				seenSpecs[specID] = true
-				specNodeID := "spec:" + specID
+				specNodeID := scopedID("spec:", d.RootDir, specID)
 				nodes = append(nodes, Node{
 					ID:     specNodeID,
 					Label:  specID,
@@ -356,7 +356,7 @@ func collectGoLocals(fn *ast.FuncDecl, recvVar string) map[string]bool {
 	return locals
 }
 
-func resolveGoCallTarget(e ast.Expr, pkgName, recvVar, recvType string, locals map[string]bool, importedPkgs map[string]string) string {
+func resolveGoCallTarget(rootDir string, e ast.Expr, pkgName, recvVar, recvType string, locals map[string]bool, importedPkgs map[string]string) string {
 	switch f := e.(type) {
 	case *ast.Ident:
 		// Bare calls to local variables/parameters/closures (e.g. defer release())
@@ -364,14 +364,14 @@ func resolveGoCallTarget(e ast.Expr, pkgName, recvVar, recvType string, locals m
 		if locals[f.Name] {
 			return ""
 		}
-		return "sym:" + pkgName + "." + f.Name
+		return scopedID("sym:", rootDir, pkgName+"."+f.Name)
 	case *ast.SelectorExpr:
 		if x, ok := f.X.(*ast.Ident); ok {
 			if recvVar != "" && recvType != "" && x.Name == recvVar {
-				return "sym:" + pkgName + "." + recvType + "." + f.Sel.Name
+				return scopedID("sym:", rootDir, pkgName+"."+recvType+"."+f.Sel.Name)
 			}
 			if realPkg, found := importedPkgs[x.Name]; found {
-				return "sym:" + realPkg + "." + f.Sel.Name
+				return scopedID("sym:", rootDir, realPkg+"."+f.Sel.Name)
 			}
 			// Method call on a local variable or field: don't emit a bogus
 			// cross-package call edge unless it's a known import or receiver.
@@ -384,12 +384,12 @@ func resolveGoCallTarget(e ast.Expr, pkgName, recvVar, recvType string, locals m
 	return ""
 }
 
-func resolveGoSymbol(pkgName, name string, importedPkgs map[string]string) string {
+func resolveGoSymbol(rootDir, pkgName, name string, importedPkgs map[string]string) string {
 	if pkg, sym, ok := strings.Cut(name, "."); ok {
 		if realPkg, found := importedPkgs[pkg]; found {
-			return "sym:" + realPkg + "." + sym
+			return scopedID("sym:", rootDir, realPkg+"."+sym)
 		}
-		return "sym:" + pkgName + "." + name
+		return scopedID("sym:", rootDir, pkgName+"."+name)
 	}
-	return "sym:" + pkgName + "." + name
+	return scopedID("sym:", rootDir, pkgName+"."+name)
 }

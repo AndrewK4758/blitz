@@ -786,3 +786,9 @@ Trying a key lists models (no model call, no cost). Use a throwaway `HOME` for t
   **Expected:** Reads succeed under both modes; writes fail under **Read-only** and succeed once switched to **Read-write**.
 - [ ] Repeat the flow while a turn or interactive terminal is open, then run `blitz config external-dirs list --json`, `set-mode`, and `remove` from the CLI.
   **Expected:** Changes persist without interrupting the running turn or terminal, the reopen banner offers **Close & reopen when idle**, and linked git worktrees keep `.git` and in-root git control files read-only.
+- [ ] With one **Read-only** external directory and one **Read-write** external directory mounted, browse both sections in the Files shelf (and verify a nested read-only subfolder inside the workspace is not duplicated as a separate section).
+  **Expected:** Opening a file from the read-only external directory shows the **Read-only** badge and disables editing, **Save**, **Export**, and file drops in both source and visual modes; rename/delete/move/paste controls stay disabled on read-only entries and external root headers, while cross-root **Copy** into the writable workspace or read-write external folder succeeds.
+- [ ] In the chat composer and command palette (**Cmd/Ctrl+K** or **Cmd/Ctrl+Shift+F**), type `@` to autocomplete an external file, search for an external path in Go-to-File, and run workspace search with an external folder filter.
+  **Expected:** All three list and open external files directly; **@** completion still keeps `@/` isolated from root expansion.
+- [ ] Query `search_workspace` and `graph_workspace` for symbols/text inside a mounted external directory, then remove that external directory and reload the workspace.
+  **Expected:** Hits appear while mounted and disappear immediately from both search counts and graph queries once removed and reopened.

@@ -83,7 +83,7 @@ func extractMarkdown(d DocInput) ([]Node, []Edge) {
 	seenTargetNodes := make(map[string]bool)
 	seenSpecs := make(map[string]bool)
 	seenSyms := make(map[string]bool)
-	dir := path.Dir(d.Ref)
+	dir := docRelDir(d)
 
 	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
@@ -119,20 +119,20 @@ func extractMarkdown(d DocInput) ([]Node, []Edge) {
 			}
 
 		case *ast.Link:
-			if resolved, ok := resolveWorkspaceRef(dir, string(node.Destination)); ok {
+			if resolved, ok := resolveWorkspaceRef(d.RootDir, dir, string(node.Destination)); ok {
 				addFileTargetEdge(d, fileID, resolved, RelLinksTo, ConfExtracted, 1.0, seenLinks, seenTargetNodes, &nodes, &edges)
 			}
 
 		case *ast.Image:
 			// GRPH-11: Capture image links (![alt](src)) to workspace files.
-			if resolved, ok := resolveWorkspaceRef(dir, string(node.Destination)); ok {
+			if resolved, ok := resolveWorkspaceRef(d.RootDir, dir, string(node.Destination)); ok {
 				addFileTargetEdge(d, fileID, resolved, RelLinksTo, ConfExtracted, 1.0, seenLinks, seenTargetNodes, &nodes, &edges)
 			}
 
 		case *ast.CodeSpan:
 			code := strings.TrimSpace(extractNodeText(node, src))
 			if len(code) >= 3 && len(code) <= 80 && mdIdentRe.MatchString(code) {
-				symID := "sym:" + code
+				symID := scopedID("sym:", d.RootDir, code)
 				if !seenSyms[symID] {
 					seenSyms[symID] = true
 					edges = append(edges, Edge{
@@ -160,7 +160,7 @@ func extractMarkdown(d DocInput) ([]Node, []Edge) {
 				continue
 			}
 			seenSpecs[specID] = true
-			specNodeID := "spec:" + specID
+			specNodeID := scopedID("spec:", d.RootDir, specID)
 			nodes = append(nodes, Node{
 				ID:     specNodeID,
 				Label:  specID,

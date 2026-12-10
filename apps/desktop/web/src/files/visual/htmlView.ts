@@ -20,12 +20,14 @@
 // others do, from the document or the workspace only.
 import type { Node as PMNode } from "@tiptap/pm/model";
 import { pictureURL } from "../pictures";
+import type { ExternalRootInfo } from "../roots";
 import { safeHTML, type SafeNode } from "../safeHtml";
 
 /** The document whose pictures a drawing shows. */
 export interface HtmlDoc {
   dir: string;
   path: string;
+  externalRoots?: readonly ExternalRootInfo[];
 }
 
 /** nodes as elements, in a fragment. */
@@ -56,7 +58,7 @@ function picture(attrs: Record<string, string>, doc: HtmlDoc): HTMLElement {
   box.textContent = attrs.alt || src;
   box.title = attrs.alt || src;
   if (!src) return box;
-  void pictureURL(doc.dir, doc.path, src).then((url) => {
+  void pictureURL(doc.dir, doc.path, src, doc.externalRoots).then((url) => {
     if (!url) return;
     const img = document.createElement("img");
     img.src = url;

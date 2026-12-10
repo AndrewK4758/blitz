@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { exportPath, pageHTML, paperFor, pdfPath, pictureURL, type ReadPicture, withMathFonts } from "./printPage";
 
@@ -69,6 +70,26 @@ describe("pictureURL", () => {
     ["doc.pdf", ""],
     ["img/", ""],
   ])("%s", async (src, want) => expect(await pictureURL(src, "notes/week1.md", read)).toBe(want));
+
+  it("resolves in-root images and rejects escaping paths inside external roots", async () => {
+    const extPosix = path.posix.join("/ext", "ro");
+    const chartPath = path.posix.join(extPosix, "img", "chart.png");
+    const extRead: ReadPicture = async (p) => {
+      if (p === chartPath) return { mime: "image/png", data: new Uint8Array([1, 2, 3]) };
+      throw new Error("no such file");
+    };
+    const extRoots = [{ path: extPosix, readOnly: true }];
+    const wsPosix = path.posix.join("/ws", "app");
+    const docPath = path.posix.join(extPosix, "notes", "week1.md");
+    expect(await pictureURL("../img/chart.png", docPath, extRead, extRoots, wsPosix)).toBe("data:image/png;base64,AQID");
+    expect(await pictureURL("../../outside.png", docPath, extRead, extRoots, wsPosix)).toBe("");
+
+    const mixedRead: ReadPicture = async (p) => {
+      if (p === "images/logo.png") return { mime: "image/png", data: new Uint8Array([4, 5, 6]) };
+      throw new Error("no such file");
+    };
+    expect(await pictureURL(path.posix.join(wsPosix, "images", "logo.png"), docPath, mixedRead, extRoots, wsPosix)).toBe("data:image/png;base64,BAUG");
+  });
 });
 
 describe("withMathFonts", () => {

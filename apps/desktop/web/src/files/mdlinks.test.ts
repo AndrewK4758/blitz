@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { resolveLink, slug, slugger, type LinkTarget } from "./mdlinks";
 
@@ -38,6 +39,48 @@ describe("resolveLink", () => {
     ["chat starts at the root", "docs/b.md", null, { kind: "path", path: "docs/b.md", folder: false }],
   ])("%s", (_name, href, doc, want) => {
     expect(resolveLink(href, doc)).toEqual(want);
+  });
+
+  const extPosix = path.posix.join("/ext", "ro");
+  const extWin = path.posix.join("C:", "ext", "ro");
+  const extRoots = [extPosix, extWin];
+  const posixDoc = path.posix.join(extPosix, "docs", "a.md");
+  const winDoc = path.posix.join(extWin, "docs", "a.md");
+  it.each<[string, string, string | null, LinkTarget]>([
+    ["posix ext relative", "../img/a.png", posixDoc, { kind: "path", path: path.posix.join(extPosix, "img", "a.png"), folder: false }],
+    ["posix ext root-relative", "/img/a.png", posixDoc, { kind: "path", path: path.posix.join(extPosix, "img", "a.png"), folder: false }],
+    ["posix ext escapes root", "../../escape.md", posixDoc, { kind: "outside" }],
+    ["win ext relative", "../img/a.png", winDoc, { kind: "path", path: path.posix.join(extWin, "img", "a.png"), folder: false }],
+    ["win ext root-relative", "/img/a.png", winDoc, { kind: "path", path: path.posix.join(extWin, "img", "a.png"), folder: false }],
+    ["win drive target is not treated as URL scheme", path.posix.join(extWin, "docs", "b.md"), posixDoc, { kind: "path", path: path.posix.join(extWin, "docs", "b.md"), folder: false }],
+    ["win drive unmounted is outside", path.posix.join("D:", "secret", "a.md"), winDoc, { kind: "outside" }],
+    ["win ext escapes root", "../../escape.md", winDoc, { kind: "outside" }],
+  ])("%s", (_name, href, doc, want) => {
+    expect(resolveLink(href, doc, extRoots)).toEqual(want);
+  });
+
+  it("resolves primary workspace paths from external docs when workspaceDir is given while preserving root-relative links", () => {
+    const wsPosix = path.posix.join("/ws", "app");
+    const wsWin = path.posix.join("C:", "ws", "app");
+    expect(resolveLink(path.posix.join(wsPosix, "images", "logo.png"), posixDoc, extRoots, wsPosix)).toEqual({
+      kind: "path",
+      path: "images/logo.png",
+      folder: false,
+    });
+    expect(resolveLink(path.posix.join(wsWin, "docs", "note.md#intro"), posixDoc, extRoots, wsWin)).toEqual({
+      kind: "path",
+      path: "docs/note.md",
+      folder: false,
+      anchor: "intro",
+    });
+    expect(resolveLink(`${wsPosix}/../../secret.txt`, posixDoc, extRoots, wsPosix)).toEqual({
+      kind: "outside",
+    });
+    expect(resolveLink("/img/a.png", posixDoc, extRoots, wsPosix)).toEqual({
+      kind: "path",
+      path: path.posix.join(extPosix, "img", "a.png"),
+      folder: false,
+    });
   });
 });
 

@@ -144,6 +144,30 @@ func (x *Index) addVectors(ctx context.Context, ids []int64, sources []string, v
 
 // dropStale removes the vectors of chunks dropped since the last pass.
 func (x *Index) dropStale(ctx context.Context) error {
+	return x.dropStaleFrom(ctx, x.vectors)
+}
+
+// pruneStaleVectors cleans pending stale vector chunks on disk at Open even
+// when embeddings are currently disabled (embedder == nil).
+func (x *Index) pruneStaleVectors(ctx context.Context, vecDir string) error {
+	var n int
+	if err := x.db.QueryRowContext(ctx, `SELECT count(*) FROM stale`).Scan(&n); err != nil || n == 0 {
+		return err
+	}
+	if _, err := os.Stat(vecDir); err != nil {
+		return nil
+	}
+	db, err := chromem.NewPersistentDB(vecDir, true)
+	if err != nil {
+		return err
+	}
+	return x.dropStaleFrom(ctx, db)
+}
+
+func (x *Index) dropStaleFrom(ctx context.Context, vecDB *chromem.DB) error {
+	if vecDB == nil {
+		return nil
+	}
 	rows, err := x.db.QueryContext(ctx, `SELECT chunk, source FROM stale`)
 	if err != nil {
 		return err
@@ -162,7 +186,7 @@ func (x *Index) dropStale(ctx context.Context) error {
 		return err
 	}
 	for source, ids := range bySource {
-		if c := x.vectors.GetCollection(source, nil); c != nil {
+		if c := vecDB.GetCollection(source, nil); c != nil {
 			if err := c.Delete(ctx, nil, nil, ids...); err != nil {
 				return err
 			}

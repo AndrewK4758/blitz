@@ -164,7 +164,7 @@ export function SearchDialog({
         </div>
         <div className="search-sources" role="group" aria-label={t("desktop.search.sources")}>
           {folder && (
-            <Chip selected icon={mdiFolderOutline} aria-label={t("desktop.search.folder_clear", { folder })} onClick={() => (setFolder(""), input.current?.focus())}>
+            <Chip selected icon={mdiFolderOutline} title={folder} aria-label={t("desktop.search.folder_clear", { folder })} onClick={() => (setFolder(""), input.current?.focus())}>
               {t("desktop.search.in_folder", { folder })} <Icon path={mdiClose} size="sm" />
             </Chip>
           )}
@@ -206,7 +206,9 @@ export function SearchDialog({
               >
                 <span className="search-hit-head">
                   <Icon path={hitIcon(h)} />
-                  <span className="ellipsis">{where}</span>
+                  <span className="ellipsis" title={where}>
+                    {where}
+                  </span>
                   {h.section && <span className="detail muted t-body-sm">{h.section}</span>}
                   <span className="detail muted t-body-sm">{t(`desktop.search.source.${h.source}`)}</span>
                 </span>

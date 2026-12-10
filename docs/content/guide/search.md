@@ -7,7 +7,7 @@ Specs: [workspace search](../about/specs/spec_035_search.md), [web](../about/spe
 
 ## Workspace search
 
-Blitz keeps an index of each workspace so you can search everything in it at once: its files (as git sees them; blocked paths such as `.env` are never indexed), the text of its PDFs and notebooks, its chats, and its notes and approved plans. Results are ranked, one per item, with the passage that matched and where it is.
+Blitz keeps an index of each workspace and its mounted external directories so you can search everything in them at once: files (as git sees the primary repo and inside external folders; blocked paths such as `.env` are never indexed), the text of PDFs and notebooks, chats, and notes and approved plans. Results are ranked, one per item, with the passage that matched and where it is. Removing an external directory purges its stale index and graph entries on reopen.
 
 - **Desktop app:** type in the search box at the top (⌘K): passages from the workspace show under the matching file names. **Search the workspace** (⇧⌘F, or the last entry in that list) is the full search. Pick where to look with the chips (the workspace's **Search by default in** to start, else Files and PDFs); Enter opens the file at the line, the chat or the plan; a Markdown file opens in its preview, at the passage, with your words marked. To search one folder, right-click it in the Files tree and choose **Find in folder**: the **In …** chip shows the folder, and clicking it searches the whole workspace again (a folder holds files and documents, not chats or notes).
 - **Terminal:** `/search <terms>` in a session, or `/search files|documents|chats|notes|all <terms>`; `blitz search <terms>` from the shell, with `--in`, `--json`, `--status` and `--reindex`.

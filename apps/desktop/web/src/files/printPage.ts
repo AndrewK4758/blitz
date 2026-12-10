@@ -20,6 +20,7 @@
 // window's CSS in the light theme, the user's light document CSS, and
 // rules for paper.
 import { resolveLink } from "./mdlinks";
+import type { ExternalRootInfo } from "./roots";
 
 /** The paper for a locale: Letter where its country uses it, else A4 (as the export_pdf tool's [pdf] page_size = "auto"). */
 export function paperFor(locale: string): "A4" | "Letter" {
@@ -77,8 +78,14 @@ export type ReadPicture = (path: string) => Promise<{ mime: string; data: Uint8A
  * written, a workspace file inline as a data URL, or "" when it can't be
  * shown (outside the workspace, unreadable).
  */
-export async function pictureURL(src: string, docPath: string, read: ReadPicture): Promise<string> {
-  const to = resolveLink(src, docPath);
+export async function pictureURL(
+  src: string,
+  docPath: string,
+  read: ReadPicture,
+  externalRoots: readonly (string | ExternalRootInfo)[] = [],
+  workspaceDir = "",
+): Promise<string> {
+  const to = resolveLink(src, docPath, externalRoots, workspaceDir);
   if (to.kind === "url") return /^(https?|data):/i.test(to.href) ? to.href : "";
   if (to.kind !== "path" || to.folder) return "";
   try {
@@ -151,6 +158,8 @@ export async function printablePage(o: {
   title: string;
   userCss: string;
   read: ReadPicture;
+  externalRoots?: readonly (string | ExternalRootInfo)[];
+  workspaceDir?: string;
   redraw?: (source: string) => Promise<string>;
   fetchFont?: FetchFont;
 }): Promise<string> {
@@ -169,7 +178,7 @@ export async function printablePage(o: {
     }
   }
   for (const el of Array.from(copy.querySelectorAll<HTMLElement>(".md-image"))) {
-    const url = await pictureURL(el.dataset.src ?? "", o.docPath, o.read);
+    const url = await pictureURL(el.dataset.src ?? "", o.docPath, o.read, o.externalRoots, o.workspaceDir);
     if (!url) continue;
     const img = copy.ownerDocument.createElement("img");
     img.src = url;
