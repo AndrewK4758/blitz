@@ -94,13 +94,17 @@ describe("ExternalDirSettings helpers", () => {
     expect(needsWorkspaceReload([{ active: true }], true)).toBe(true);
   });
 
-  it("resolves browse starting paths from absolute, tilde, or relative input", () => {
+  it("resolves browse starting paths from absolute, tilde, Windows/UNC, or relative input", () => {
     const wsPosix = path.posix.join("/ws");
     const wsWin = path.win32.join("C:\\", "ws") + "\\";
     const extPosix = path.posix.join("/opt", "ext");
     expect(resolveBrowseStartPath(wsPosix, "   ")).toBe("");
     expect(resolveBrowseStartPath(wsPosix, ` ${extPosix} `)).toBe(extPosix);
     expect(resolveBrowseStartPath(wsPosix, "~/projects")).toBe("~/projects");
+    expect(resolveBrowseStartPath(wsWin, String.raw`\\server\share`)).toBe(String.raw`\\server\share`);
+    expect(resolveBrowseStartPath(wsWin, String.raw`\foo`)).toBe(String.raw`\foo`);
+    expect(resolveBrowseStartPath(wsWin, "C:foo")).toBe("C:foo");
+    expect(resolveBrowseStartPath(wsWin, String.raw`C:\foo\bar`)).toBe(String.raw`C:\foo\bar`);
     expect(resolveBrowseStartPath(`${wsPosix}/`, "libs/shared")).toBe(path.posix.join(wsPosix, "libs", "shared"));
     expect(resolveBrowseStartPath(wsWin, "libs/shared")).toBe(path.win32.join("C:\\", "ws", "libs", "shared"));
   });

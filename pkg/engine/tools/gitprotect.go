@@ -113,8 +113,8 @@ func resolveWorktreeGit(root string) (worktreeGitPaths, bool) {
 }
 
 func readSmallText(path string, maxBytes int64) (string, error) {
-	info, err := os.Stat(path)
-	if err != nil || info.IsDir() || info.Size() > maxBytes {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxBytes {
 		return "", errors.New("not a small regular file")
 	}
 	b, err := os.ReadFile(path)

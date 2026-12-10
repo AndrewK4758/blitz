@@ -110,11 +110,11 @@ export function pendingExternalDirStatusKey(status: PendingExternalDirStatus): s
   return status === "error" ? "desktop.extdirs.status_failed" : "desktop.extdirs.status_pending";
 }
 
-/** Resolves the starting path for Browse when the user typed an absolute, ~, or workspace-relative path. */
+/** Resolves the starting path for Browse when the user typed an absolute, ~, Windows/UNC, or workspace-relative path. */
 export function resolveBrowseStartPath(workspaceDir: string, typedPath: string): string {
   const trimmed = typedPath.trim();
   if (!trimmed) return "";
-  if (trimmed.startsWith("/") || trimmed.startsWith("~") || /^[A-Za-z]:[\\/]/.test(trimmed)) return trimmed;
+  if (trimmed.startsWith("/") || trimmed.startsWith("\\") || trimmed.startsWith("~") || /^[A-Za-z]:/.test(trimmed)) return trimmed;
   const sep = workspaceDir.includes("\\") ? "\\" : "/";
   const base = workspaceDir.replace(/[\\/]+$/, "");
   const rel = sep === "\\" ? trimmed.replace(/\//g, "\\") : trimmed;

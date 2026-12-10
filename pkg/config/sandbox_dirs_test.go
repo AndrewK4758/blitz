@@ -19,8 +19,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
+	"github.com/BurntSushi/toml"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -62,6 +64,8 @@ func TestValidateExternalDir(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(home, "xdg-run"))
 	xdgBlitz := filepath.Join(home, "xdg-run", "blitz")
 	require.NoError(t, os.MkdirAll(xdgBlitz, 0o700))
+	dotConfig := filepath.Join(home, ".config")
+	require.NoError(t, os.MkdirAll(dotConfig, 0o700))
 
 	fsRoot := filepath.VolumeName(ws) + string(filepath.Separator)
 	tests := []struct {
@@ -80,10 +84,13 @@ func TestValidateExternalDir(t *testing.T) {
 		{name: "regular file rejected", rawPath: extFile, mode: ModeReadOnly, wantErr: ErrInvalidExternalDir},
 		{name: "root rejected", rawPath: fsRoot, mode: ModeReadOnly, wantErr: ErrBlockedExternalDir},
 		{name: "home rejected", rawPath: "~", mode: ModeReadOnly, wantErr: ErrBlockedExternalDir},
+		{name: "parent of home rejected", rawPath: filepath.Dir(home), mode: ModeReadOnly, wantErr: ErrBlockedExternalDir},
 		{name: "ssh rejected", rawPath: "~/.ssh", mode: ModeReadOnly, wantErr: ErrBlockedExternalDir},
+		{name: "dot config ancestor of sensitive dir rejected", rawPath: "~/.config", mode: ModeReadOnly, wantErr: ErrBlockedExternalDir},
 		{name: "symlink to ssh rejected after EvalSymlinks", rawPath: linkToSSH, mode: ModeReadOnly, wantErr: ErrBlockedExternalDir},
 		{name: "blitz config dir rejected", rawPath: cfgDir, mode: ModeReadOnly, wantErr: ErrBlockedExternalDir},
 		{name: "blitz xdg runtime dir rejected", rawPath: xdgBlitz, mode: ModeReadOnly, wantErr: ErrBlockedExternalDir},
+		{name: "os temp dir rejected", rawPath: os.TempDir(), mode: ModeReadOnly, wantErr: ErrBlockedExternalDir},
 	}
 
 	if runtime.GOOS != "windows" {
@@ -95,6 +102,15 @@ func TestValidateExternalDir(t *testing.T) {
 				want    string
 				wantErr error
 			}{name: "etc rejected", rawPath: "/etc", mode: ModeReadOnly, wantErr: ErrBlockedExternalDir})
+		}
+		if _, err := os.Stat("/private"); err == nil {
+			tests = append(tests, struct {
+				name    string
+				rawPath string
+				mode    ExternalDirMode
+				want    string
+				wantErr error
+			}{name: "private rejected", rawPath: "/private", mode: ModeReadOnly, wantErr: ErrBlockedExternalDir})
 		}
 	}
 
@@ -109,6 +125,19 @@ func TestValidateExternalDir(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 		})
 	}
+
+	wsParent := evalDir(t, t.TempDir())
+	nestedWS := filepath.Join(wsParent, "ws")
+	require.NoError(t, os.MkdirAll(nestedWS, 0o755))
+	t.Run("parent of workspace rejected in read-only mode", func(t *testing.T) {
+		_, err := ValidateExternalDir(cfgDir, nestedWS, wsParent, ModeReadOnly)
+		require.ErrorIs(t, err, ErrInvalidExternalDir)
+	})
+	t.Run("parent of workspace allowed in read-write mode when outside blocked dirs", func(t *testing.T) {
+		got, err := ValidateExternalDir(cfgDir, nestedWS, wsParent, ModeReadWrite)
+		require.NoError(t, err)
+		assert.Equal(t, wsParent, got)
+	})
 }
 
 func TestOverlayAdditiveSandboxPathsROWins(t *testing.T) {
@@ -322,4 +351,96 @@ func TestExternalDirValidationAndCRUDErrorPaths(t *testing.T) {
 	require.Error(t, err)
 	_, _, err = RemoveExternalDir(prefix, ws, ext)
 	require.Error(t, err)
+}
+
+func TestCanonicalSandboxKey(t *testing.T) {
+	ws := evalDir(t, t.TempDir())
+	ext := evalDir(t, t.TempDir())
+	link := filepath.Join(t.TempDir(), "ext-link")
+	if err := os.Symlink(ext, link); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+
+	assert.Empty(t, CanonicalSandboxKey(ws, "   "))
+	assert.Equal(t, CanonicalSandboxKey(ws, ext), CanonicalSandboxKey(ws, link))
+
+	relKey := CanonicalSandboxKey(ws, filepath.Join("rel", "leaf"))
+	expectedRel := filepath.Join(ws, "rel", "leaf")
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		assert.Equal(t, strings.ToLower(expectedRel), relKey)
+		assert.Equal(t, CanonicalSandboxKey(ws, ext), CanonicalSandboxKey(ws, strings.ToUpper(ext)))
+	} else {
+		assert.Equal(t, expectedRel, relKey)
+	}
+}
+
+func TestExternalDirMultilineTOML(t *testing.T) {
+	isolateConfigEnv(t)
+	cfgDir := evalDir(t, t.TempDir())
+	ws := evalDir(t, t.TempDir())
+	dirA := evalDir(t, t.TempDir())
+	dirB := evalDir(t, t.TempDir())
+	dirC := evalDir(t, t.TempDir())
+
+	wsToml := filepath.Join(WorkspaceSettingsDir(cfgDir, ws), ".env.toml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(wsToml), 0o700))
+	initial := fmt.Sprintf(`[ui]
+locale = "en-US"
+
+[sandbox]
+enabled = true
+allowed_paths = [
+  %q, # first rw path with ] in comment
+]
+read_only_paths = [
+  %q, # first ro path
+]
+`, dirA, dirB)
+	require.NoError(t, os.WriteFile(wsToml, []byte(initial), 0o600))
+
+	_, _, err := AddExternalDir(cfgDir, ws, dirC, ModeReadWrite)
+	require.NoError(t, err)
+
+	_, _, err = UpdateExternalDir(cfgDir, ws, dirB, ModeReadWrite)
+	require.NoError(t, err)
+
+	_, _, err = RemoveExternalDir(cfgDir, ws, dirA)
+	require.NoError(t, err)
+
+	raw, err := os.ReadFile(wsToml)
+	require.NoError(t, err)
+	var parsed map[string]any
+	_, err = toml.Decode(string(raw), &parsed)
+	require.NoError(t, err, "result must remain valid TOML:\n%s", string(raw))
+
+	ui, ok := parsed["ui"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "en-US", ui["locale"])
+	sb, ok := parsed["sandbox"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, true, sb["enabled"])
+
+	entries, err := EffectiveExternalDirs(cfgDir, ws)
+	require.NoError(t, err)
+	assert.Equal(t, []ExternalDirEntry{
+		{Path: dirC, RawPath: dirC, Mode: ModeReadWrite, Scope: ScopeWorkspace},
+		{Path: dirB, RawPath: dirB, Mode: ModeReadWrite, Scope: ScopeWorkspace},
+	}, entries)
+
+	// Removing remaining entries cleans up multi-line arrays without corrupting unrelated keys.
+	_, _, err = RemoveExternalDir(cfgDir, ws, dirB)
+	require.NoError(t, err)
+	_, _, err = RemoveExternalDir(cfgDir, ws, dirC)
+	require.NoError(t, err)
+
+	rawAfter, err := os.ReadFile(wsToml)
+	require.NoError(t, err)
+	var parsedAfter map[string]any
+	_, err = toml.Decode(string(rawAfter), &parsedAfter)
+	require.NoError(t, err, "result after removals must remain valid TOML:\n%s", string(rawAfter))
+	sbAfter, ok := parsedAfter["sandbox"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, true, sbAfter["enabled"])
+	assert.Nil(t, sbAfter["allowed_paths"])
+	assert.Nil(t, sbAfter["read_only_paths"])
 }

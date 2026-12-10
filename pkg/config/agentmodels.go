@@ -17,6 +17,7 @@ package config
 import (
 	"errors"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -92,7 +93,8 @@ func removeTOMLKey(doc, table, key string) string {
 			continue
 		}
 		if in && keyRE.MatchString(l) {
-			return strings.Join(append(lines[:i], lines[i+1:]...), "\n")
+			endLine := tomlValueEndLine(lines, i)
+			return strings.Join(slices.Delete(lines, i, endLine+1), "\n")
 		}
 	}
 	return doc

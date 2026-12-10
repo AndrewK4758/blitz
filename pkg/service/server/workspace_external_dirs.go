@@ -19,7 +19,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"runtime"
 	"strings"
 
 	"connectrpc.com/connect"
@@ -46,119 +45,104 @@ func (h workspaceService) ListExternalDirs(_ context.Context, r req[pb.ListExter
 }
 
 func (h workspaceService) AddExternalDir(ctx context.Context, r req[pb.AddExternalDirRequest]) (*connect.Response[pb.AddExternalDirResponse], error) {
-	ws, err := canonical(r.Msg.Workspace)
+	res, err := h.s.mutateExternalDir(ctx, r.Msg.Workspace, r.Msg.Path, "add", r.Msg.Mode, true, func(ws string, mode config.ExternalDirMode) (string, error) {
+		_, canonTarget, err := config.AddExternalDir(h.s.configDir, ws, r.Msg.Path, mode)
+		return canonTarget, err
+	})
 	if err != nil {
-		return nil, apiError(connect.CodeInvalidArgument, "INVALID_WORKSPACE", err, "workspace", r.Msg.Workspace)
-	}
-	mode, okMode := externalDirModeFromProto(r.Msg.Mode)
-	if !okMode {
-		return nil, apiError(connect.CodeInvalidArgument, "INVALID_EXTERNAL_DIR", fmt.Errorf("invalid external directory mode %v", r.Msg.Mode), "path", r.Msg.Path)
-	}
-
-	existing, wasOpen := h.s.lookupOpenWorkspace(ws)
-	var openAudit *audit.Logger
-	if wasOpen {
-		openAudit = existing.Audit()
-	}
-
-	_, canonTarget, err := config.AddExternalDir(h.s.configDir, ws, r.Msg.Path, mode)
-	targetForAudit := canonTarget
-	if targetForAudit == "" {
-		targetForAudit = r.Msg.Path
-	}
-	if err != nil {
-		h.s.logExternalDirAudit(ctx, ws, "add", targetForAudit, mode, false, false, openAudit, err)
-		return nil, externalDirAPIError(err, r.Msg.Path)
-	}
-
-	reopened, needsReopen := h.s.reopenAfterExternalDirChange(ws, wasOpen)
-	h.s.logExternalDirAudit(ctx, ws, "add", canonTarget, mode, reopened, needsReopen, openAudit, nil)
-
-	dirs, currentNeedsReopen, _, listErr := h.s.resolveExternalDirsState(ws)
-	if listErr != nil {
-		return nil, apiError(connect.CodeInvalidArgument, "INVALID_EXTERNAL_DIR", listErr, "workspace", ws)
+		return nil, err
 	}
 	return ok(&pb.AddExternalDirResponse{
-		Dirs:        dirs,
-		Reopened:    reopened,
-		NeedsReopen: needsReopen || currentNeedsReopen,
+		Dirs:        res.dirs,
+		Reopened:    res.reopened,
+		NeedsReopen: res.needsReopen,
 	})
 }
 
 func (h workspaceService) UpdateExternalDir(ctx context.Context, r req[pb.UpdateExternalDirRequest]) (*connect.Response[pb.UpdateExternalDirResponse], error) {
-	ws, err := canonical(r.Msg.Workspace)
+	res, err := h.s.mutateExternalDir(ctx, r.Msg.Workspace, r.Msg.Path, "update", r.Msg.Mode, true, func(ws string, mode config.ExternalDirMode) (string, error) {
+		_, canonTarget, err := config.UpdateExternalDir(h.s.configDir, ws, r.Msg.Path, mode)
+		return canonTarget, err
+	})
 	if err != nil {
-		return nil, apiError(connect.CodeInvalidArgument, "INVALID_WORKSPACE", err, "workspace", r.Msg.Workspace)
-	}
-	mode, okMode := externalDirModeFromProto(r.Msg.Mode)
-	if !okMode {
-		return nil, apiError(connect.CodeInvalidArgument, "INVALID_EXTERNAL_DIR", fmt.Errorf("invalid external directory mode %v", r.Msg.Mode), "path", r.Msg.Path)
-	}
-
-	existing, wasOpen := h.s.lookupOpenWorkspace(ws)
-	var openAudit *audit.Logger
-	if wasOpen {
-		openAudit = existing.Audit()
-	}
-
-	_, canonTarget, err := config.UpdateExternalDir(h.s.configDir, ws, r.Msg.Path, mode)
-	targetForAudit := canonTarget
-	if targetForAudit == "" {
-		targetForAudit = r.Msg.Path
-	}
-	if err != nil {
-		h.s.logExternalDirAudit(ctx, ws, "update", targetForAudit, mode, false, false, openAudit, err)
-		return nil, externalDirAPIError(err, r.Msg.Path)
-	}
-
-	reopened, needsReopen := h.s.reopenAfterExternalDirChange(ws, wasOpen)
-	h.s.logExternalDirAudit(ctx, ws, "update", canonTarget, mode, reopened, needsReopen, openAudit, nil)
-
-	dirs, currentNeedsReopen, _, listErr := h.s.resolveExternalDirsState(ws)
-	if listErr != nil {
-		return nil, apiError(connect.CodeInvalidArgument, "INVALID_EXTERNAL_DIR", listErr, "workspace", ws)
+		return nil, err
 	}
 	return ok(&pb.UpdateExternalDirResponse{
-		Dirs:        dirs,
-		Reopened:    reopened,
-		NeedsReopen: needsReopen || currentNeedsReopen,
+		Dirs:        res.dirs,
+		Reopened:    res.reopened,
+		NeedsReopen: res.needsReopen,
 	})
 }
 
 func (h workspaceService) RemoveExternalDir(ctx context.Context, r req[pb.RemoveExternalDirRequest]) (*connect.Response[pb.RemoveExternalDirResponse], error) {
-	ws, err := canonical(r.Msg.Workspace)
+	res, err := h.s.mutateExternalDir(ctx, r.Msg.Workspace, r.Msg.Path, "remove", 0, false, func(ws string, _ config.ExternalDirMode) (string, error) {
+		_, canonTarget, err := config.RemoveExternalDir(h.s.configDir, ws, r.Msg.Path)
+		return canonTarget, err
+	})
 	if err != nil {
-		return nil, apiError(connect.CodeInvalidArgument, "INVALID_WORKSPACE", err, "workspace", r.Msg.Workspace)
+		return nil, err
+	}
+	return ok(&pb.RemoveExternalDirResponse{
+		Dirs:        res.dirs,
+		Reopened:    res.reopened,
+		NeedsReopen: res.needsReopen,
+	})
+}
+
+type externalDirMutationResult struct {
+	dirs        []*pb.ExternalDir
+	reopened    bool
+	needsReopen bool
+}
+
+func (s *Server) mutateExternalDir(
+	ctx context.Context,
+	rawWorkspace, rawPath, action string,
+	protoMode pb.ExternalDirMode,
+	requireMode bool,
+	mutate func(ws string, mode config.ExternalDirMode) (string, error),
+) (externalDirMutationResult, error) {
+	ws, err := canonical(rawWorkspace)
+	if err != nil {
+		return externalDirMutationResult{}, apiError(connect.CodeInvalidArgument, "INVALID_WORKSPACE", err, "workspace", rawWorkspace)
+	}
+	var mode config.ExternalDirMode
+	if requireMode {
+		var okMode bool
+		mode, okMode = externalDirModeFromProto(protoMode)
+		if !okMode {
+			return externalDirMutationResult{}, apiError(connect.CodeInvalidArgument, "INVALID_EXTERNAL_DIR", fmt.Errorf("invalid external directory mode %v", protoMode), "path", rawPath)
+		}
 	}
 
-	existing, wasOpen := h.s.lookupOpenWorkspace(ws)
+	existing, wasOpen := s.lookupOpenWorkspace(ws)
 	var openAudit *audit.Logger
 	if wasOpen {
 		openAudit = existing.Audit()
 	}
 
-	_, canonTarget, err := config.RemoveExternalDir(h.s.configDir, ws, r.Msg.Path)
+	canonTarget, err := mutate(ws, mode)
 	targetForAudit := canonTarget
 	if targetForAudit == "" {
-		targetForAudit = r.Msg.Path
+		targetForAudit = rawPath
 	}
 	if err != nil {
-		h.s.logExternalDirAudit(ctx, ws, "remove", targetForAudit, "", false, false, openAudit, err)
-		return nil, externalDirAPIError(err, r.Msg.Path)
+		s.logExternalDirAudit(ctx, ws, action, targetForAudit, mode, false, false, openAudit, err)
+		return externalDirMutationResult{}, externalDirAPIError(err, rawPath)
 	}
 
-	reopened, needsReopen := h.s.reopenAfterExternalDirChange(ws, wasOpen)
-	h.s.logExternalDirAudit(ctx, ws, "remove", canonTarget, "", reopened, needsReopen, openAudit, nil)
+	reopened, needsReopen := s.reopenAfterExternalDirChange(ws, wasOpen)
+	s.logExternalDirAudit(ctx, ws, action, canonTarget, mode, reopened, needsReopen, openAudit, nil)
 
-	dirs, currentNeedsReopen, _, listErr := h.s.resolveExternalDirsState(ws)
+	dirs, currentNeedsReopen, _, listErr := s.resolveExternalDirsState(ws)
 	if listErr != nil {
-		return nil, apiError(connect.CodeInvalidArgument, "INVALID_EXTERNAL_DIR", listErr, "workspace", ws)
+		return externalDirMutationResult{}, apiError(connect.CodeInvalidArgument, "INVALID_EXTERNAL_DIR", listErr, "workspace", ws)
 	}
-	return ok(&pb.RemoveExternalDirResponse{
-		Dirs:        dirs,
-		Reopened:    reopened,
-		NeedsReopen: needsReopen || currentNeedsReopen,
-	})
+	return externalDirMutationResult{
+		dirs:        dirs,
+		reopened:    reopened,
+		needsReopen: needsReopen || currentNeedsReopen,
+	}, nil
 }
 
 func (s *Server) reopenAfterExternalDirChange(ws string, wasOpen bool) (reopened, needsReopen bool) {
@@ -180,13 +164,13 @@ func (s *Server) resolveExternalDirsState(ws string) (dirs []*pb.ExternalDir, ne
 	seen := make(map[string]bool, len(persisted)+len(s.cliAddDirs))
 	for _, entry := range persisted {
 		combined = append(combined, entry)
-		if k := externalDirMatchKey(ws, entry.Path); k != "" {
+		if k := config.CanonicalSandboxKey(ws, entry.Path); k != "" {
 			seen[k] = true
 		}
 	}
 	for _, rawCLI := range s.cliAddDirs {
 		canonCLI := config.CanonicalSandboxPath(ws, rawCLI)
-		k := externalDirMatchKey(ws, canonCLI)
+		k := config.CanonicalSandboxKey(ws, canonCLI)
 		if canonCLI == "" || seen[k] {
 			continue
 		}
@@ -204,14 +188,14 @@ func (s *Server) resolveExternalDirsState(ws string) (dirs []*pb.ExternalDir, ne
 	var runtimeNonCLI []config.ExternalDirState
 	cliSet := map[string]bool{}
 	for _, rawCLI := range s.cliAddDirs {
-		if k := externalDirMatchKey(ws, rawCLI); k != "" {
+		if k := config.CanonicalSandboxKey(ws, rawCLI); k != "" {
 			cliSet[k] = true
 		}
 	}
 	if isOpen {
 		warnings = w.SandboxWarnings()
 		for _, root := range w.ExternalRoots() {
-			k := externalDirMatchKey(ws, root.Dir)
+			k := config.CanonicalSandboxKey(ws, root.Dir)
 			activeMap[k] = root.Writable
 			if cliSet[k] && !isPersistedKey(persisted, ws, k) {
 				continue
@@ -228,7 +212,7 @@ func (s *Server) resolveExternalDirsState(ws string) (dirs []*pb.ExternalDir, ne
 	for _, entry := range combined {
 		active := false
 		if isOpen {
-			k := externalDirMatchKey(ws, entry.Path)
+			k := config.CanonicalSandboxKey(ws, entry.Path)
 			if writable, ok := activeMap[k]; ok {
 				active = writable == (entry.Mode == config.ModeReadWrite)
 			}
@@ -245,7 +229,7 @@ func (s *Server) resolveExternalDirsState(ws string) (dirs []*pb.ExternalDir, ne
 
 func isPersistedKey(persisted []config.ExternalDirEntry, ws, key string) bool {
 	for _, entry := range persisted {
-		if externalDirMatchKey(ws, entry.Path) == key {
+		if config.CanonicalSandboxKey(ws, entry.Path) == key {
 			return true
 		}
 	}
@@ -343,12 +327,4 @@ func externalDirScopeToProto(s config.ExternalDirScope) pb.ExternalDirScope {
 	default:
 		return pb.ExternalDirScope_EXTERNAL_DIR_SCOPE_WORKSPACE
 	}
-}
-
-func externalDirMatchKey(ws, raw string) string {
-	k := config.CanonicalSandboxPath(ws, raw)
-	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-		return strings.ToLower(k)
-	}
-	return k
 }

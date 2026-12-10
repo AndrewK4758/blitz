@@ -400,3 +400,33 @@ func TestWorktreeGitEdgeCases(t *testing.T) {
 	require.True(t, ok)
 	assert.Empty(t, p2.gitDir)
 }
+
+func TestReadSmallTextAndCommondirRejectSymlinks(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+
+	target := filepath.Join(base, "target.txt")
+	require.NoError(t, os.WriteFile(target, []byte("hello"), 0o644))
+	sym := filepath.Join(base, "link.txt")
+	if err := os.Symlink(target, sym); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	_, err = readSmallText(sym, 4096)
+	assert.Error(t, err, "readSmallText must reject symlinks")
+
+	mainGit := filepath.Join(base, "main", ".git")
+	wtGit := filepath.Join(mainGit, "worktrees", "wt")
+	wtRoot := filepath.Join(base, "wt")
+	require.NoError(t, os.MkdirAll(wtGit, 0o755))
+	require.NoError(t, os.MkdirAll(wtRoot, 0o755))
+
+	commonTarget := filepath.Join(base, "commondir-target")
+	require.NoError(t, os.WriteFile(commonTarget, []byte("../..\n"), 0o644))
+	require.NoError(t, os.Symlink(commonTarget, filepath.Join(wtGit, "commondir")))
+	require.NoError(t, os.WriteFile(filepath.Join(wtRoot, ".git"), []byte("gitdir: "+wtGit+"\n"), 0o644))
+
+	resolved, ok := resolveWorktreeGit(wtRoot)
+	require.True(t, ok)
+	assert.Equal(t, wtGit, resolved.gitDir)
+	assert.Empty(t, resolved.commonDir, "resolveWorktreeGit must ignore symlinked commondir")
+}

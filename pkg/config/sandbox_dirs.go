@@ -90,15 +90,41 @@ func CanonicalSandboxPath(workspace, rawPath string) string {
 	return canonicalBestEffort(p)
 }
 
+// CanonicalSandboxKey returns the canonical comparison key for raw relative to
+// workspace, normalizing case on case-insensitive filesystems.
+func CanonicalSandboxKey(workspace, raw string) string {
+	k := CanonicalSandboxPath(workspace, raw)
+	if k == "" {
+		return ""
+	}
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		return strings.ToLower(k)
+	}
+	return k
+}
+
 func canonicalBestEffort(p string) string {
 	abs, err := filepath.Abs(ExpandHome(strings.TrimSpace(p)))
 	if err != nil {
 		return filepath.Clean(p)
 	}
-	if real, err := filepath.EvalSymlinks(abs); err == nil {
-		return filepath.Clean(real)
+	cur := abs
+	var rest []string
+	for {
+		if real, err := filepath.EvalSymlinks(cur); err == nil {
+			if len(rest) == 0 {
+				return filepath.Clean(real)
+			}
+			slices.Reverse(rest)
+			return filepath.Clean(filepath.Join(append([]string{real}, rest...)...))
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(abs)
+		}
+		rest = append(rest, filepath.Base(cur))
+		cur = parent
 	}
-	return filepath.Clean(abs)
 }
 
 // ValidateExternalDir canonicalizes rawPath relative to workspace and verifies
@@ -138,6 +164,9 @@ func ValidateExternalDir(prefixDir, workspace, rawPath string, mode ExternalDirM
 	if withinSandboxPath(wsCanonical, canonical) && mode == ModeReadWrite {
 		return "", fmt.Errorf("%w: %q is already writable inside the workspace", ErrInvalidExternalDir, rawPath)
 	}
+	if withinSandboxPath(canonical, wsCanonical) && mode == ModeReadOnly {
+		return "", fmt.Errorf("%w: %q is a parent of the workspace and cannot be added read-only", ErrInvalidExternalDir, rawPath)
+	}
 	return canonical, nil
 }
 
@@ -161,14 +190,16 @@ func canonicalExistingDir(raw string) (string, error) {
 }
 
 func blockedExternalReason(prefixDir, canonical string) (string, bool) {
-	if canonical == "/" || filepath.Dir(canonical) == canonical {
+	if filepath.Dir(canonical) == canonical {
 		return fmt.Sprintf("filesystem root %q cannot be added", canonical), true
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		homeClean := filepath.Clean(home)
 		homeReal := canonicalBestEffort(home)
-		if sameSandboxPath(canonical, homeClean) || sameSandboxPath(canonical, homeReal) {
-			return fmt.Sprintf("home directory %q is too broad", canonical), true
+		for _, h := range uniqueStrings(homeClean, homeReal) {
+			if sameSandboxPath(canonical, h) || withinSandboxPath(canonical, h) {
+				return fmt.Sprintf("home directory %q is too broad", canonical), true
+			}
 		}
 		for _, sub := range []string{".ssh", ".gnupg", ".aws", filepath.Join(".config", "gcloud"), ".azure", ".kube", ".docker", ".blitz"} {
 			for _, h := range uniqueStrings(homeClean, homeReal) {
@@ -180,43 +211,47 @@ func blockedExternalReason(prefixDir, canonical string) (string, bool) {
 		}
 	}
 
-	for _, exactOnly := range []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/var"} {
+	for _, exactOnly := range []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/var", "/Users", "/home", "/private"} {
 		for _, root := range expandedTargets(exactOnly) {
 			if sameSandboxPath(canonical, root) {
 				return fmt.Sprintf("system directory %q cannot be added", exactOnly), true
 			}
 		}
 	}
-	for _, treeBlocked := range []string{"/etc", "/proc", "/sys", "/dev", "/System", "/Library", `C:\Windows`} {
-		for _, root := range expandedTargets(treeBlocked) {
+	treeBlocked := []string{"/etc", "/proc", "/sys", "/dev", "/System", "/Library", `C:\Windows`, `C:\Users`, `C:\ProgramData`}
+	if sysRoot := strings.TrimSpace(os.Getenv("SystemRoot")); sysRoot != "" {
+		treeBlocked = append(treeBlocked, sysRoot)
+	}
+	for _, blocked := range uniqueStrings(treeBlocked...) {
+		for _, root := range expandedTargets(blocked) {
 			if withinSandboxPath(root, canonical) {
-				return fmt.Sprintf("system directory %q cannot be added", treeBlocked), true
+				return fmt.Sprintf("system directory %q cannot be added", blocked), true
 			}
 		}
 	}
 
 	if cfgDir := ConfigDir(prefixDir); cfgDir != "" {
 		for _, root := range expandedTargets(cfgDir) {
-			if withinSandboxPath(root, canonical) {
+			if matchesBlockedTarget(canonical, root) {
 				return fmt.Sprintf("blitz config directory %q cannot be added", cfgDir), true
 			}
 		}
 		for _, root := range expandedTargets(filepath.Join(cfgDir, "run")) {
-			if withinSandboxPath(root, canonical) {
+			if matchesBlockedTarget(canonical, root) {
 				return "blitz runtime directory cannot be added", true
 			}
 		}
 	}
 	if xdg := os.Getenv("XDG_RUNTIME_DIR"); xdg != "" {
 		for _, root := range expandedTargets(filepath.Join(xdg, "blitz")) {
-			if withinSandboxPath(root, canonical) {
+			if matchesBlockedTarget(canonical, root) {
 				return "blitz runtime directory cannot be added", true
 			}
 		}
 	}
 	tmpRun := filepath.Join(os.TempDir(), fmt.Sprintf("blitz-%d", os.Getuid()))
 	for _, root := range expandedTargets(tmpRun) {
-		if withinSandboxPath(root, canonical) {
+		if matchesBlockedTarget(canonical, root) {
 			return "blitz runtime directory cannot be added", true
 		}
 	}
@@ -224,7 +259,7 @@ func blockedExternalReason(prefixDir, canonical string) (string, bool) {
 }
 
 func matchesBlockedTarget(canonical, target string) bool {
-	return withinSandboxPath(target, canonical)
+	return withinSandboxPath(target, canonical) || withinSandboxPath(canonical, target)
 }
 
 func expandedTargets(raw string) []string {
@@ -275,17 +310,10 @@ func withinSandboxPath(parent, child string) bool {
 func MergeSandboxPaths(workspace string, globalAllowed, globalRO, wsAllowed, wsRO []string) (allowed, ro []string) {
 	seenRO := map[string]bool{}
 	seenRW := map[string]bool{}
-	roKey := func(p string) string {
-		k := CanonicalSandboxPath(workspace, p)
-		if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-			return strings.ToLower(k)
-		}
-		return k
-	}
 
 	for _, list := range [][]string{globalRO, wsRO} {
 		for _, p := range list {
-			k := roKey(p)
+			k := CanonicalSandboxKey(workspace, p)
 			if k == "" || seenRO[k] {
 				continue
 			}
@@ -295,7 +323,7 @@ func MergeSandboxPaths(workspace string, globalAllowed, globalRO, wsAllowed, wsR
 	}
 	for _, list := range [][]string{globalAllowed, wsAllowed} {
 		for _, p := range list {
-			k := roKey(p)
+			k := CanonicalSandboxKey(workspace, p)
 			if k == "" || seenRO[k] || seenRW[k] {
 				continue
 			}
@@ -343,20 +371,13 @@ func EffectiveExternalDirs(prefixDir, workspace string) ([]ExternalDirEntry, err
 	}
 	globalKeys := map[string]bool{}
 	wsKeys := map[string]bool{}
-	keyFor := func(raw string) string {
-		k := CanonicalSandboxPath(workspace, raw)
-		if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-			return strings.ToLower(k)
-		}
-		return k
-	}
 	for _, p := range append(slices.Clone(gAllowed), gRO...) {
-		if k := keyFor(p); k != "" {
+		if k := CanonicalSandboxKey(workspace, p); k != "" {
 			globalKeys[k] = true
 		}
 	}
 	for _, p := range append(slices.Clone(wAllowed), wRO...) {
-		if k := keyFor(p); k != "" {
+		if k := CanonicalSandboxKey(workspace, p); k != "" {
 			wsKeys[k] = true
 		}
 	}
@@ -365,7 +386,7 @@ func EffectiveExternalDirs(prefixDir, workspace string) ([]ExternalDirEntry, err
 	var out []ExternalDirEntry
 	appendList := func(list []string, mode ExternalDirMode) {
 		for _, raw := range list {
-			k := keyFor(raw)
+			k := CanonicalSandboxKey(workspace, raw)
 			canon := CanonicalSandboxPath(workspace, raw)
 			scope := ScopeWorkspace
 			if globalKeys[k] && !wsKeys[k] {
@@ -463,252 +484,4 @@ func FormatExternalDirsInstructions(dirs []ExternalDirState) string {
 	}
 	b.WriteString("</external-directories>")
 	return b.String()
-}
-
-// AddExternalDir validates rawPath and adds it under mode to workspace's .env.toml.
-func AddExternalDir(prefixDir, workspace, rawPath string, mode ExternalDirMode) (path, canonical string, err error) {
-	if strings.TrimSpace(workspace) == "" || !filepath.IsAbs(ExpandHome(workspace)) {
-		return "", "", fmt.Errorf("%w: workspace path must be absolute", ErrInvalidExternalDir)
-	}
-	canonical, err = ValidateExternalDir(prefixDir, workspace, rawPath, mode)
-	if err != nil {
-		return "", "", err
-	}
-	gAllowed, gRO, _, err := ScopeSandboxPaths(prefixDir, "")
-	if err != nil {
-		return "", "", err
-	}
-	globalKeys := sandboxKeySet(workspace, gAllowed, gRO)
-
-	wsDir := WorkspaceSettingsDir(prefixDir, workspace)
-	var opErr error
-	var wantAllowed, wantRO []string
-	path, err = editConfigFile(wsDir,
-		func(doc string) string {
-			allowed, ro := decodeDocSandboxPaths(doc)
-			wsKeys := sandboxKeySet(workspace, allowed, ro)
-			k := canonicalKey(workspace, canonical)
-			if globalKeys[k] || wsKeys[k] {
-				opErr = fmt.Errorf("%w: %s", ErrExternalDirExists, canonical)
-				return doc
-			}
-			if mode == ModeReadWrite {
-				allowed = append(allowed, canonical)
-			} else {
-				ro = append(ro, canonical)
-			}
-			wantAllowed, wantRO = allowed, ro
-			return applySandboxListsTOML(doc, allowed, ro)
-		},
-		func(check map[string]any) error {
-			if opErr != nil {
-				return opErr
-			}
-			return verifySandboxLists(check, wantAllowed, wantRO)
-		})
-	if err != nil {
-		return path, "", err
-	}
-	return path, canonical, nil
-}
-
-// UpdateExternalDir moves an existing workspace-scoped directory between
-// ModeReadOnly and ModeReadWrite. Global-only entries are rejected.
-func UpdateExternalDir(prefixDir, workspace, rawPath string, mode ExternalDirMode) (path, canonical string, err error) {
-	if strings.TrimSpace(workspace) == "" || !filepath.IsAbs(ExpandHome(workspace)) {
-		return "", "", fmt.Errorf("%w: workspace path must be absolute", ErrInvalidExternalDir)
-	}
-	canonical, err = ValidateExternalDir(prefixDir, workspace, rawPath, mode)
-	if err != nil {
-		return "", "", err
-	}
-	gAllowed, gRO, _, err := ScopeSandboxPaths(prefixDir, "")
-	if err != nil {
-		return "", "", err
-	}
-	globalKeys := sandboxKeySet(workspace, gAllowed, gRO)
-	globalROKeys := sandboxKeySet(workspace, gRO)
-
-	wsDir := WorkspaceSettingsDir(prefixDir, workspace)
-	var opErr error
-	var wantAllowed, wantRO []string
-	path, err = editConfigFile(wsDir,
-		func(doc string) string {
-			allowed, ro := decodeDocSandboxPaths(doc)
-			wsKeys := sandboxKeySet(workspace, allowed, ro)
-			k := canonicalKey(workspace, canonical)
-			if !wsKeys[k] {
-				if globalKeys[k] {
-					opErr = fmt.Errorf("%w: %s", ErrExternalDirGlobalReadOnly, canonical)
-				} else {
-					opErr = fmt.Errorf("%w: %s", ErrExternalDirNotFound, canonical)
-				}
-				return doc
-			}
-			if mode == ModeReadWrite && globalROKeys[k] {
-				opErr = fmt.Errorf("%w: %s", ErrExternalDirGlobalReadOnly, canonical)
-				return doc
-			}
-			allowed = filterSandboxKey(workspace, allowed, k)
-			ro = filterSandboxKey(workspace, ro, k)
-			if mode == ModeReadWrite {
-				allowed = append(allowed, canonical)
-			} else {
-				ro = append(ro, canonical)
-			}
-			wantAllowed, wantRO = allowed, ro
-			return applySandboxListsTOML(doc, allowed, ro)
-		},
-		func(check map[string]any) error {
-			if opErr != nil {
-				return opErr
-			}
-			return verifySandboxLists(check, wantAllowed, wantRO)
-		})
-	if err != nil {
-		return path, "", err
-	}
-	return path, canonical, nil
-}
-
-// RemoveExternalDir removes rawPath (even if the folder no longer exists on
-// disk) from workspace's .env.toml. Global-only entries are rejected.
-func RemoveExternalDir(prefixDir, workspace, rawPath string) (path, canonical string, err error) {
-	trimmed := strings.TrimSpace(rawPath)
-	if trimmed == "" {
-		return "", "", fmt.Errorf("%w: path is empty", ErrInvalidExternalDir)
-	}
-	if strings.TrimSpace(workspace) == "" || !filepath.IsAbs(ExpandHome(workspace)) {
-		return "", "", fmt.Errorf("%w: workspace path must be absolute", ErrInvalidExternalDir)
-	}
-	canonical = CanonicalSandboxPath(workspace, trimmed)
-	gAllowed, gRO, _, err := ScopeSandboxPaths(prefixDir, "")
-	if err != nil {
-		return "", "", err
-	}
-	globalKeys := sandboxKeySet(workspace, gAllowed, gRO)
-
-	wsDir := WorkspaceSettingsDir(prefixDir, workspace)
-	var opErr error
-	var wantAllowed, wantRO []string
-	path, err = editConfigFile(wsDir,
-		func(doc string) string {
-			allowed, ro := decodeDocSandboxPaths(doc)
-			k := canonicalKey(workspace, trimmed)
-			newAllowed := filterSandboxEntry(workspace, allowed, trimmed, k)
-			newRO := filterSandboxEntry(workspace, ro, trimmed, k)
-			if len(newAllowed) == len(allowed) && len(newRO) == len(ro) {
-				if globalKeys[k] {
-					opErr = fmt.Errorf("%w: %s", ErrExternalDirGlobalReadOnly, canonical)
-				} else {
-					opErr = fmt.Errorf("%w: %s", ErrExternalDirNotFound, canonical)
-				}
-				return doc
-			}
-			wantAllowed, wantRO = newAllowed, newRO
-			return applySandboxListsTOML(doc, newAllowed, newRO)
-		},
-		func(check map[string]any) error {
-			if opErr != nil {
-				return opErr
-			}
-			return verifySandboxLists(check, wantAllowed, wantRO)
-		})
-	if err != nil {
-		return path, "", err
-	}
-	return path, canonical, nil
-}
-
-func decodeDocSandboxPaths(doc string) (allowed, ro []string) {
-	var f struct {
-		Sandbox struct {
-			AllowedPaths  []string `toml:"allowed_paths"`
-			ReadOnlyPaths []string `toml:"read_only_paths"`
-		} `toml:"sandbox"`
-	}
-	_, _ = toml.Decode(doc, &f)
-	return f.Sandbox.AllowedPaths, f.Sandbox.ReadOnlyPaths
-}
-
-func canonicalKey(workspace, raw string) string {
-	k := CanonicalSandboxPath(workspace, raw)
-	if k == "" {
-		return ""
-	}
-	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-		return strings.ToLower(k)
-	}
-	return k
-}
-
-func sandboxKeySet(workspace string, lists ...[]string) map[string]bool {
-	out := map[string]bool{}
-	for _, list := range lists {
-		for _, raw := range list {
-			if k := canonicalKey(workspace, raw); k != "" {
-				out[k] = true
-			}
-		}
-	}
-	return out
-}
-
-func filterSandboxKey(workspace string, list []string, key string) []string {
-	var kept []string
-	for _, item := range list {
-		if canonicalKey(workspace, item) != key {
-			kept = append(kept, item)
-		}
-	}
-	return kept
-}
-
-func filterSandboxEntry(workspace string, list []string, raw, key string) []string {
-	var kept []string
-	for _, item := range list {
-		if canonicalKey(workspace, item) == key || strings.TrimSpace(item) == raw {
-			continue
-		}
-		kept = append(kept, item)
-	}
-	return kept
-}
-
-func applySandboxListsTOML(doc string, allowed, ro []string) string {
-	if len(allowed) == 0 {
-		doc = removeTOMLKey(doc, "sandbox", "allowed_paths")
-	} else {
-		doc = setTOMLKey(doc, "sandbox", "allowed_paths", tomlList(allowed))
-	}
-	if len(ro) == 0 {
-		doc = removeTOMLKey(doc, "sandbox", "read_only_paths")
-	} else {
-		doc = setTOMLKey(doc, "sandbox", "read_only_paths", tomlList(ro))
-	}
-	return doc
-}
-
-func verifySandboxLists(check map[string]any, wantAllowed, wantRO []string) error {
-	sb, _ := check["sandbox"].(map[string]any)
-	gotAllowed := stringList(sb["allowed_paths"])
-	gotRO := stringList(sb["read_only_paths"])
-	if !slices.Equal(gotAllowed, wantAllowed) || !slices.Equal(gotRO, wantRO) {
-		return errors.New("could not update [sandbox] external directories")
-	}
-	return nil
-}
-
-func stringList(v any) []string {
-	raw, ok := v.([]any)
-	if !ok {
-		return nil
-	}
-	out := make([]string, 0, len(raw))
-	for _, x := range raw {
-		if s, ok := x.(string); ok {
-			out = append(out, s)
-		}
-	}
-	return out
 }

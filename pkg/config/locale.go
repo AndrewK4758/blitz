@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -115,11 +116,14 @@ func setTOMLKey(doc, table, key, value string) string {
 	keyRE := regexp.MustCompile(`^(\s*)` + regexp.QuoteMeta(key) + `\s*=`)
 	for i := start + 1; i < end; i++ {
 		if m := keyRE.FindStringSubmatch(lines[i]); m != nil {
+			endLine := tomlValueEndLine(lines, i)
 			comment := ""
-			if j := commentStart(lines[i]); j >= 0 {
-				comment = "   " + lines[i][j:]
+			if endLine == i {
+				if j := commentStart(lines[i]); j >= 0 {
+					comment = "   " + lines[i][j:]
+				}
 			}
-			lines[i] = m[1] + line + comment
+			lines = slices.Replace(lines, i, endLine+1, m[1]+line+comment)
 			return strings.Join(lines, "\n")
 		}
 	}
@@ -130,6 +134,108 @@ func setTOMLKey(doc, table, key, value string) string {
 	}
 	lines = append(lines[:at], append([]string{line}, lines[at:]...)...)
 	return strings.Join(lines, "\n")
+}
+
+// tomlValueEndLine returns the 0-based index of the closing line for the TOML
+// assignment starting at lines[start]. It scans from after '=' tracking bracket
+// and brace depth across lines while ignoring # comments and string literals
+// ("...", '...', """...""", '''...''').
+func tomlValueEndLine(lines []string, start int) int {
+	if start < 0 || start >= len(lines) {
+		return start
+	}
+	eq := tomlAssignIndex(lines[start])
+	if eq < 0 {
+		return start
+	}
+	depth := 0
+	quote := ""
+	for li := start; li < len(lines); li++ {
+		i := 0
+		if li == start {
+			i = eq + 1
+		}
+		quote, depth = scanTOMLLine(lines[li], i, quote, depth)
+		if quote == "" && depth == 0 {
+			return li
+		}
+	}
+	return start
+}
+
+func scanTOMLLine(line string, i int, quote string, depth int) (string, int) {
+	for i < len(line) {
+		if quote != "" {
+			i, quote = consumeQuotedTOML(line, i, quote)
+			continue
+		}
+		switch {
+		case line[i] == '#':
+			return "", depth
+		case strings.HasPrefix(line[i:], `"""`):
+			quote = `"""`
+			i += 3
+		case strings.HasPrefix(line[i:], `'''`):
+			quote = `'''`
+			i += 3
+		case line[i] == '"' || line[i] == '\'':
+			quote = line[i : i+1]
+			i++
+		case line[i] == '[' || line[i] == '{':
+			depth++
+			i++
+		case line[i] == ']' || line[i] == '}':
+			if depth > 0 {
+				depth--
+			}
+			i++
+		default:
+			i++
+		}
+	}
+	return quote, depth
+}
+
+func consumeQuotedTOML(line string, i int, quote string) (int, string) {
+	delim := quote[0]
+	escaped := delim == '"'
+	for i < len(line) {
+		if escaped && line[i] == '\\' {
+			i += 2
+			continue
+		}
+		if strings.HasPrefix(line[i:], quote) {
+			if len(quote) == 3 {
+				for extra := 0; extra < 2 && i+3 < len(line) && line[i+3] == delim; extra++ {
+					i++
+				}
+			}
+			return i + len(quote), ""
+		}
+		i++
+	}
+	if len(quote) == 1 {
+		return i, ""
+	}
+	return i, quote
+}
+
+func tomlAssignIndex(line string) int {
+	var quote byte
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		switch {
+		case quote != 0 && c == '\\' && quote == '"':
+			i++
+		case quote != 0 && c == quote:
+			quote = 0
+		case quote == 0 && (c == '"' || c == '\''):
+			quote = c
+		case quote == 0 && c == '=':
+			return i
+		}
+	}
+	return -1
 }
 
 // commentStart returns the index of a trailing # comment outside strings, or -1.

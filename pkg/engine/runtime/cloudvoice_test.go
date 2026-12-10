@@ -579,19 +579,33 @@ func (p tokens) Token(context.Context) (*auth.Token, error) {
 // brokenRecognize is a stream whose sends fail after allow of them, and
 // which says why when asked.
 type brokenRecognize struct {
-	mu    sync.Mutex
-	allow int
-	why   error
-	ctx   context.Context
+	mu        sync.Mutex
+	allow     int
+	why       error
+	ctx       context.Context
+	exhausted chan struct{}
+	once      sync.Once
+}
+
+func (b *brokenRecognize) markExhausted() {
+	b.once.Do(func() {
+		if b.exhausted != nil {
+			close(b.exhausted)
+		}
+	})
 }
 
 func (b *brokenRecognize) Send(*speechpb.StreamingRecognizeRequest) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.allow == 0 {
+		b.markExhausted()
 		return io.EOF
 	}
 	b.allow--
+	if b.allow == 0 {
+		b.markExhausted()
+	}
 	return nil
 }
 
@@ -600,12 +614,17 @@ func (b *brokenRecognize) CloseSend() error { return nil }
 func (b *brokenRecognize) Recv() (*speechpb.StreamingRecognizeResponse, error) {
 	b.mu.Lock()
 	done := b.allow == 0
+	ch := b.exhausted
 	b.mu.Unlock()
 	if done {
 		return nil, b.why
 	}
-	<-b.ctx.Done()
-	return nil, status.Error(codes.Canceled, "cancelled")
+	select {
+	case <-ch:
+		return nil, b.why
+	case <-b.ctx.Done():
+		return nil, status.Error(codes.Canceled, "cancelled")
+	}
 }
 
 // A send that fails says only that the stream has ended: why is the
@@ -619,7 +638,7 @@ func TestListenerSaysWhyAStreamEnded(t *testing.T) {
 			quickHearing(t)
 			hearQuiet = time.Hour
 			l := newListener(context.Background(), hearing{model: "nope", language: "en-US", open: func(ctx context.Context) (recognizeStream, error) {
-				return &brokenRecognize{allow: allow, why: refused, ctx: ctx}, nil
+				return &brokenRecognize{allow: allow, why: refused, ctx: ctx, exhausted: make(chan struct{})}, nil
 			}})
 			defer l.Close()
 			l.Send(make([]byte, 320))
@@ -631,7 +650,7 @@ func TestListenerSaysWhyAStreamEnded(t *testing.T) {
 	}
 	// A stream that won't say why: the send's error stands.
 	quickHearing(t)
-	silent := &brokenRecognize{allow: 0, why: io.EOF, ctx: context.Background()}
+	silent := &brokenRecognize{allow: 0, why: io.EOF, ctx: context.Background(), exhausted: make(chan struct{})}
 	sendErr := errors.New("send failed")
 	assert.Equal(t, sendErr, (&listener{}).recvError(silent, sendErr))
 }
