@@ -138,8 +138,8 @@ func setTOMLKey(doc, table, key, value string) string {
 
 // tomlValueEndLine returns the 0-based index of the closing line for the TOML
 // assignment starting at lines[start]. It scans from after '=' tracking bracket
-// and brace depth across lines while ignoring # comments and string literals
-// ("...", '...', """...""", '''...''').
+// and brace depth across lines while ignoring # comments and TOML string
+// literals (basic, literal, and multi-line).
 func tomlValueEndLine(lines []string, start int) int {
 	if start < 0 || start >= len(lines) {
 		return start
