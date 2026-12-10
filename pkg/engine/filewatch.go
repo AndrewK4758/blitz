@@ -179,11 +179,6 @@ func addWatches(watcher *fsnotify.Watcher, root string, folders []string) (watch
 	return w, p
 }
 
-func addWatchesMulti(watcher *fsnotify.Watcher, root string, extRoots []string, folders []string) (watched []string, polling bool) {
-	w, _, p := addWatchesWithMap(watcher, root, extRoots, folders)
-	return w, p
-}
-
 // addWatchesWithMap watches each of folders under root or extRoots that is a
 // real folder (not a link or under a symlink, not .git), within FIL-33c bounds,
 // returning watched caller tokens, the abs-dir -> token map, and polling state.

@@ -132,8 +132,10 @@ func TestExternalRootsFileServiceAndCallers(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, 1, page.Total)
 
-		// Valid in-root image succeeds in RenderDocx while cross-root / escape images are omitted.
-		docxBytes, err := w.RenderDocx(slashJoin(extROReal, "readme.md"), "# Hi\n\n![ok](img/a.png) ![root](/img/a.png) ![escape](../../../../etc/passwd) ![cross](../ext-rw/leak.png)\n", nil)
+		// Valid in-root and canonical cross-root primary images embed in RenderDocx while escape / missing / cross-root-relative images are omitted.
+		require.NoError(t, os.WriteFile(filepath.Join(w.Dir(), "primary.png"), pic.Bytes(), 0o644))
+		primaryLink := filepath.ToSlash(filepath.Join(w.Dir(), "primary.png"))
+		docxBytes, err := w.RenderDocx(slashJoin(extROReal, "readme.md"), "# Hi\n\n![ok](img/a.png) ![root](/img/a.png) ![primary]("+primaryLink+") ![missing](missing.png) ![escape](../../../../etc/passwd) ![cross](../ext-rw/leak.png)\n", nil)
 		require.NoError(t, err)
 		zr, err := zip.NewReader(bytes.NewReader(docxBytes), int64(len(docxBytes)))
 		require.NoError(t, err)
@@ -143,7 +145,7 @@ func TestExternalRootsFileServiceAndCallers(t *testing.T) {
 				mediaNames = append(mediaNames, f.Name)
 			}
 		}
-		assert.Equal(t, []string{"word/media/image1.png", "word/media/image2.png"}, mediaNames)
+		assert.Equal(t, []string{"word/media/image1.png", "word/media/image2.png", "word/media/image3.png"}, mediaNames)
 
 		mainSlash := slashJoin(extRWReal, "main.go")
 		info, err := w.OpenDocument(ctx, "tab1", mainSlash, "package main\n", 1, nil)

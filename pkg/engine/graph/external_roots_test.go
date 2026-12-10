@@ -675,6 +675,42 @@ func TestExternalGraphExtractAndStore(t *testing.T) {
 		require.NoError(t, err)
 		require.NotEmpty(t, hits3)
 		assert.Equal(t, "sym:ext:"+childRoot+"::sub.NestedWork", hits3[0].ID)
+
+		// Windows case-folded nested root purge and re-scope check.
+		winDB := t.TempDir()
+		winParent := "C:/Ext/Dir"
+		winChild := winParent + "/Sub"
+		winRef := path.Join(winChild, "win.go")
+		winIdx, err := Open(winDB, nil, WithExternalRoots([]string{winParent, winChild, ""}))
+		require.NoError(t, err)
+		require.NoError(t, winIdx.Sync(ctx, []DocInput{{
+			Source:  "files",
+			RootDir: winChild,
+			RelPath: "win.go",
+			Ref:     winRef,
+			Hash:    "wh1",
+			Text:    "package win\nfunc WinNested() {}\n",
+		}}))
+		require.NoError(t, winIdx.Close())
+
+		winIdx2, err := Open(winDB, nil, WithExternalRoots([]string{"c:/ext/dir", ""}))
+		require.NoError(t, err)
+		defer winIdx2.Close()
+		wHitsPurged, err := winIdx2.SearchNodes(ctx, "WinNested", 10)
+		require.NoError(t, err)
+		assert.Empty(t, wHitsPurged)
+		require.NoError(t, winIdx2.Sync(ctx, []DocInput{{
+			Source:  "files",
+			RootDir: "C:/Ext/Dir",
+			RelPath: "Sub/win.go",
+			Ref:     winRef,
+			Hash:    "wh1",
+			Text:    "package win\nfunc WinNested() {}\n",
+		}}))
+		wHitsRescoped, err := winIdx2.SearchNodes(ctx, "WinNested", 10)
+		require.NoError(t, err)
+		require.NotEmpty(t, wHitsRescoped)
+		assert.Equal(t, "sym:ext:C:/Ext/Dir::win.WinNested", wHitsRescoped[0].ID)
 	})
 
 	t.Run("filtered_community_redacts_disallowed_top_nodes_and_label", func(t *testing.T) {
@@ -698,7 +734,7 @@ func TestExternalGraphExtractAndStore(t *testing.T) {
 				RelPath: "public/pub.go",
 				Ref:     path.Join(extRoot, "public", "pub.go"),
 				Hash:    "p1",
-				Text:    "package pub\nimport \"secret\"\nfunc PublicEntry() { sec.HiddenHub() }\n",
+				Text:    "package pub\nimport \"secret\"\nfunc Pub1() { sec.HiddenHub(); Pub2() }\nfunc Pub2() { Pub3() }\nfunc Pub3() { Pub4() }\nfunc Pub4() { Pub5() }\nfunc Pub5() { Pub6() }\nfunc Pub6() {}\n",
 			},
 		}))
 		require.NoError(t, idx.Close())
@@ -722,6 +758,7 @@ func TestExternalGraphExtractAndStore(t *testing.T) {
 			fullC, mems, ok := idxFiltered.Community(c.ID)
 			require.True(t, ok)
 			assert.Equal(t, len(mems), fullC.Size)
+			assert.LessOrEqual(t, len(fullC.TopNodes), 5)
 			assert.NotContains(t, fullC.Label, "HiddenHub")
 			assert.NotContains(t, fullC.Label, "/secret")
 		}

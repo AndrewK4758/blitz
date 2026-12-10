@@ -240,7 +240,7 @@ func LocalPathInRoots(dest, docPath, owningRoot, primaryDir string, extRoots []s
 			if cand == "" {
 				return
 			}
-			if sub, in := trimRootPrefix(d, cand); in && sub != "" {
+			if sub, in := trimRootPrefix(d, cand); in {
 				if bestRoot == "" || len(cand) > len(bestRoot) || (len(cand) == len(bestRoot) && !isPrimary && bestIsPrimary) {
 					bestRoot = cand
 					bestSub = sub
@@ -253,6 +253,9 @@ func LocalPathInRoots(dest, docPath, owningRoot, primaryDir string, extRoots []s
 			consider(r, false)
 		}
 		if bestRoot != "" {
+			if bestSub == "" {
+				return "", false
+			}
 			joined, wok := walkRelSegments(nil, bestSub)
 			if !wok {
 				return "", false
@@ -280,6 +283,12 @@ func hasWindowsDrivePrefix(s string) bool {
 }
 
 func trimRootPrefix(p, r string) (string, bool) {
+	if len(r) == 3 && hasWindowsDrivePrefix(r) {
+		if hasWindowsDrivePrefix(p) && strings.EqualFold(p[:3], r) {
+			return p[3:], true
+		}
+		return "", false
+	}
 	if p == r {
 		return "", true
 	}

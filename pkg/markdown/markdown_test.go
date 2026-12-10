@@ -126,8 +126,16 @@ func TestLocalPathInRootsCrossRoot(t *testing.T) {
 		{"ext doc to win primary file", `C:\ws\app\img\pic.png`, "/ext/repo/guide.md", "/ext/repo", "C:/ws/app", "img/pic.png", true},
 		{"escape primary rejected", "/ws/app/../secret.png", "/ext/repo/guide.md", "/ext/repo", "/ws/app", "", false},
 		{"unmounted drive rejected", "D:/secret/a.png", "/ext/repo/guide.md", "/ext/repo", "/ws/app", "", false},
+		{"win drive root external", "C:/img/a.png", "/ext/repo/guide.md", "/ext/repo", "/ws/app", "C:/img/a.png", true},
+		{"empty dest rejected", "   ", "/ext/repo/guide.md", "/ext/repo", "/ws/app", "", false},
+		{"url dest rejected", "https://example.com/a.png", "/ext/repo/guide.md", "/ext/repo", "/ws/app", "", false},
+		{"fragment dest rejected", "#top", "/ext/repo/guide.md", "/ext/repo", "/ws/app", "", false},
+		{"nested ext inside primary wins longest match", "/ws/app/vendor-ro/pic.png", "guide.md", "", "/ws/app", "/ws/app/vendor-ro/pic.png", true},
+		{"bare root path rejected", "/ws/app", "/ext/repo/guide.md", "/ext/repo", "/ws/app", "", false},
 	} {
-		got, ok := LocalPathInRoots(tt.dest, tt.doc, tt.own, tt.primary, extRoots)
+		roots := append([]string{"", "/"}, extRoots...)
+		roots = append(roots, "C:/", "/ws/app/vendor-ro")
+		got, ok := LocalPathInRoots(tt.dest, tt.doc, tt.own, tt.primary, roots)
 		assert.Equal(t, tt.ok, ok, tt.name)
 		assert.Equal(t, tt.want, got, tt.name)
 	}
