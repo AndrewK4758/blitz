@@ -4,7 +4,7 @@ Blitz is a zero-gimmick, high-performance Go coding agent (kind: software) compr
 
 ## How to work here
 - **Hermetic Bazel First**: Always use Bazel for builds, tests, and formatting to maintain reproducible, hermetic builds. Avoid calling native host tools (`go`, `pnpm`, `buf`) directly.
-- **Coverage Floor**: Run `tools/coverage.sh --keep_going` locally to ensure code meets or exceeds the 94.0% coverage threshold (`tools/coverage/floor.txt`) before checking in.
+- **Verify Before Reporting Done**: Before reporting code changes as ready, staging commits, or pushing, run `.agents/scripts/preflight.sh` and affected `bazel test --config=race` targets (plus `.agents/scripts/test-coverage.sh` or `tools/coverage.sh --keep_going` to verify the 94.0% coverage threshold in `tools/coverage/floor.txt`).
 - **Architectural Isolation**: `apps/` depend strictly on `pkg/`, never on each other. Desktop front ends must never depend on `pkg/engine` (enforced via `bazel run //tools:check_deps`).
 - **Clean Hygiene**: Every source file requires an Apache license header (`bazel run //tools:license_headers`), doc comments on exported symbols, and formatting passes (`tools/check_format.sh`).
 - **Scratch Space**: Working files (downloads, drafts, test data) go in `.agents/scratch/`, which git ignores.
@@ -42,7 +42,7 @@ The specifications in `.agents/specs/` (indexed in `.agents/specs/README.md`) de
 
 ## Gotchas
 - Tests run with `--config=race`; concurrency races or uncoordinated map access will immediately fail CI.
-- Always run `tools/check_format.sh` before staging commits, or CI format checks will fail.
+- Always run `.agents/scripts/preflight.sh` (which runs `tools/check_format.sh`, `check_deps`, and `tidy`) and relevant `bazel test --config=race` targets before reporting fixes as ready, staging commits, or pushing, or CI checks will fail.
 - Adding third-party Go dependencies requires running `tools/third_party_notices.sh` to update notices.
 
 ## Harness Locations

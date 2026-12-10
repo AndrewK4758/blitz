@@ -29,6 +29,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/retail-cortex/blitz/pkg/textutil"
@@ -543,12 +544,25 @@ func isPrunedRequest(ctx context.Context) bool {
 	return false
 }
 
+// observationArchiver stores a full tool output and returns its content-addressed
+// observation ID (or "" if archiving is disabled or failed).
+type observationArchiver func(toolName, field, raw string) string
+
+func isFailedObservation(toolName string, resp map[string]any) bool {
+	if errVal, ok := resp["error"]; ok && errVal != nil {
+		if s, isStr := errVal.(string); !isStr || s != "" {
+			return true
+		}
+	}
+	return toolName == "run_shell_command" && exitCode(resp) != 0
+}
+
 // pruneRequestContents returns a copy of contents with superseded read_file
 // results, aged voluminous run_shell_command outputs, and aged browser
 // screenshots stubbed out for the outgoing request (Implements: CA-28a, WEB-36a).
 // Stored session events are never mutated in place.
 func pruneRequestContents(contents []*genai.Content) []*genai.Content {
-	return pruneRequestContentsBefore(contents, len(contents))
+	return pruneRequestContentsWithArchive(contents, len(contents), nil)
 }
 
 // pruneRequestContentsBefore prunes only entries at index < cut (computing
@@ -556,6 +570,13 @@ func pruneRequestContents(contents []*genai.Content) []*genai.Content {
 // contents[cut:] byte-for-byte untouched so active warm turns remain
 // append-only and preserve the prompt cache prefix.
 func pruneRequestContentsBefore(contents []*genai.Content, cut int) []*genai.Content {
+	return pruneRequestContentsWithArchive(contents, cut, nil)
+}
+
+// pruneRequestContentsWithArchive behaves like pruneRequestContentsBefore, and
+// when archive is non-nil, preserves failed observations unpruned while archiving
+// successful large run_shell_command and web_fetch outputs before stubbing them.
+func pruneRequestContentsWithArchive(contents []*genai.Content, cut int, archive observationArchiver) []*genai.Content {
 	if len(contents) == 0 || cut <= 0 {
 		return contents
 	}
@@ -634,15 +655,33 @@ func pruneRequestContentsBefore(contents []*genai.Content, cut int) []*genai.Con
 			case "run_shell_command":
 				output, _ := resp["output"].(string)
 				if turnsAfter[i] > prunedShellTurns && len(output) > prunedShellMinBytes && resp["status"] == nil {
+					if archive != nil && isFailedObservation("run_shell_command", resp) {
+						break
+					}
 					newResp = maps.Clone(resp)
 					newResp["status"] = "output pruned from earlier turn (first and last lines below)"
+					if archive != nil {
+						if obsID := archive("run_shell_command", "output", output); obsID != "" {
+							newResp["observation_id"] = obsID
+							newResp["status"] = fmt.Sprintf("output pruned from earlier turn (first and last lines below; full %d chars archived as %s — call recall_observation to inspect)", utf8.RuneCountInString(output), obsID)
+						}
+					}
 					newResp["output"] = pruneLargeText(output)
 				}
 			case "web_fetch":
 				content, _ := resp["content"].(string)
 				if turnsAfter[i] > prunedShellTurns && len(content) > prunedShellMinBytes && resp["status"] == nil {
+					if archive != nil && isFailedObservation("web_fetch", resp) {
+						break
+					}
 					newResp = maps.Clone(resp)
 					newResp["status"] = "content pruned from earlier turn (first and last lines below)"
+					if archive != nil {
+						if obsID := archive("web_fetch", "content", content); obsID != "" {
+							newResp["observation_id"] = obsID
+							newResp["status"] = fmt.Sprintf("content pruned from earlier turn (first and last lines below; full %d chars archived as %s — call recall_observation to inspect)", utf8.RuneCountInString(content), obsID)
+						}
+					}
 					newResp["content"] = pruneLargeText(content)
 				}
 			case "browser":

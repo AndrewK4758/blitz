@@ -16,6 +16,7 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -65,13 +66,20 @@ type EvalResult struct {
 	// Reason is the judge's, or why the case couldn't be run or scored.
 	Reason string `json:"reason,omitempty"`
 	// Refusals are the actions the eval didn't allow, as "tool: detail".
-	Refusals []string      `json:"refusals,omitempty"`
-	CostUSD  float64       `json:"cost_usd,omitempty"`
-	Duration time.Duration `json:"duration"`
+	Refusals     []string      `json:"refusals,omitempty"`
+	CostUSD      float64       `json:"cost_usd,omitempty"`
+	InputTokens  int64         `json:"input_tokens,omitempty"`
+	OutputTokens int64         `json:"output_tokens,omitempty"`
+	CachedTokens int64         `json:"cached_tokens,omitempty"`
+	Calls        int           `json:"calls,omitempty"`
+	Duration     time.Duration `json:"duration"`
 	// SkillsUsed are the skills the agent used (a skill's scenario,
 	// spec_013_skills SK-111).
 	SkillsUsed []string `json:"skills_used,omitempty"`
 }
+
+// TotalTokens returns the sum of input and output tokens recorded for the result.
+func (r EvalResult) TotalTokens() int64 { return r.InputTokens + r.OutputTokens }
 
 // SkillEvalPrefix names a skill's scenarios as an eval: RunEval,
 // EvalRuns and blitz eval take "skill:<name>" (spec_013_skills SK-111).
@@ -100,11 +108,153 @@ type EvalRun struct {
 	Duration  time.Duration `json:"duration"`
 	// Status is EvalPassed (no fail-scope case failed or errored),
 	// EvalFailed, EvalStopped or, while it runs, EvalRunning.
-	Status  string       `json:"status"`
-	Results []EvalResult `json:"results"`
-	CostUSD float64      `json:"cost_usd,omitempty"`
+	Status       string       `json:"status"`
+	Results      []EvalResult `json:"results"`
+	CostUSD      float64      `json:"cost_usd,omitempty"`
+	InputTokens  int64        `json:"input_tokens,omitempty"`
+	OutputTokens int64        `json:"output_tokens,omitempty"`
+	CachedTokens int64        `json:"cached_tokens,omitempty"`
+	Calls        int          `json:"calls,omitempty"`
 	// Error is why the run couldn't start or finish.
 	Error string `json:"error,omitempty"`
+}
+
+// TotalTokens returns the sum of input and output tokens recorded for the run.
+func (r EvalRun) TotalTokens() int64 { return r.InputTokens + r.OutputTokens }
+
+// EvalComparison compares a candidate eval run against a baseline run for
+// quality preservation and token efficiency.
+type EvalComparison struct {
+	Complete             bool    `json:"complete"`
+	BaselinePassRate     float64 `json:"baseline_pass_rate"`
+	CandidatePassRate    float64 `json:"candidate_pass_rate"`
+	PassRateDelta        float64 `json:"pass_rate_delta"`
+	BaselineMeanScore    float64 `json:"baseline_mean_score"`
+	CandidateMeanScore   float64 `json:"candidate_mean_score"`
+	MeanScoreDelta       float64 `json:"mean_score_delta"`
+	BaselineTotalTokens  int64   `json:"baseline_total_tokens"`
+	CandidateTotalTokens int64   `json:"candidate_total_tokens"`
+	TokenDelta           int64   `json:"token_delta"`
+	TokenSavingFraction  float64 `json:"token_saving_fraction"`
+	Accepted             bool    `json:"accepted"`
+	Reason               string  `json:"reason,omitempty"`
+}
+
+type evalPair struct{ base, cand EvalResult }
+
+func matchEvalPairs(baseline, candidate []EvalResult) []evalPair {
+	type pairKey struct{ caseID, agent string }
+	candByKey := make(map[pairKey][]EvalResult, len(candidate))
+	for _, r := range candidate {
+		k := pairKey{r.Case, r.Agent}
+		candByKey[k] = append(candByKey[k], r)
+	}
+	var matched []evalPair
+	for _, b := range baseline {
+		k := pairKey{b.Case, b.Agent}
+		list := candByKey[k]
+		if len(list) == 0 {
+			continue
+		}
+		matched = append(matched, evalPair{base: b, cand: list[0]})
+		candByKey[k] = list[1:]
+	}
+	return matched
+}
+
+func evalIncompleteReason(baseline, candidate EvalRun, hasError bool, baseTokens, candTokens int64) string {
+	switch {
+	case len(baseline.Results) == 0 || len(candidate.Results) == 0:
+		return "incomplete: eval run has no results"
+	case baseline.Status == EvalRunning || baseline.Status == EvalStopped || baseline.Error != "":
+		return "incomplete: baseline run did not complete"
+	case candidate.Status == EvalRunning || candidate.Status == EvalStopped || candidate.Error != "":
+		return "incomplete: candidate run did not complete"
+	case hasError:
+		return "incomplete: matched case ended in error"
+	case baseTokens <= 0 || candTokens <= 0:
+		return "incomplete: measured total tokens must be > 0"
+	default:
+		return ""
+	}
+}
+
+func evalAcceptanceReason(c EvalComparison) (accepted bool, reason string) {
+	const eps = 1e-12
+	switch {
+	case c.PassRateDelta < -eps:
+		return false, fmt.Sprintf("rejected: pass rate regressed (%.3f -> %.3f)", c.BaselinePassRate, c.CandidatePassRate)
+	case c.MeanScoreDelta < -eps:
+		return false, fmt.Sprintf("rejected: mean score regressed (%.3f -> %.3f)", c.BaselineMeanScore, c.CandidateMeanScore)
+	case c.CandidateTotalTokens >= c.BaselineTotalTokens:
+		return false, fmt.Sprintf("rejected: candidate did not reduce tokens (%d -> %d)", c.BaselineTotalTokens, c.CandidateTotalTokens)
+	default:
+		return true, fmt.Sprintf("accepted: quality preserved with %.1f%% token savings (%d -> %d)", c.TokenSavingFraction*100, c.BaselineTotalTokens, c.CandidateTotalTokens)
+	}
+}
+
+// CompareEvalRuns compares candidate against baseline across shared (Case, Agent)
+// pairs and gates acceptance on completeness, non-regressing pass rate and mean
+// score, and strictly lower measured total tokens.
+func CompareEvalRuns(baseline, candidate EvalRun) EvalComparison {
+	matched := matchEvalPairs(baseline.Results, candidate.Results)
+	if len(matched) == 0 {
+		return EvalComparison{
+			Complete: false,
+			Reason:   "incomplete: no matching (case, agent) pairs between baseline and candidate",
+		}
+	}
+
+	var (
+		basePasses, candPasses     int
+		baseScoreSum, candScoreSum float64
+		baseTokens, candTokens     int64
+		hasError                   bool
+	)
+	for _, p := range matched {
+		if p.base.Status == EvalPass {
+			basePasses++
+		}
+		if p.cand.Status == EvalPass {
+			candPasses++
+		}
+		if p.base.Status == EvalError || p.cand.Status == EvalError {
+			hasError = true
+		}
+		baseScoreSum += p.base.Score
+		candScoreSum += p.cand.Score
+		baseTokens += p.base.TotalTokens()
+		candTokens += p.cand.TotalTokens()
+	}
+	if len(matched) == len(baseline.Results) && baseTokens == 0 && baseline.TotalTokens() > 0 {
+		baseTokens = baseline.TotalTokens()
+	}
+	if len(matched) == len(candidate.Results) && candTokens == 0 && candidate.TotalTokens() > 0 {
+		candTokens = candidate.TotalTokens()
+	}
+
+	n := float64(len(matched))
+	out := EvalComparison{
+		BaselinePassRate:     float64(basePasses) / n,
+		CandidatePassRate:    float64(candPasses) / n,
+		BaselineMeanScore:    baseScoreSum / n,
+		CandidateMeanScore:   candScoreSum / n,
+		BaselineTotalTokens:  baseTokens,
+		CandidateTotalTokens: candTokens,
+		TokenDelta:           candTokens - baseTokens,
+	}
+	out.PassRateDelta = out.CandidatePassRate - out.BaselinePassRate
+	out.MeanScoreDelta = out.CandidateMeanScore - out.BaselineMeanScore
+	if baseTokens > 0 {
+		out.TokenSavingFraction = float64(baseTokens-candTokens) / float64(baseTokens)
+	}
+	if reason := evalIncompleteReason(baseline, candidate, hasError, baseTokens, candTokens); reason != "" {
+		out.Reason = reason
+		return out
+	}
+	out.Complete = true
+	out.Accepted, out.Reason = evalAcceptanceReason(out)
+	return out
 }
 
 // Counts are the run's results by status.

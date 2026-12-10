@@ -26,6 +26,7 @@ tools:
   - apply_patch
   - run_shell_command
   - manage_background_process
+  - recall_observation
   - ask_user_question
   - list_or_search_skills
   - activate_skill

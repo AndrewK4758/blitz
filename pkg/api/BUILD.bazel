@@ -56,6 +56,7 @@ go_test(
     srcs = [
         "api_test.go",
         "data_test.go",
+        "evals_test.go",
         "ledger_test.go",
         "suggestions_test.go",
         "version_test.go",

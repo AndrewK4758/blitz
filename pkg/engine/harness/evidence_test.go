@@ -446,17 +446,17 @@ func TestTaskEconomicsAggregation(t *testing.T) {
 			{
 				Time: at(1), Session: "s1", Kind: audit.KindTaskOutcome,
 				Agent: "coder", Decision: "ok",
-				Args: map[string]any{"tier": "mid", "escalated": false, "cost_usd": 0.02, "calls": float64(2), "failures": float64(0)},
+				Args: map[string]any{"tier": "mid", "escalated": false, "cost_usd": 0.02, "calls": float64(2), "failures": float64(0), "input_tokens": float64(800), "output_tokens": float64(200)},
 			},
 			{
 				Time: at(2), Session: "s1", Kind: audit.KindTaskOutcome,
 				Agent: "coder", Decision: "error",
-				Args: map[string]any{"tier": "mid", "escalated": true, "cost_usd": 0.06, "calls": int64(6), "failures": int64(3)},
+				Args: map[string]any{"tier": "mid", "escalated": true, "cost_usd": 0.06, "calls": int64(6), "failures": int64(3), "input_tokens": int64(2400), "output_tokens": int64(600)},
 			},
 			{
 				Time: at(3), Session: "s1", Kind: audit.KindTaskOutcome,
 				Agent: "web-retriever", Decision: "ok",
-				Args: map[string]any{"tier": "lightweight", "escalated": false, "cost_usd": float32(0.005), "calls": int(1), "failures": int(0)},
+				Args: map[string]any{"tier": "lightweight", "escalated": false, "cost_usd": float32(0.005), "calls": int(1), "failures": int(0), "input_tokens": int(400), "output_tokens": int(100)},
 			},
 			{
 				Time: at(4), Session: "s1", Kind: audit.KindTaskOutcome,
@@ -475,13 +475,14 @@ func TestTaskEconomicsAggregation(t *testing.T) {
 	assert.Equal(t, 2, coder.Tasks)
 	assert.InDelta(t, 0.04, coder.AvgCostUSD, 1e-9)
 	assert.InDelta(t, 4.0, coder.AvgCalls, 1e-9)
+	assert.InDelta(t, 2000.0, coder.AvgTokens, 1e-9)
 	assert.Equal(t, 1, coder.Escalated)
 	assert.Equal(t, 1, coder.Failed)
 
 	text := ev.Text()
 	assert.Contains(t, text, "Task Economics:")
-	assert.Contains(t, text, "- coder (mid): 2 tasks, avg $0.0400/task, avg 4.0 calls/task, 50% escalated, 50% failed")
-	assert.Contains(t, text, "- web-retriever (lightweight): 1 tasks, avg $0.0050/task, avg 1.0 calls/task, 0% escalated, 0% failed")
+	assert.Contains(t, text, "- coder (mid): 2 tasks, avg $0.0400/task, avg 4.0 calls/task, 50% escalated, 50% failed, avg 2000 tok/task")
+	assert.Contains(t, text, "- web-retriever (lightweight): 1 tasks, avg $0.0050/task, avg 1.0 calls/task, 0% escalated, 0% failed, avg 500 tok/task")
 
 	assert.Equal(t, ev.TaskEconomics, ev.About("agents").TaskEconomics)
 	assert.Empty(t, ev.About("skills").TaskEconomics)

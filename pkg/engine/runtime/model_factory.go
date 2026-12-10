@@ -896,7 +896,7 @@ var coreTools = map[string]bool{
 	"create_file": true, "edit": true, "replace_in_file": true, "delete_file": true,
 	"run_shell_command": true, "web_fetch": true, "web_search": true,
 	"ask_user_question": true, "todo": true, "open_file": true, "open_page": true,
-	"blitz": true, "recall_session": true, "generate_image": true,
+	"blitz": true, "recall_session": true, "recall_observation": true, "generate_image": true,
 	"exit_plan_mode": true, "enter_plan_mode": true,
 }
 

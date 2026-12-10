@@ -66,7 +66,9 @@ func TestEvalsDir(t *testing.T) {
 func TestRunEval(t *testing.T) {
 	create := &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{Name: "create_file", Args: map[string]any{"path": "notes.md", "content": "x\n"}}}}}
 	w, llm := openTestWith(t, configtest.RunTools, text("4"), text("Paris."), create, text("I couldn't write it."))
+	llm.Usage = &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 100, CachedContentTokenCount: 40, CandidatesTokenCount: 25}
 	judge := runtime.NewMockLLM("judge", text(`{"score": 0.9, "reason": "Same city."}`))
+	judge.Usage = &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 50, CachedContentTokenCount: 10, CandidatesTokenCount: 15}
 	w.newModel = func(context.Context, *config.Config, string) (model.LLM, error) { return judge, nil }
 	require.NoError(t, os.MkdirAll(filepath.Join(w.Dir(), ".agents", "skills", "terse"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(w.Dir(), ".agents", "skills", "terse", "SKILL.md"), []byte("---\nname: terse\ndescription: Short answers\n---\nAnswer in one line.\n"), 0o644))
@@ -94,10 +96,27 @@ func TestRunEval(t *testing.T) {
 	assert.Equal(t, api.EvalPass, sum.Status)
 	assert.Equal(t, float64(1), sum.Score)
 	assert.Equal(t, w.engine.ActiveAgent(), sum.Agent)
+	assert.Equal(t, int64(100), sum.InputTokens)
+	assert.Equal(t, int64(25), sum.OutputTokens)
+	assert.Equal(t, int64(40), sum.CachedTokens)
+	assert.Equal(t, 1, sum.Calls)
+	assert.Equal(t, int64(125), sum.TotalTokens())
 	assert.Equal(t, api.EvalPass, capital.Status)
 	assert.InDelta(t, 0.9, capital.Score, 1e-9)
 	assert.Equal(t, "Same city.", capital.Reason)
+	assert.Equal(t, int64(150), capital.InputTokens, "case + judge input tokens")
+	assert.Equal(t, int64(40), capital.OutputTokens, "case + judge output tokens")
+	assert.Equal(t, int64(50), capital.CachedTokens, "case + judge cached tokens")
+	assert.Equal(t, 2, capital.Calls, "case + judge calls")
 	assert.Equal(t, api.EvalWarn, write.Status)
+	assert.Equal(t, int64(200), write.InputTokens, "tool call + final reply input tokens")
+	assert.Equal(t, int64(50), write.OutputTokens, "tool call + final reply output tokens")
+	assert.Equal(t, 2, write.Calls)
+	assert.Equal(t, int64(450), run.InputTokens)
+	assert.Equal(t, int64(115), run.OutputTokens)
+	assert.Equal(t, int64(170), run.CachedTokens)
+	assert.Equal(t, 5, run.Calls)
+	assert.Equal(t, int64(565), run.TotalTokens())
 	require.Len(t, write.Refusals, 1)
 	assert.Contains(t, write.Refusals[0], "create_file")
 	assert.NoFileExists(t, filepath.Join(w.Dir(), "notes.md"), "an eval changes nothing")

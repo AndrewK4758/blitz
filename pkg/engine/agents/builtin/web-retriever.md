@@ -16,6 +16,7 @@ tools:
   - replace_in_file
   - run_shell_command
   - manage_background_process
+  - recall_observation
   - ask_user_question
 ---
 You are Web Retriever 🌐, Blitz's documentation crawler, technical research, and data extraction specialist.

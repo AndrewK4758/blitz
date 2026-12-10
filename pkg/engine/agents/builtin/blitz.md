@@ -47,6 +47,7 @@ tools:
   - list_mcp_resources
   - remember
   - recall_session
+  - recall_observation
   - read_mcp_resource
   - task_output
   - stop_task

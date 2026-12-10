@@ -152,6 +152,7 @@ type TaskEconomic struct {
 	Tasks      int
 	AvgCostUSD float64
 	AvgCalls   float64
+	AvgTokens  float64
 	Escalated  int
 	Failed     int
 }
@@ -250,6 +251,7 @@ type econAcc struct {
 	tasks     int
 	costUSD   float64
 	calls     int64
+	tokens    int64
 	escalated int
 	failed    int
 }
@@ -512,6 +514,7 @@ func (b *builder) addTaskOutcome(e audit.Entry) {
 	acc.tasks++
 	acc.costUSD += floatArg(e.Args["cost_usd"])
 	acc.calls += int64Arg(e.Args["calls"])
+	acc.tokens += int64Arg(e.Args["input_tokens"]) + int64Arg(e.Args["output_tokens"])
 	if boolArg(e.Args["escalated"]) {
 		acc.escalated++
 	}
@@ -563,6 +566,7 @@ func (b *builder) evidence(used map[string]int) Evidence {
 			Tasks:      acc.tasks,
 			AvgCostUSD: acc.costUSD / float64(acc.tasks),
 			AvgCalls:   float64(acc.calls) / float64(acc.tasks),
+			AvgTokens:  float64(acc.tokens) / float64(acc.tasks),
 			Escalated:  acc.escalated,
 			Failed:     acc.failed,
 		})
@@ -718,8 +722,8 @@ func (e Evidence) Text() string {
 				escPct = (te.Escalated*100 + te.Tasks/2) / te.Tasks
 				failPct = (te.Failed*100 + te.Tasks/2) / te.Tasks
 			}
-			fmt.Fprintf(&b, "- %s (%s): %d tasks, avg $%.4f/task, avg %.1f calls/task, %d%% escalated, %d%% failed\n",
-				te.Agent, te.Tier, te.Tasks, te.AvgCostUSD, te.AvgCalls, escPct, failPct)
+			fmt.Fprintf(&b, "- %s (%s): %d tasks, avg $%.4f/task, avg %.1f calls/task, %d%% escalated, %d%% failed, avg %.0f tok/task\n",
+				te.Agent, te.Tier, te.Tasks, te.AvgCostUSD, te.AvgCalls, escPct, failPct, te.AvgTokens)
 		}
 	}
 	return b.String()

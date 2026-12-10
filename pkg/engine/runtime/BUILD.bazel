@@ -54,6 +54,7 @@ go_library(
         "mediaplace.go",
         "model_factory.go",
         "modelinfo.go",
+        "obsarchive.go",
         "ollama.go",
         "ollamashow.go",
         "openai_images.go",
@@ -100,6 +101,7 @@ go_library(
     deps = [
         "//pkg/acp",
         "//pkg/api",
+        "//pkg/atomicfile",
         "//pkg/config",
         "//pkg/engine/agents",
         "//pkg/engine/audit",
@@ -212,6 +214,7 @@ go_test(
         "mediaplace_test.go",
         "model_factory_test.go",
         "modelinfo_test.go",
+        "obsarchive_test.go",
         "ollama_test.go",
         "openai_pictures_test.go",
         "optimize_test.go",

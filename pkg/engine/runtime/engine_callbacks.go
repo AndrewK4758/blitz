@@ -115,7 +115,13 @@ func (e *Engine) beforeModel(ctx agent.Context, req *model.LLMRequest) (*model.L
 	if req != nil {
 		sessionID := cmp.Or(ctx.SessionID(), e.sessionOf(ctx))
 		cut := e.pruneCutFor(sessionID, len(req.Contents))
-		req.Contents = pruneRequestContentsBefore(req.Contents, cut)
+		var archive observationArchiver
+		if e.obs != nil && sessionID != "" {
+			archive = func(_, _, raw string) string {
+				return e.obs.Archive(sessionID, raw)
+			}
+		}
+		req.Contents = pruneRequestContentsWithArchive(req.Contents, cut, archive)
 		if st := stateFrom(ctx); st != nil {
 			st.pruned.Store(true)
 		}
@@ -258,6 +264,12 @@ func (e *Engine) afterModel(ctx agent.Context, resp *model.LLMResponse, respErr 
 	microUSD := int64(math.Round(call.Usage.CostUSD * 1e6))
 	for cur := st; cur != nil; cur = cur.parent {
 		cur.modelCalls.Add(1)
+		if call.Usage.Input > 0 {
+			cur.inputTokens.Add(call.Usage.Input)
+		}
+		if call.Usage.Output > 0 {
+			cur.outputTokens.Add(call.Usage.Output)
+		}
 		if microUSD > 0 {
 			cur.costMicroUSD.Add(microUSD)
 		}

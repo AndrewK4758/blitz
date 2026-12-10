@@ -139,7 +139,7 @@ func (w *Workspace) RunEval(ctx context.Context, name string, o api.EvalOptions)
 			}
 			r := w.runEvalCase(ctx, e, c, agent, note, score)
 			run.Results = append(run.Results, r)
-			run.CostUSD += r.CostUSD
+			addEvalRunUsage(&run, r)
 			if o.OnResult != nil {
 				o.OnResult(r)
 			}
@@ -174,23 +174,39 @@ func (w *Workspace) recordEval(run api.EvalRun) error {
 	return nil
 }
 
-// scorer scores a case's output: 0 to 1, why, and what scoring cost.
-type scorer func(ctx context.Context, c evals.Case, output string) (score float64, why string, costUSD float64, err error)
+func addEvalResultUsage(r *api.EvalResult, u api.Usage) {
+	r.CostUSD += u.CostUSD
+	r.InputTokens += u.Input
+	r.OutputTokens += u.Output
+	r.CachedTokens += u.Cached
+	r.Calls += u.Calls
+}
+
+func addEvalRunUsage(run *api.EvalRun, r api.EvalResult) {
+	run.CostUSD += r.CostUSD
+	run.InputTokens += r.InputTokens
+	run.OutputTokens += r.OutputTokens
+	run.CachedTokens += r.CachedTokens
+	run.Calls += r.Calls
+}
+
+// scorer scores a case's output: 0 to 1, why, and what scoring used.
+type scorer func(ctx context.Context, c evals.Case, output string) (score float64, why string, usage api.Usage, err error)
 
 // evalScorer is how e's near cases are scored: by the judge (the
 // suggestions model, as rules are), or by the embeddings of
 // search.embedding_model.
 func (w *Workspace) evalScorer(ctx context.Context, e evals.Eval) (scorer, error) {
 	if e.Near != evals.Embedding {
-		return func(ctx context.Context, c evals.Case, output string) (float64, string, float64, error) {
-			var spent float64
+		return func(ctx context.Context, c evals.Case, output string) (float64, string, api.Usage, error) {
+			spent := api.Usage{Priced: true}
 			ask := func(ctx context.Context, instruction, prompt string) (string, error) {
 				llm, err := w.suggestionsModel(ctx)
 				if err != nil {
 					return "", fmt.Errorf("%s", ModelErrorSummary(err, w.settings()))
 				}
 				reply, served, usage, err := runtime.Ask(ctx, llm, instruction, prompt)
-				spent += w.engine.EstimateCostUSD(served, usage)
+				spent.Add(w.engine.EstimateUsage(served, usage))
 				return reply, err
 			}
 			score, why, err := evals.JudgeNear(ctx, ask, c.Prompt, c.Output, output)
@@ -207,7 +223,7 @@ func (w *Workspace) evalScorer(ctx context.Context, e evals.Eval) (scorer, error
 	}
 	var mu sync.Mutex
 	cache := map[string][]float32{} // an expected output's vector, once
-	return func(ctx context.Context, c evals.Case, output string) (float64, string, float64, error) {
+	return func(ctx context.Context, c evals.Case, output string) (float64, string, api.Usage, error) {
 		mu.Lock()
 		want, ok := cache[c.Output]
 		mu.Unlock()
@@ -217,7 +233,7 @@ func (w *Workspace) evalScorer(ctx context.Context, e evals.Eval) (scorer, error
 		}
 		vecs, err := emb.Embed(ctx, texts)
 		if err != nil || len(vecs) != len(texts) {
-			return 0, "", 0, fmt.Errorf("embedding the outputs: %v", err)
+			return 0, "", api.Usage{}, fmt.Errorf("embedding the outputs: %v", err)
 		}
 		if !ok {
 			want = vecs[1]
@@ -225,7 +241,7 @@ func (w *Workspace) evalScorer(ctx context.Context, e evals.Eval) (scorer, error
 			cache[c.Output] = want
 			mu.Unlock()
 		}
-		return evals.Cosine(vecs[0], want), "", 0, nil
+		return evals.Cosine(vecs[0], want), "", api.Usage{}, nil
 	}, nil
 }
 
@@ -269,7 +285,8 @@ func (w *Workspace) runEvalCase(ctx context.Context, e evals.Eval, c evals.Case,
 		return fail(fmt.Errorf("agent %q isn't defined", agent))
 	}
 	output, spent, refusals, err := w.unattended(ctx, fmt.Sprintf("eval %s %s", e.Name, c.ID), agent, api.Turn{Text: c.Prompt, Prompt: c.Prompt + note}, e.Allow, nil)
-	r.CostUSD, r.Refusals = spent, refusals
+	addEvalResultUsage(&r, spent)
+	r.Refusals = refusals
 	if err != nil {
 		return fail(err)
 	}
@@ -280,10 +297,10 @@ func (w *Workspace) runEvalCase(ctx context.Context, e evals.Eval, c evals.Case,
 		r.Score = map[bool]float64{true: 1}[pass]
 	} else {
 		sctx, done := context.WithTimeout(ctx, evalScoreTimeout)
-		s, why, spent, err := score(sctx, c, w.secretRedactor().String(output))
+		s, why, scoreUsage, err := score(sctx, c, w.secretRedactor().String(output))
 		timedOut := sctx.Err() == context.DeadlineExceeded && ctx.Err() == nil
 		done()
-		r.CostUSD += spent
+		addEvalResultUsage(&r, scoreUsage)
 		if timedOut {
 			return fail(fmt.Errorf("scoring took longer than %s", evalScoreTimeout))
 		}
@@ -305,17 +322,17 @@ func (w *Workspace) runEvalCase(ctx context.Context, e evals.Eval, c evals.Case,
 // commands are refused and returned; the web and MCP tools only when
 // allow says. t's Text is the prompt as shown, Prompt as sent; without
 // limits of its own, it gets an eval's. on (nil: none) sees each event.
-// It returns the answer and what it cost.
-func (w *Workspace) unattended(ctx context.Context, label, agent string, t api.Turn, allow []string, on func(api.Event)) (output string, costUSD float64, refusals []string, err error) {
+// It returns the answer and its token/cost usage.
+func (w *Workspace) unattended(ctx context.Context, label, agent string, t api.Turn, allow []string, on func(api.Event)) (output string, usage api.Usage, refusals []string, err error) {
 	st, err := session.NewStorage(w.cfg.Session.StorageDir)
 	if err != nil {
-		return "", 0, nil, err
+		return "", api.Usage{}, nil, err
 	}
 	st.SetWorkspace(w.Dir())
 	rec, err := st.CreateSession(session.NewSessionID(), label, agent)
 	if err != nil {
 		st.Release()
-		return "", 0, nil, err
+		return "", api.Usage{}, nil, err
 	}
 	rec.Origin = session.OriginEval
 	defer func() {
@@ -345,8 +362,8 @@ func (w *Workspace) unattended(ctx context.Context, label, agent string, t api.T
 	// with a cost limit.
 	hints := limitHints{turns: own, cost: i18n.T("guardrail.limit_harness")}
 	res, err := w.run(tools.Unattended(ctx, decide), rec.ID, turn{Turn: t, limits: hints, agent: agent}, on, st, runtime.WithAgent(agent))
-	costUSD = w.engine.Usage(rec.ID).CostUSD
+	usage = w.engine.Usage(rec.ID)
 	mu.Lock()
 	defer mu.Unlock()
-	return res.Output, costUSD, slices.Clone(refusals), err
+	return res.Output, usage, slices.Clone(refusals), err
 }

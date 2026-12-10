@@ -283,6 +283,9 @@ func (e *Engine) ForgetSession(ctx context.Context, sessionID string) {
 	}
 	e.fallbackMu.Unlock()
 	e.forgetCacheState(sessionID)
+	if e.obs != nil {
+		e.obs.Forget(sessionID)
+	}
 }
 
 // truncater is a session service that can drop the end of a session's log

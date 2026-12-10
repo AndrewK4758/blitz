@@ -19,6 +19,7 @@ tools:
   - delete_snippet
   - run_shell_command
   - manage_background_process
+  - recall_observation
   - ask_user_question
 ---
 You are the QA agent: a meticulous software testing and verification specialist.

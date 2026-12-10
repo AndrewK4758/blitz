@@ -131,10 +131,12 @@ type runState struct {
 	// wroteFiles records whether a file-writing tool succeeded in this run
 	// so verify_diff knows when to critique changes (Implements: TIER-08).
 	wroteFiles atomic.Bool
-	// costMicroUSD, modelCalls, and taskToolFailures accumulate end-to-end
-	// task economics for OTel histograms and /reflect (Implements: TIER-13).
+	// costMicroUSD, modelCalls, inputTokens, outputTokens, and taskToolFailures
+	// accumulate end-to-end task economics for OTel histograms and /reflect (Implements: TIER-13).
 	costMicroUSD     atomic.Int64
 	modelCalls       atomic.Int64
+	inputTokens      atomic.Int64
+	outputTokens     atomic.Int64
 	taskToolFailures atomic.Int64
 	// lastFailure holds a concise summary of the latest failure for escalation
 	// diagnosis (guarded by lastFailureMu).
@@ -276,6 +278,8 @@ type Engine struct {
 	cacheStateMu sync.Mutex
 	cacheState   map[string]sessionCacheState
 	now          func() time.Time // injectable clock for tests; defaults to time.Now
+	obsDir       string
+	obs          *obsArchive
 
 	tierBuilder  func(ctx context.Context, ref string) (model.LLM, error)
 	listedModels func() []string
@@ -402,6 +406,7 @@ func NewEngine(
 	for _, o := range opts {
 		o(e)
 	}
+	e.obs = newObsArchive(e.obsDir)
 
 	e.llm = withImages(llm, e.media)
 	e.mu.Lock()
@@ -414,6 +419,7 @@ func NewEngine(
 	toolReg.Hooks().SetSubagentInvoker(e.InvokeSubagent)
 	toolReg.Hooks().SetTaskRunner(e)
 	toolReg.Hooks().SetReviewer(e.review)
+	toolReg.SetObservationRecaller(e.RecallObservation)
 	if s := toolReg.ScriptHooks(); s != nil { // http and prompt hooks, and their messages
 		s.Judge = e.judgeHook
 		s.Notify = func(ctx context.Context, msg string) {
@@ -423,6 +429,20 @@ func NewEngine(
 		}
 	}
 	return e, nil
+}
+
+const (
+	maxReasoningRecoveries  = 2
+	reasoningRecoveryPrompt = "Your previous response contained only internal reasoning and no visible reply or tool call. Please provide your final answer to the user now, or call a tool if more work is needed."
+)
+
+// RecallObservation returns a paged Unicode slice of an archived tool
+// observation belonging to sessionID.
+func (e *Engine) RecallObservation(_ context.Context, sessionID, observationID string, offset, limit int) (tools.RecallObservationOutput, error) {
+	if e.obs == nil {
+		return tools.RecallObservationOutput{}, errors.New("observation archive is not initialized")
+	}
+	return e.obs.Recall(sessionID, observationID, offset, limit)
 }
 
 // Execute runs a prompt within a session and streams ADK events to the handler.
@@ -477,9 +497,29 @@ func (e *Engine) Execute(ctx context.Context, sessionID, prompt string, handler 
 	}
 	before := e.Usage(sessionID)
 	answered := false
+	hasThought := false
+	hasVisible := false
 	seen := func(ev *session.Event) error {
 		if ev != nil && ev.Author != "user" && ev.Content != nil {
 			answered = true
+			if !ev.Partial && ev.Content.Role != genai.RoleUser {
+				thought, visible, isModel := false, false, false
+				for _, p := range ev.Content.Parts {
+					if p == nil || p.FunctionResponse != nil {
+						continue
+					}
+					isModel = true
+					if p.Thought || len(p.ThoughtSignature) > 0 {
+						thought = true
+					}
+					if (!p.Thought && strings.TrimSpace(p.Text) != "") || p.FunctionCall != nil || p.InlineData != nil || p.FileData != nil {
+						visible = true
+					}
+				}
+				if isModel {
+					hasThought, hasVisible = thought, visible
+				}
+			}
 		}
 		if handler == nil {
 			return nil
@@ -495,8 +535,13 @@ func (e *Engine) Execute(ctx context.Context, sessionID, prompt string, handler 
 			if notice := e.noticeTo(ctx); notice != nil {
 				notice(i18n.T("model.context_summarised", "model", modelName))
 			}
+			hasThought, hasVisible = false, false
 			err = drain(r.Run(withCompactedRetry(ctx), "user", sessionID, nil, rc), seen)
 		}
+	}
+	for recoveries := 0; err == nil && ctx.Err() == nil && hasThought && !hasVisible && recoveries < maxReasoningRecoveries; recoveries++ {
+		hasThought, hasVisible = false, false
+		err = drain(r.Run(ctx, "user", sessionID, userContent(reasoningRecoveryPrompt, nil), rc), seen)
 	}
 	after := e.usage.Session(sessionID)
 	span.SetAttributes(
@@ -728,6 +773,9 @@ func (e *Engine) InvokeSubagent(ctx context.Context, agentName, prompt string) (
 		e.recordTaskOutcome(subCtx, subState, agentName, activeTier, err)
 		e.scoped.forget(sessionID) // its session ends here: what it was handed goes with it
 		e.forgetCacheState(sessionID)
+		if e.obs != nil {
+			e.obs.Forget(sessionID)
+		}
 		ev := tools.HookEvent{SessionID: e.sessionOf(ctx), Subagent: agentName, Output: lastReply}
 		if err != nil {
 			ev.Error = err.Error()
@@ -824,11 +872,13 @@ func (e *Engine) recordTaskOutcome(ctx context.Context, st *runState, agentName,
 			Agent:    agentName,
 			Decision: outcome,
 			Args: map[string]any{
-				"tier":      tierLabel,
-				"escalated": escalated,
-				"cost_usd":  costUSD,
-				"calls":     calls,
-				"failures":  failures,
+				"tier":          tierLabel,
+				"escalated":     escalated,
+				"cost_usd":      costUSD,
+				"calls":         calls,
+				"failures":      failures,
+				"input_tokens":  st.inputTokens.Load(),
+				"output_tokens": st.outputTokens.Load(),
 			},
 		})
 	}

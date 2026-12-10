@@ -119,14 +119,14 @@ func (w *Workspace) TrySkill(ctx context.Context, skill, agent, prompt string, f
 	}
 	return api.SkillTry{
 		Skill: skill, Agent: agent, Prompt: prompt, Output: out, SkillsUsed: used,
-		Triggered: slices.Contains(used, skill), Forced: force, Refusals: refusals, CostUSD: spent, Duration: time.Since(started),
+		Triggered: slices.Contains(used, skill), Forced: force, Refusals: refusals, CostUSD: spent.CostUSD, Duration: time.Since(started),
 	}, nil
 }
 
 // skillPrompt runs prompt on agent unattended, the skills offered (and s
 // given, forced), and returns the answer and the skills the agent used:
 // those it activated, a meta skill's members with it.
-func (w *Workspace) skillPrompt(ctx context.Context, s *skills.Skill, agent, prompt string, force bool, label string) (string, []string, float64, []string, error) {
+func (w *Workspace) skillPrompt(ctx context.Context, s *skills.Skill, agent, prompt string, force bool, label string) (string, []string, api.Usage, []string, error) {
 	var used []string
 	use := func(name string) {
 		if name != "" && !slices.Contains(used, name) {
@@ -191,7 +191,7 @@ func (w *Workspace) runSkillScenarios(ctx context.Context, name, skill string, o
 		}
 		r := w.runScenario(ctx, s, sc, agent, score)
 		run.Results = append(run.Results, r)
-		run.CostUSD += r.CostUSD
+		addEvalRunUsage(&run, r)
 		if o.OnResult != nil {
 			o.OnResult(r)
 		}
@@ -229,16 +229,17 @@ func (w *Workspace) runScenario(ctx context.Context, s *skills.Skill, sc skills.
 		return fail(errors.New(sc.Problem))
 	}
 	out, used, spent, refusals, err := w.skillPrompt(ctx, s, agent, sc.Prompt, false, fmt.Sprintf("scenario %s %s", s.Name, sc.Name))
-	r.Output, r.SkillsUsed, r.CostUSD, r.Refusals = out, used, spent, refusals
+	r.Output, r.SkillsUsed, r.Refusals = out, used, refusals
+	addEvalResultUsage(&r, spent)
 	if err != nil {
 		return fail(err)
 	}
 	why := scenarioSkills(s.Name, sc, used)
 	sctx, done := context.WithTimeout(ctx, evalScoreTimeout)
-	near, judged, cost, err := score(sctx, evals.Case{Prompt: sc.Prompt, Output: sc.Outcome, Type: evals.Near, Threshold: sc.Threshold}, w.secretRedactor().String(out))
+	near, judged, scoreUsage, err := score(sctx, evals.Case{Prompt: sc.Prompt, Output: sc.Outcome, Type: evals.Near, Threshold: sc.Threshold}, w.secretRedactor().String(out))
 	timedOut := sctx.Err() == context.DeadlineExceeded && ctx.Err() == nil
 	done()
-	r.CostUSD += cost
+	addEvalResultUsage(&r, scoreUsage)
 	switch {
 	case timedOut:
 		return fail(fmt.Errorf("scoring took longer than %s", evalScoreTimeout))

@@ -45,6 +45,7 @@ var planReadOnlyTools = map[string]bool{
 	"list_mcp_resources":    true,
 	"remember":              true,
 	"recall_session":        true, // reads the service's storage
+	"recall_observation":    true, // reads session-scoped archived tool output
 	"harness_evidence":      true,
 	"harness_propose":       true, // into the service's storage, not the workspace
 	"read_mcp_resource":     true,

@@ -91,9 +91,10 @@ type Registry struct {
 	mediaCheck MediaCheck   // nil: every supported type
 	lsp        *lsp.Manager // language servers (nil: none configured)
 
-	notesMu sync.Mutex
-	notes   NoteSaver       // nil: notes off
-	recall  SessionRecaller // nil: session summaries off
+	notesMu   sync.Mutex
+	notes     NoteSaver           // nil: notes off
+	recall    SessionRecaller     // nil: session summaries off
+	obsRecall ObservationRecaller // nil: observation recall off
 	// evidence reads what went wrong in the workspace's sessions
 	// (harness_evidence), propose keeps a scheduled reflection's
 	// proposals (harness_propose), global adds an entry to the global
@@ -624,6 +625,10 @@ func NewRegistryWithOptions(cfg *config.Config, agentReg *agents.Registry, skill
 		r.Close()
 		return nil, fmt.Errorf("failed to create the recall_session tool: %w", err)
 	}
+	if r.tools["recall_observation"], err = NewRecallObservationTool(r); err != nil {
+		r.Close()
+		return nil, fmt.Errorf("failed to create the recall_observation tool: %w", err)
+	}
 	if r.tools["harness_evidence"], err = NewHarnessEvidenceTool(r); err != nil {
 		r.Close()
 		return nil, fmt.Errorf("failed to create the harness_evidence tool: %w", err)
@@ -837,7 +842,7 @@ func (r *Registry) GetToolsForAgent(toolNames []string) []tool.Tool {
 // workflowTools are the tools every primary agent has, whatever its tool
 // list: they organise the work (a task list, plans for approval) rather
 // than act on anything.
-var workflowTools = []string{"todo", "exit_plan_mode", "enter_plan_mode"}
+var workflowTools = []string{"todo", "exit_plan_mode", "enter_plan_mode", "recall_observation"}
 
 // WorkflowTools returns the workflow tools that are registered.
 func (r *Registry) WorkflowTools() []tool.Tool { return r.GetToolsForAgent(workflowTools) }

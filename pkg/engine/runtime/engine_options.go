@@ -194,3 +194,7 @@ func WithTiers(t tiers.Settings) ExecOption {
 func WithTierOverride(tier string) ExecOption {
 	return func(s *runState) { s.tierOverride = strings.ToLower(strings.TrimSpace(tier)) }
 }
+
+// WithObservationDir sets the directory used to persist session-scoped tool
+// observations pruned from earlier turns (empty keeps them in memory only).
+func WithObservationDir(dir string) Option { return func(e *Engine) { e.obsDir = dir } }

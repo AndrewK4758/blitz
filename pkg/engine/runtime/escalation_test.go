@@ -776,12 +776,16 @@ func TestTaskOutcomeTelemetryAndAudit(t *testing.T) {
 	assert.Equal(t, "ok", subEntry.Decision)
 	assert.Equal(t, tiers.Lightweight, subEntry.Args["tier"])
 	assert.EqualValues(t, 1, subEntry.Args["calls"])
+	assert.EqualValues(t, 1000, subEntry.Args["input_tokens"])
+	assert.EqualValues(t, 500, subEntry.Args["output_tokens"])
 	assert.InDelta(t, 0.004, subEntry.Args["cost_usd"], 1e-6)
 
 	rootEntry := byAgent["blitz"]
 	assert.Equal(t, "ok", rootEntry.Decision)
 	assert.Equal(t, tiers.Mid, rootEntry.Args["tier"])
 	assert.EqualValues(t, 3, rootEntry.Args["calls"], "parent includes child sub-agent calls")
+	assert.EqualValues(t, 3000, rootEntry.Args["input_tokens"], "parent includes child sub-agent input tokens")
+	assert.EqualValues(t, 1500, rootEntry.Args["output_tokens"], "parent includes child sub-agent output tokens")
 	assert.InDelta(t, 0.044, rootEntry.Args["cost_usd"], 1e-6, "parent includes child sub-agent cost")
 
 	// Zero-call run skips emitting KindTaskOutcome.
