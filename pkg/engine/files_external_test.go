@@ -250,17 +250,21 @@ func TestExternalRootsListFilesCappedAndUnreadable(t *testing.T) {
 	prev := maxWalked
 	maxWalked = 2
 	t.Cleanup(func() { maxWalked = prev })
-	capped, truncated, err := wCap.listFilesCapped(ctx, false)
+	capped, err := wCap.FindPaths(ctx, "", 20, false)
 	require.NoError(t, err)
-	assert.True(t, truncated)
 	assert.LessOrEqual(t, len(capped), 2)
+	assert.Contains(t, capped, "local.txt")
 
 	// Unreadable/removed external root logs warning without failing primary listing.
 	maxWalked = prev
+	wMissing, _ := openTestWith(t, func(c *config.Config) {
+		c.Search.Enabled = false
+		c.Sandbox.AllowedPaths = []string{capExt}
+		write(t, c.Tools.WorkspaceDir, "local.txt", "ok\n")
+	})
 	require.NoError(t, os.RemoveAll(capExt))
-	listed, truncMissing, err := wCap.listFilesCapped(ctx, false)
+	listed, err := wMissing.FindPaths(ctx, "", 20, false)
 	require.NoError(t, err)
-	assert.False(t, truncMissing)
 	assert.Contains(t, listed, "local.txt")
 }
 

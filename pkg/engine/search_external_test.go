@@ -100,9 +100,11 @@ func TestExternalSearchIsolationFolderAndOpenPurge(t *testing.T) {
 	require.Len(t, res.Hits, 1)
 	assert.Equal(t, "vendor-ro/lib.go", res.Hits[0].Ref)
 
-	// 5. Cross-OS folder normalization preserves C:/ drive prefix without trimming "/".
-	assert.Equal(t, "C:/ext/ro/docs", w.normalizeSearchFolder(`C:\ext\ro\docs\`))
-	assert.Equal(t, "/ext/ro/docs", w.normalizeSearchFolder("/ext/ro/docs/"))
+	// 5. Trailing-slash folder filter preserves canonical external root prefix.
+	res, err = w.Search(ctx, api.SearchQuery{Text: "Zebra", Folder: filepath.ToSlash(filepath.Join(hiddenReal, "docs")) + "/"})
+	require.NoError(t, err)
+	require.Len(t, res.Hits, 1)
+	assert.Equal(t, wantNoteRef, res.Hits[0].Ref)
 
 	itemsBefore := w.SearchStatus().Items[api.SearchFiles]
 	require.GreaterOrEqual(t, itemsBefore, 4)

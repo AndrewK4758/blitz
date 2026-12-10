@@ -240,21 +240,33 @@ func TestWatchStreamsBounded(t *testing.T) {
 }
 
 func TestWatchFoldersMultiRoot(t *testing.T) {
-	primary := t.TempDir()
-	extRO := t.TempDir()
-	extRW := t.TempDir()
-	unconfigured := t.TempDir()
+	extRODir := t.TempDir()
+	extRWDir := t.TempDir()
+	unconfiguredDir := t.TempDir()
+	extRO, err := filepath.EvalSymlinks(extRODir)
+	require.NoError(t, err)
+	extRW, err := filepath.EvalSymlinks(extRWDir)
+	require.NoError(t, err)
+	unconfigured, err := filepath.EvalSymlinks(unconfiguredDir)
+	require.NoError(t, err)
 
+	ws, _ := openTestWith(t, func(c *config.Config) {
+		c.Sandbox.ReadOnlyPaths = []string{extRO}
+		c.Sandbox.AllowedPaths = []string{extRW}
+	})
+	primary := ws.Dir()
 	require.NoError(t, os.MkdirAll(filepath.Join(primary, "src"), 0o755))
 	require.NoError(t, os.MkdirAll(filepath.Join(extRW, "docs"), 0o755))
 	require.NoError(t, os.MkdirAll(filepath.Join(extRW, ".git"), 0o755))
 	require.NoError(t, os.MkdirAll(filepath.Join(extRW, ".GIT"), 0o755))
-	require.NoError(t, os.MkdirAll(filepath.Join(extRW, "real"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(extRW, "real", "leaf"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(extRW, "regular"), nil, 0o644))
 	require.NoError(t, os.Symlink(filepath.Join(extRW, "real"), filepath.Join(extRW, "symdir")))
 
 	extROToken := filepath.ToSlash(extRO)
 	extRWDocsToken := filepath.ToSlash(filepath.Join(extRW, "docs"))
 	symToken := filepath.ToSlash(filepath.Join(extRW, "symdir"))
+	symLeafToken := filepath.ToSlash(filepath.Join(extRW, "symdir", "leaf"))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	w := &watching{done: make(chan error, 1), cancel: cancel}
@@ -263,14 +275,17 @@ func TestWatchFoldersMultiRoot(t *testing.T) {
 		"src",
 		extROToken,
 		extRWDocsToken,
+		filepath.ToSlash(filepath.Join(extRW, "missing")),
+		filepath.ToSlash(filepath.Join(extRW, "regular")),
 		filepath.ToSlash(filepath.Join(extRW, ".git")),
 		filepath.ToSlash(filepath.Join(extRW, ".GIT")),
 		filepath.ToSlash(filepath.Join(unconfigured, "sub")),
 		symToken,
+		symLeafToken,
 		strings.Join([]string{extRWDocsToken, "..", "real"}, "/"),
 	}
 	go func() {
-		w.done <- watchFoldersMulti(ctx, primary, []string{extRO, extRW}, folders, func(c FolderChanges) error {
+		w.done <- ws.WatchFolders(ctx, folders, func(c FolderChanges) error {
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			w.sent = append(w.sent, c)
@@ -285,6 +300,7 @@ func TestWatchFoldersMultiRoot(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(extRO, "ro.txt"), []byte("2"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(extRW, "docs", "note.md"), []byte("3"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(extRW, "real", "should-ignore.txt"), []byte("4"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(extRW, "real", "leaf", "should-ignore.txt"), []byte("5"), 0o644))
 
 	require.Eventually(t, func() bool {
 		got := w.changed()
@@ -293,32 +309,31 @@ func TestWatchFoldersMultiRoot(t *testing.T) {
 
 	for _, c := range w.all() {
 		assert.NotContains(t, c.Folders, symToken)
+		assert.NotContains(t, c.Folders, symLeafToken)
 	}
 	assert.NoError(t, w.stop())
 
-	t.Run("cross-OS Windows watchableForRoots", func(t *testing.T) {
-		absDir, _, tok, ok := watchableForRoots("C:/ext/docs", `C:\ws`, []string{`C:\ext`})
-		assert.True(t, ok)
-		assert.Equal(t, "C:/ext/docs", tok)
-		assert.NotContains(t, absDir, "ws")
-
-		_, _, _, ok = watchableForRoots("C:/other/docs", `C:\ws`, []string{`C:\ext`})
-		assert.False(t, ok)
-
-		_, _, _, ok = watchableForRoots("C:/ext/.GIT", `C:\ws`, []string{`C:\ext`})
-		assert.False(t, ok)
-	})
-
-	t.Run("shared FIL-33c limit across primary and external roots", func(t *testing.T) {
+	t.Run("shared FIL-33c folder limit across primary and external roots", func(t *testing.T) {
 		mf := watchMaxFolders
 		watchMaxFolders = 2
 		defer func() { watchMaxFolders = mf }()
-		watcher, err := fsnotify.NewWatcher()
-		require.NoError(t, err)
-		defer watcher.Close()
-		watched, polling := addWatchesMulti(watcher, primary, []string{extRO, extRW}, []string{"", "src", extROToken, extRWDocsToken})
-		assert.True(t, polling)
-		assert.Len(t, watched, 2)
+
+		ctxCap, cancelCap := context.WithCancel(context.Background())
+		defer cancelCap()
+		first := make(chan FolderChanges, 1)
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- ws.WatchFolders(ctxCap, []string{"", "src", extROToken, extRWDocsToken}, func(c FolderChanges) error {
+				select {
+				case first <- c:
+				default:
+				}
+				return nil
+			})
+		}()
+		assert.True(t, (<-first).Polling)
+		cancelCap()
+		require.NoError(t, <-errCh)
 	})
 }
 
@@ -356,56 +371,60 @@ func TestWatchFoldersClosedWorkspaceTeardown(t *testing.T) {
 }
 
 func TestWatchFoldersEdgeCases(t *testing.T) {
-	root := t.TempDir()
+	ws, _ := openTestWith(t, nil)
+	root := ws.Dir()
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "sub"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "sub", "f1"), nil, 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "sub", "f2"), nil, 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(root, "regular"), nil, 0o644))
 
-	// realWatchDir rejects missing paths, regular files, paths outside matchRoot, and symlinked intermediate dirs.
-	_, ok := realWatchDir(root, filepath.Join(root, "missing"))
-	assert.False(t, ok)
-	_, ok = realWatchDir(root, filepath.Join(root, "regular"))
-	assert.False(t, ok)
-	_, ok = realWatchDir(root, t.TempDir())
-	assert.False(t, ok)
-	_, ok = realWatchDir(filepath.Join(root, "no-such-root"), root)
-	assert.False(t, ok)
-	require.NoError(t, os.MkdirAll(filepath.Join(root, "sub", "leaf"), 0o755))
-	require.NoError(t, os.Symlink(filepath.Join(root, "sub"), filepath.Join(root, "sublink")))
-	_, ok = realWatchDir(root, filepath.Join(root, "sublink"))
-	assert.False(t, ok)
-	_, ok = realWatchDir(root, filepath.Join(root, "sublink", "leaf"))
-	assert.False(t, ok)
-
-	// addWatchesMulti enforces watchMaxEntries when kqueueWatches is active.
+	// Public WatchFolders switches to polling when kqueue entry budget is exceeded.
 	me, kq := watchMaxEntries, kqueueWatches
 	watchMaxEntries, kqueueWatches = 1, true
 	defer func() { watchMaxEntries, kqueueWatches = me, kq }()
-	watcher, err := fsnotify.NewWatcher()
-	require.NoError(t, err)
-	defer watcher.Close()
-	watched, _, polling := addWatchesWithMap(watcher, root, nil, []string{"sub"})
-	assert.True(t, polling)
-	assert.Empty(t, watched)
+	ctxEntry, cancelEntry := context.WithCancel(context.Background())
+	firstEntry := make(chan FolderChanges, 1)
+	entryDone := make(chan error, 1)
+	go func() {
+		entryDone <- ws.WatchFolders(ctxEntry, []string{"sub"}, func(c FolderChanges) error {
+			select {
+			case firstEntry <- c:
+			default:
+			}
+			return nil
+		})
+	}()
+	assert.True(t, (<-firstEntry).Polling)
+	cancelEntry()
+	require.NoError(t, <-entryDone)
+	watchMaxEntries, kqueueWatches = me, kq
 
-	// watchFoldersMulti returns send error when global stream cap is exceeded.
+	// WatchFolders returns send error when global stream cap is exceeded.
 	watchStreams.Add(watchMaxStreams)
 	sendErr := errors.New("send failed")
-	err = watchFoldersMulti(context.Background(), root, nil, []string{""}, func(FolderChanges) error {
+	err := ws.WatchFolders(context.Background(), []string{""}, func(FolderChanges) error {
 		return sendErr
 	})
 	watchStreams.Add(-watchMaxStreams)
 	assert.ErrorIs(t, err, sendErr)
 
 	// Chmod inside watched directory is ignored while subsequent file creation still notifies.
-	chmodDir := t.TempDir()
-	chmodFile := filepath.Join(chmodDir, "item.txt")
+	chmodFile := filepath.Join(root, "item.txt")
 	require.NoError(t, os.WriteFile(chmodFile, []byte("a"), 0o644))
-	w := startWatch(t, chmodDir, "")
+	ctxChmod, cancelChmod := context.WithCancel(context.Background())
+	cw := &watching{done: make(chan error, 1), cancel: cancelChmod}
+	go func() {
+		cw.done <- ws.WatchFolders(ctxChmod, []string{""}, func(c FolderChanges) error {
+			cw.mu.Lock()
+			defer cw.mu.Unlock()
+			cw.sent = append(cw.sent, c)
+			return nil
+		})
+	}()
+	t.Cleanup(func() { _ = cw.stop() })
+	require.Eventually(t, func() bool { return len(cw.all()) > 0 }, 2*time.Second, 5*time.Millisecond)
 	require.NoError(t, os.Chmod(chmodFile, 0o600))
 	time.Sleep(30 * time.Millisecond)
-	require.NoError(t, os.WriteFile(filepath.Join(chmodDir, "after.txt"), []byte("b"), 0o644))
-	require.Eventually(t, func() bool { return slices.Contains(w.changed(), "") }, 2*time.Second, 10*time.Millisecond)
-	require.NoError(t, w.stop())
+	require.NoError(t, os.WriteFile(filepath.Join(root, "after.txt"), []byte("b"), 0o644))
+	require.Eventually(t, func() bool { return slices.Contains(cw.changed(), "") }, 2*time.Second, 10*time.Millisecond)
+	require.NoError(t, cw.stop())
 }

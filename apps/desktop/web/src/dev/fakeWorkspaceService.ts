@@ -18,6 +18,7 @@ import { timestampFromDate } from "@bufbuild/protobuf/wkt";
 import { Code, ConnectError, type ServiceImpl } from "@connectrpc/connect";
 import { ErrorInfoSchema } from "../gen/blitz/v1/turn_pb";
 import { ExternalDirMode, ExternalDirScope, WorkspaceService, type ExternalDir } from "../gen/blitz/v1/workspace_pb";
+import { normalizeSlash, type ExternalRootInfo } from "../files/roots";
 import { personalityCheck, sessionSetting, setModelSetting, type ModelSettings } from "./fakeChecks";
 import { fakeAccepted, fakeModeNote, fakeModelInfo, fakeModelSettings, fakePersonality, fakePersonalityOf, searchSettingsOf } from "./fakeConfigData";
 import { fakeHealthHandlers } from "./fakeHealth";
@@ -31,17 +32,35 @@ import { fakeWorkspaceStudioHandlers } from "./fakeWorkspaceStudio";
 // The days the fake service has a log for (DeleteLogDay removes them).
 let fakeLogDays = ["2026-09-28", "2026-09-27"];
 
+/** Entry stored per workspace for fake external directory configuration. */
+export type FakeExternalDirEntry = Pick<ExternalDir, "path" | "mode" | "scope" | "active">;
+
+/** Options configuring a fake WorkspaceService instance. */
+export interface FakeWorkspaceServiceOptions {
+  externalDirs?: Map<string, FakeExternalDirEntry[]>;
+}
+
+function ensureExternalDirs(externalDirs: Map<string, FakeExternalDirEntry[]>, workspace: string): FakeExternalDirEntry[] {
+  let list = externalDirs.get(workspace);
+  if (!list) {
+    list = [{ path: "/opt/shared-docs", mode: ExternalDirMode.READ_ONLY, scope: ExternalDirScope.GLOBAL, active: true }];
+    externalDirs.set(workspace, list);
+  }
+  return list;
+}
+
+/** Resolves effective fake external roots for FileService from shared WorkspaceService state. */
+export function fakeExternalRootsFor(externalDirs: Map<string, FakeExternalDirEntry[]>, workspace: string): ExternalRootInfo[] {
+  return ensureExternalDirs(externalDirs, workspace).map((d) => ({
+    path: normalizeSlash(d.path),
+    readOnly: d.mode === ExternalDirMode.READ_ONLY,
+  }));
+}
+
 /** Returns the fake ConnectRPC handler implementation for WorkspaceService. */
-export function fakeWorkspaceService(): ServiceImpl<typeof WorkspaceService> {
-  const externalDirs = new Map<string, Pick<ExternalDir, "path" | "mode" | "scope" | "active">[]>();
-  const extDirsFor = (workspace: string) => {
-    let list = externalDirs.get(workspace);
-    if (!list) {
-      list = [{ path: "/opt/shared-docs", mode: ExternalDirMode.READ_ONLY, scope: ExternalDirScope.GLOBAL, active: true }];
-      externalDirs.set(workspace, list);
-    }
-    return list;
-  };
+export function fakeWorkspaceService(options: FakeWorkspaceServiceOptions = {}): ServiceImpl<typeof WorkspaceService> {
+  const externalDirs = options.externalDirs ?? new Map<string, FakeExternalDirEntry[]>();
+  const extDirsFor = (workspace: string) => ensureExternalDirs(externalDirs, workspace);
   const impl: Partial<ServiceImpl<typeof WorkspaceService>> = {
     ...fakeWorkspaceGitHandlers(),
     ...fakeWorkspaceStudioHandlers(),
