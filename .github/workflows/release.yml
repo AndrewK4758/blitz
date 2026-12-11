@@ -74,7 +74,7 @@ jobs:
       # uses the same tools as the original release.
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
-          cosign-release: v2.6.1
+          cosign-release: v3.1.6
       - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           syft-version: v1.52.0
@@ -93,10 +93,20 @@ jobs:
           bazel build --config=release --action_env=VSIX_VERSION="$version" //apps/vscode:vsix
           cp "$(bazel cquery --config=release --action_env=VSIX_VERSION="$version" --output=files //apps/vscode:vsix)" "dist/blitz_${version}_vscode.vsix"
           (cd dist && sha256sum blitz_* > checksums.txt)
-          # Sigstore's standard bundle (not cosign's older one), which
-          # `blitz update` and the desktop app check without cosign
-          # (pkg/selfupdate); cosign verify-blob reads either.
-          cosign sign-blob --yes --new-bundle-format --bundle dist/checksums.txt.sigstore.json dist/checksums.txt
+          # Sigstore's standard bundle with Rekor v2 + TSA (from TUF's
+          # signing_config_rekor_v2), which `blitz update` and the desktop
+          # app check without cosign (pkg/selfupdate).
+          cosign signing-config create --with-default-rekor-v2 --out "$RUNNER_TEMP/signing-config.json"
+          sign_blob() {
+            local file="$1"
+            for try in 1 2 3; do
+              cosign sign-blob --yes --signing-config "$RUNNER_TEMP/signing-config.json" --bundle "$file.sigstore.json" "$file" && return 0
+              [ "$try" = 3 ] && return 1
+              echo "cosign sign-blob failed for $file (try $try); retrying in $((try * 5))s" >&2
+              sleep $((try * 5))
+            done
+          }
+          sign_blob dist/checksums.txt
           # The install script (curl …/releases/latest/download/install.sh | sh),
           # which checks the archives against the signed checksums.
           cp release/install.sh dist/install.sh
@@ -105,12 +115,12 @@ jobs:
           # its own bundle, which the app's updater checks (pkg/selfupdate).
           bazel build --config=release //apps/electron/packaging:windows_zip
           cp "$(bazel cquery --config=release --output=files //apps/electron/packaging:windows_zip)" "dist/Blitz_${version}_windows_x64.zip"
-          cosign sign-blob --yes --new-bundle-format --bundle "dist/Blitz_${version}_windows_x64.zip.sigstore.json" "dist/Blitz_${version}_windows_x64.zip"
+          sign_blob "dist/Blitz_${version}_windows_x64.zip"
           # Its setup program (apps/electron/winsetup): the zip installed for
           # the person running it, without an administrator; signed alike.
           bazel build --config=release //apps/electron/packaging:windows_setup
           cp "$(bazel cquery --config=release --output=files //apps/electron/packaging:windows_setup)" "dist/Blitz_${version}_windows_x64_setup.exe"
-          cosign sign-blob --yes --new-bundle-format --bundle "dist/Blitz_${version}_windows_x64_setup.exe.sigstore.json" "dist/Blitz_${version}_windows_x64_setup.exe"
+          sign_blob "dist/Blitz_${version}_windows_x64_setup.exe"
       - name: Draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -166,7 +176,7 @@ jobs:
           cache-save: false
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
-          cosign-release: v2.6.1
+          cosign-release: v3.1.6
       # A throwaway keychain holding the Developer ID certificate, and the
       # App Store Connect API key for notarytool.
       - name: Signing keychain
@@ -292,10 +302,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          cosign signing-config create --with-default-rekor-v2 --out "$RUNNER_TEMP/signing-config.json"
           cd dist
           for f in *.dmg *.deb *.snap *.pkg.tar.zst *.tar.gz; do
             [ -e "$f" ] || continue
-            cosign sign-blob --yes --new-bundle-format --bundle "$f.sigstore.json" "$f"
+            for try in 1 2 3; do
+              cosign sign-blob --yes --signing-config "$RUNNER_TEMP/signing-config.json" --bundle "$f.sigstore.json" "$f" && break
+              [ "$try" = 3 ] && exit 1
+              echo "cosign sign-blob failed for $f (try $try); retrying in $((try * 5))s" >&2
+              sleep $((try * 5))
+            done
             gh release upload "$GITHUB_REF_NAME" "$f" "$f.sigstore.json" --clobber
           done
       - name: Remove the signing keychain
@@ -319,7 +335,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
-          cosign-release: v2.6.1
+          cosign-release: v3.1.6
       - name: The release's packages
         env:
           GH_TOKEN: ${{ github.token }}
@@ -389,7 +405,7 @@ jobs:
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         if: env.SNAPCRAFT_STORE_CREDENTIALS != ''
         with:
-          cosign-release: v2.6.1
+          cosign-release: v3.1.6
       - name: Upload
         if: env.SNAPCRAFT_STORE_CREDENTIALS != ''
         env:
