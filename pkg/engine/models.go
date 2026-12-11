@@ -60,7 +60,7 @@ func (w *Workspace) agentInfo(name string) api.AgentInfo {
 	info := api.AgentInfo{Name: name, Active: name == w.engine.ActiveAgent()}
 	if spec, ok := w.agents.Get(name); ok {
 		info.DisplayName, info.Description = spec.DisplayName, spec.Description
-		info.OrgLock = w.cfg.Org.LockOf(spec.Path)
+		info.OrgLock = w.settings().Org.LockOf(spec.Path)
 	}
 	if m, pinned := w.engine.AgentModel(name); pinned {
 		info.PinnedModel = m
@@ -70,7 +70,7 @@ func (w *Workspace) agentInfo(name string) api.AgentInfo {
 
 // Model returns the model the active agent runs on.
 func (w *Workspace) Model() api.ModelInfo {
-	return api.ModelInfo{Name: w.engine.ModelName(), Provider: w.cfg.LLM.Provider}
+	return api.ModelInfo{Name: w.engine.ModelName(), Provider: w.settings().LLM.Provider}
 }
 
 // SetModel switches every unpinned agent to ref (a name or "provider/model").

@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
 
 	"github.com/retail-cortex/blitz/pkg/config"
@@ -181,4 +182,56 @@ func TestPermissionModeFailClosedForExternalAndSymlinkAgents(t *testing.T) {
 		_, statErr := os.Stat(filepath.Join(f.cfg.Tools.WorkspaceDir, "made.txt"))
 		assert.Error(t, statErr, "both fail-closed paths must not loosen permissions")
 	})
+}
+
+func TestMayLoosenConcurrentOrgLookupRaceFree(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	policyDir := t.TempDir()
+	extDir := filepath.Join(t.TempDir(), "external-agents")
+	require.NoError(t, os.MkdirAll(extDir, 0o755))
+
+	var orgMu sync.RWMutex
+	liveOrg := config.OrgLayer{PolicyDir: policyDir}
+
+	f := newEngineWith(t, fixtureOpts{
+		cfg: func(cfg *config.Config) {
+			cfg.Blitz.AutoApprove, cfg.Blitz.PermissionMode = false, "default"
+			cfg.Sandbox.ReadOnlyPaths = []string{extDir}
+		},
+		opts: []Option{
+			WithOrgLookup(func() config.OrgLayer {
+				orgMu.RLock()
+				defer orgMu.RUnlock()
+				return liveOrg
+			}),
+		},
+	})
+	agentFile(t, f.eng, extDir, "ext-agent", "permission_mode: accept-edits")
+	orgAgents := filepath.Join(policyDir, "required", "agents")
+	agentFile(t, f.eng, orgAgents, "org-agent", "permission_mode: accept-edits")
+	require.NoError(t, f.eng.PinModel(context.Background(), "ext-agent", NewMockLLM("sub", textContent("ext-done"))))
+	require.NoError(t, f.eng.PinModel(context.Background(), "org-agent", NewMockLLM("sub", textContent("org-done"))))
+
+	var wg sync.WaitGroup
+	for g := range 4 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			ctx := context.WithValue(context.Background(), runStateKey{}, &runState{sessionID: "race", maxTurns: 10})
+			for range 12 {
+				orgMu.Lock()
+				if id%2 == 0 {
+					liveOrg.PolicyDir = policyDir
+				} else {
+					liveOrg.PolicyDir = ""
+				}
+				orgMu.Unlock()
+				_, _ = f.eng.InvokeSubagent(ctx, "ext-agent", "ping")
+			}
+		}(g)
+	}
+	wg.Wait()
 }

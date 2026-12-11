@@ -76,15 +76,29 @@ func (s *Skill) scanBundle() {
 	}
 	entries, _ := fs.ReadDir(s.fsys, s.root)
 	for _, e := range entries {
-		if !e.IsDir() && e.Name() != "SKILL.md" {
+		if !e.IsDir() && e.Type().IsRegular() && e.Name() != "SKILL.md" && !s.isBlockedBundlePath(e.Name()) {
 			s.Resources = append(s.Resources, e.Name())
 		}
 	}
 	refs := path.Join(s.root, ReferencesDir)
 	_ = fs.WalkDir(s.fsys, refs, func(p string, d fs.DirEntry, err error) error {
-		if err == nil && d.Type().IsRegular() {
-			s.References = append(s.References, ReferencesDir+"/"+strings.TrimPrefix(p, refs+"/"))
+		if err != nil {
+			return nil
 		}
+		if d.IsDir() {
+			if s.isConfinedGitDir(p) {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		rel := ReferencesDir + "/" + strings.TrimPrefix(p, refs+"/")
+		if s.isBlockedBundlePath(rel) {
+			return nil
+		}
+		s.References = append(s.References, rel)
 		return nil
 	})
 	s.Resources = append(s.Resources, s.References...)
@@ -97,7 +111,7 @@ func (s *Skill) scanBundle() {
 	var found []fs.DirEntry
 	bases := map[string]int{}
 	for _, e := range scripts {
-		if e.Type().IsRegular() && ScriptLanguageOf(e.Name()) != LanguageUnspecified {
+		if e.Type().IsRegular() && ScriptLanguageOf(e.Name()) != LanguageUnspecified && !s.isBlockedBundlePath(ScriptsDir+"/"+e.Name()) {
 			found = append(found, e)
 			bases[strings.TrimSuffix(e.Name(), path.Ext(e.Name()))]++
 		}
@@ -135,7 +149,10 @@ func (s *Skill) findPackageFiles() {
 	s.PackageFiles = nil
 	for _, kind := range []string{"python", "node"} {
 		for _, rel := range PackageFiles[kind] {
-			if _, err := fs.Stat(s.fsys, path.Join(s.root, rel)); err == nil {
+			if s.isBlockedBundlePath(rel) {
+				continue
+			}
+			if info, err := fs.Stat(s.fsys, path.Join(s.root, rel)); err == nil && info.Mode().IsRegular() {
 				s.PackageFiles = append(s.PackageFiles, rel)
 			}
 		}
@@ -170,6 +187,9 @@ func (s *Skill) addPackages() {
 // pyproject.toml's [project] dependencies.
 func (s *Skill) readPackageFiles() []string {
 	for _, rel := range PackageFiles["python"] {
+		if s.isBlockedBundlePath(rel) {
+			continue
+		}
 		data, err := fs.ReadFile(s.fsys, path.Join(s.root, rel))
 		if err != nil {
 			continue
@@ -202,6 +222,9 @@ func (s *Skill) readPackageFiles() []string {
 // readPackageJSON is package.json's dependencies, as name@version.
 func (s *Skill) readPackageJSON() []string {
 	for _, rel := range PackageFiles["node"] {
+		if s.isBlockedBundlePath(rel) {
+			continue
+		}
 		data, err := fs.ReadFile(s.fsys, path.Join(s.root, rel))
 		if err != nil {
 			continue

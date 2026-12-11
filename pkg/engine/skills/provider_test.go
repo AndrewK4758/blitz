@@ -634,4 +634,39 @@ func TestExternalSkillConfinementAndRefresh(t *testing.T) {
 	}))
 	_, okLinked := p2.Get("good-skill")
 	assert.True(t, okLinked)
+
+	// Confined external skill bundles exclude blocked/hidden/.git and symlinked
+	// references from both scanBundle metadata and ReadScript / ScriptPath.
+	bundleDir := filepath.Join(skillsRoot, "bundle-skill")
+	require.NoError(t, os.MkdirAll(filepath.Join(bundleDir, "references", ".git"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(bundleDir, "scripts"), 0o755))
+	writeMD(bundleDir, "bundle-skill", "Has references")
+	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "references", "ok.md"), []byte("safe ref\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "references", "secret.md"), []byte("blocked secret\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "references", ".env"), []byte("TOKEN=hidden\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "references", ".git", "config"), []byte("gitcfg\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "scripts", "run.sh"), []byte("#!/bin/sh\necho ok\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "scripts", "secret.sh"), []byte("#!/bin/sh\necho nope\n"), 0o644))
+	_ = os.Symlink(filepath.Join(outside, "ext-skill", "SKILL.md"), filepath.Join(bundleDir, "references", "escape.md"))
+
+	p3, err := NewProvider()
+	require.NoError(t, err)
+	p3.SetExternalOrigins([]ExternalOrigin{{Dir: extDir, Mode: "ro"}})
+	p3.SetBlocked(func(target string) bool {
+		baseName := filepath.Base(target)
+		return baseName == "secret.md" || baseName == ".env" || baseName == "secret.sh"
+	})
+	require.NoError(t, p3.DiscoverExternal([]string{skillsRoot}))
+	bs, ok := p3.Get("bundle-skill")
+	require.True(t, ok)
+	assert.Equal(t, []string{"references/ok.md"}, bs.References)
+	assert.Len(t, bs.Scripts, 1)
+	assert.Equal(t, "run", bs.Scripts[0].Name)
+	data, err := bs.ReadScript("references/ok.md")
+	require.NoError(t, err)
+	assert.Equal(t, "safe ref\n", string(data))
+	for _, forbidden := range []string{"references/secret.md", "references/.env", "references/.git/config", "references/escape.md", "scripts/secret.sh"} {
+		_, rerr := bs.ReadScript(forbidden)
+		assert.Error(t, rerr, "ReadScript must block %s", forbidden)
+	}
 }

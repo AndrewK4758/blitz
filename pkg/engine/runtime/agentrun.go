@@ -81,18 +81,26 @@ func (e *Engine) mayLoosen(spec *agents.AgentSpec) bool {
 		return false
 	}
 	allowedDirs := []string{config.ExpandHome(config.UserAgentsDir)}
-	if e.cfg != nil {
-		if d := e.cfg.Org.ItemDir(config.OrgRequired, "agents"); d != "" {
-			allowedDirs = append(allowedDirs, d)
-		}
-		if d := e.cfg.Org.ItemDir(config.OrgAvailable, "agents"); d != "" {
-			allowedDirs = append(allowedDirs, d)
-		}
-		if e.cfg.Org.PolicyDir != "" {
-			allowedDirs = append(allowedDirs, filepath.Join(e.cfg.Org.PolicyDir, "agents"))
-		}
-		allowedDirs = append(allowedDirs, e.cfg.PluginAgentDirs...)
+	var org config.OrgLayer
+	var hasOrg bool
+	switch {
+	case e.orgLookup != nil:
+		org, hasOrg = e.orgLookup(), true
+	case e.cfg != nil:
+		org, hasOrg = e.cfg.Org, true
 	}
+	if hasOrg {
+		if d := org.ItemDir(config.OrgRequired, "agents"); d != "" {
+			allowedDirs = append(allowedDirs, d)
+		}
+		if d := org.ItemDir(config.OrgAvailable, "agents"); d != "" {
+			allowedDirs = append(allowedDirs, d)
+		}
+		if org.PolicyDir != "" {
+			allowedDirs = append(allowedDirs, filepath.Join(org.PolicyDir, "agents"))
+		}
+	}
+	allowedDirs = append(allowedDirs, e.pluginAgentDirs...)
 	for _, dir := range allowedDirs {
 		if dir == "" {
 			continue

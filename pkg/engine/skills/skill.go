@@ -102,6 +102,11 @@ type Skill struct {
 	fsys    fs.FS  // the skill's files, for ContentHash
 	root    string // the skill's directory within fsys
 	hostDir string // the skill's directory on disk; "" for built-in skills
+
+	confined bool
+	extRoot  string
+	extReal  string
+	blocked  func(string) bool
 }
 
 // ParseSkillMD parses a SKILL.md document with YAML frontmatter.
@@ -342,8 +347,18 @@ func (s *Skill) ContentHash() (string, error) {
 		if err != nil {
 			return err
 		}
+		rel := strings.TrimPrefix(strings.TrimPrefix(p, s.root), "/")
+		if d.IsDir() {
+			if s.isConfinedGitDir(p) {
+				return fs.SkipDir
+			}
+			return nil
+		}
 		if !d.Type().IsRegular() {
 			return nil // directories, and symbolic links, which could point anywhere
+		}
+		if rel != "SKILL.md" && s.isBlockedBundlePath(rel) {
+			return nil
 		}
 		info, err := d.Info()
 		if err != nil {
@@ -357,7 +372,6 @@ func (s *Skill) ContentHash() (string, error) {
 			return err
 		}
 		defer f.Close()
-		rel := strings.TrimPrefix(strings.TrimPrefix(p, s.root), "/")
 		fmt.Fprintf(h, "%s\x00%d\x00", rel, info.Size())
 		_, err = io.Copy(h, f)
 		return err
@@ -382,12 +396,15 @@ func (s *Skill) ScriptPath(rel string) (string, error) {
 	if !inBundle(rel) {
 		return "", fmt.Errorf("%w: %q is outside the skill's directory", ErrBadPath, rel)
 	}
+	if s.isBlockedBundlePath(rel) {
+		return "", fmt.Errorf("%w: %q is blocked", ErrBadPath, rel)
+	}
 	root, err := os.OpenRoot(s.hostDir)
 	if err != nil {
 		return "", err
 	}
 	defer root.Close()
-	info, err := root.Stat(rel)
+	info, err := root.Stat(filepath.FromSlash(path.Clean(rel)))
 	if err != nil {
 		return "", err
 	}

@@ -493,6 +493,7 @@ func Open(ctx context.Context, cfg *config.Config, o Options) (*Workspace, error
 		runtime.WithNotice(o.Warn),
 		runtime.WithTaskDone(w.taskEnded),
 		runtime.WithProjectTrusted(w.project.Loaded || w.forRunTrust),
+		runtime.WithOrgLookup(func() config.OrgLayer { return w.settings().Org }),
 		runtime.WithSecrets(w.expandSecrets),
 		runtime.WithGuard(guard{w}), // guardrails at every step (spec_041_gates)
 		runtime.WithTierBuilder(func(ctx context.Context, ref string) (model.LLM, error) {

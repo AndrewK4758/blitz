@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/retail-cortex/blitz/pkg/api"
+	"github.com/retail-cortex/blitz/pkg/config"
 	"github.com/retail-cortex/blitz/pkg/engine/optimizer"
 	"github.com/retail-cortex/blitz/pkg/engine/tiers"
 	"github.com/retail-cortex/blitz/pkg/engine/tools"
@@ -72,6 +73,11 @@ func WithUsageStore(s UsageStore) Option { return func(e *Engine) { e.usageStore
 // permission mode (spec_032_background_agents BGA-50).
 func WithProjectTrusted(trusted bool) Option {
 	return func(e *Engine) { e.projectTrusted.Store(trusted) }
+}
+
+// WithOrgLookup provides a synchronized reader for the workspace's live OrgLayer.
+func WithOrgLookup(fn func() config.OrgLayer) Option {
+	return func(e *Engine) { e.orgLookup = fn }
 }
 
 // WithNotice sets where the engine reports events the user should know

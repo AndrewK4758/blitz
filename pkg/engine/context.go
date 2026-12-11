@@ -125,7 +125,7 @@ func (w *Workspace) ReloadMemory(ctx context.Context) ([]string, error) {
 func (w *Workspace) reloadMemory(ctx context.Context) ([]string, error) {
 	w.loadMemory()
 	w.engine.SetScopedRules(w.memory.Rules)
-	if err := w.engine.SetInstructions(ctx, w.instructions()); err != nil {
+	if err := w.engine.SetInstructions(ctx, w.instructionsWith(w.memory)); err != nil {
 		return nil, err
 	}
 	var paths []string

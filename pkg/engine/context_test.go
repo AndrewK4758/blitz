@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -305,4 +306,108 @@ func TestWorkspaceInstructionsDisclosesExternalDirectories(t *testing.T) {
 	assert.Contains(t, inst, "<external-directories>")
 	assert.Contains(t, inst, fmt.Sprintf(`<directory path=%q mode="rw" />`, rwDir))
 	assert.Contains(t, inst, fmt.Sprintf(`<directory path=%q mode="ro" />`, roDir))
+}
+
+func TestConcurrentReloadVsLocaleModelsPermissionsRaceFree(t *testing.T) {
+	defer i18n.SetCurrent(nil)
+	base := evalTempRoot(t)
+	home := filepath.Join(base, "home")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("MODENV_PREFIX", "")
+
+	primary := filepath.Join(base, "primary")
+	extDir := filepath.Join(base, "ext")
+	require.NoError(t, os.MkdirAll(primary, 0o755))
+	writeTestFile(t, extDir, ".agents/AGENTS.md", "External instructions.\n")
+	writeTestFile(t, extDir, ".agents/rules/ext.md", "External rule.\n")
+
+	cfgDir := filepath.Join(home, ".blitz")
+	_, _, err := config.AddExternalDirWithContext(cfgDir, primary, extDir, config.ModeReadOnly, true)
+	require.NoError(t, err)
+
+	w, _ := openWorkspaceInDir(t, home, primary, func(c *config.Config) {
+		c.Dir = cfgDir
+		c.Org.Policy.Tools.Off = []string{"web_search"}
+	}, Options{})
+
+	var wg sync.WaitGroup
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		for range 12 {
+			_, _ = w.ReloadExternalContext(context.Background())
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := range 12 {
+			next := config.DefaultConfig()
+			next.Org.Policy.Tools.Off = []string{"web_search"}
+			if i%2 == 1 {
+				next.LLM.Provider = "openai"
+			}
+			_ = w.ReloadMCP(context.Background(), next)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := range 12 {
+			lang := "en"
+			if i%2 == 1 {
+				lang = "es"
+			}
+			_, _ = w.SetLocale(context.Background(), lang)
+			_ = w.instructions()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 12 {
+			_ = w.ActiveAgent()
+			_ = w.Model()
+			_, _ = w.RemovePermissionRuleOf("web_fetch", "", api.ScopeSession)
+		}
+	}()
+	wg.Wait()
+}
+
+func TestExternalSkillReadSkillFileConfinement(t *testing.T) {
+	extDir := evalTempRoot(t)
+	writeTestFile(t, extDir, ".agents/skills/ref-skill/SKILL.md", "---\nname: ref-skill\ndescription: External skill with references\n---\nUse references carefully.\n")
+	writeTestFile(t, extDir, ".agents/skills/ref-skill/references/ok.md", "SAFE_REFERENCE_CONTENT\n")
+	writeTestFile(t, extDir, ".agents/skills/ref-skill/references/secret.md", "BLOCKED_SECRET_CONTENT\n")
+	writeTestFile(t, extDir, ".agents/skills/ref-skill/references/.env", "API_KEY=HIDDEN_ENV\n")
+	writeTestFile(t, extDir, ".agents/skills/ref-skill/references/.git/config", "[core]\n\trepositoryformatversion = 0\n")
+
+	w, _ := openTestWith(t, func(c *config.Config) {
+		c.Sandbox.ReadOnlyPaths = []string{extDir}
+		c.Sandbox.BlockedPaths = append(c.Sandbox.BlockedPaths, "**/secret.md")
+	},
+		toolCall("read_skill_file", map[string]any{"skill_name": "ref-skill", "path": "references/ok.md"}),
+		toolCall("read_skill_file", map[string]any{"skill_name": "ref-skill", "path": "references/secret.md"}),
+		toolCall("read_skill_file", map[string]any{"skill_name": "ref-skill", "path": "references/.env"}),
+		toolCall("read_skill_file", map[string]any{"skill_name": "ref-skill", "path": "references/.git/config"}),
+		text("done"),
+	)
+
+	sk, ok := w.Skills().Get("ref-skill")
+	require.True(t, ok)
+	assert.Equal(t, []string{"references/ok.md"}, sk.References)
+
+	sid := newSession(t, w).ID
+	var results []api.ToolResult
+	_, err := w.Run(context.Background(), sid, api.Turn{Text: "read skill files"}, func(ev api.Event) {
+		if ev.ToolResult != nil && ev.ToolResult.Name == "read_skill_file" {
+			results = append(results, *ev.ToolResult)
+		}
+	})
+	require.NoError(t, err)
+	require.Len(t, results, 4)
+	assert.Equal(t, "SAFE_REFERENCE_CONTENT\n", results[0].Result["content"])
+	assert.Empty(t, results[0].Result["error"])
+	for _, blockedRes := range results[1:] {
+		assert.Empty(t, blockedRes.Result["content"])
+		assert.NotEmpty(t, blockedRes.Result["error"], "restricted external skill file must fail closed")
+	}
 }

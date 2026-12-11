@@ -146,3 +146,74 @@ func walkConfinedSkillFiles(extRoot, extReal, subRel string, blocked func(string
 		return nil
 	})
 }
+
+func (s *Skill) isConfinedGitDir(fsPath string) bool {
+	if s == nil || !s.confined {
+		return false
+	}
+	rel := strings.TrimPrefix(strings.TrimPrefix(fsPath, s.root), "/")
+	return strings.EqualFold(path.Base(fsPath), ".git") || config.HasGitPathComponent(rel)
+}
+
+func (s *Skill) isBlockedBundlePath(rel string) bool {
+	if s == nil || !s.confined || s.hostDir == "" {
+		return false
+	}
+	if strings.Contains(rel, "\\") || path.IsAbs(rel) {
+		return true
+	}
+	cleanRel := path.Clean(strings.TrimSpace(rel))
+	if cleanRel == "." || cleanRel == ".." || strings.HasPrefix(cleanRel, "../") {
+		return true
+	}
+	if config.HasGitPathComponent(cleanRel) {
+		return true
+	}
+	abs := filepath.Join(s.hostDir, filepath.FromSlash(cleanRel))
+	if s.pathTreeBlocked(abs, s.hostDir) {
+		return true
+	}
+	real, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return true
+	}
+	hostReal := config.EvalPathOrClean(s.hostDir)
+	realHostRel, okHost := config.RelWithinRoot(hostReal, real)
+	extReal := s.extReal
+	if extReal == "" && s.extRoot != "" {
+		extReal = config.EvalPathOrClean(s.extRoot)
+	}
+	okExt := true
+	realExtRel := ""
+	if extReal != "" {
+		realExtRel, okExt = config.RelWithinRoot(extReal, real)
+	}
+	if !okHost || !okExt || config.HasGitPathComponent(filepath.ToSlash(realHostRel)) || config.HasGitPathComponent(filepath.ToSlash(realExtRel)) {
+		return true
+	}
+	return s.pathTreeBlocked(real, hostReal)
+}
+
+func (s *Skill) pathTreeBlocked(target, stopRoot string) bool {
+	if s.blocked == nil {
+		return false
+	}
+	if s.blocked(target) {
+		return true
+	}
+	stopClean := filepath.Clean(stopRoot)
+	for dir := filepath.Dir(target); ; dir = filepath.Dir(dir) {
+		relDir, ok := config.RelWithinRoot(stopClean, dir)
+		if !ok || relDir == "." {
+			break
+		}
+		if s.blocked(dir) {
+			return true
+		}
+		next := filepath.Dir(dir)
+		if next == dir {
+			break
+		}
+	}
+	return false
+}

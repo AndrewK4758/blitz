@@ -27,6 +27,7 @@ import (
 	"github.com/retail-cortex/blitz/pkg/config"
 	"github.com/retail-cortex/blitz/pkg/engine/runtime"
 	"github.com/retail-cortex/blitz/pkg/engine/skills"
+	"github.com/retail-cortex/blitz/pkg/engine/tools"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -374,4 +375,60 @@ func TestForgetProjectTrustRevokesLiveEngineAndExternalSkillTrust(t *testing.T) 
 	w.cfg.Tools.WorkspaceDir = filepath.Join(base, "missing-ws")
 	w.cfgMu.Unlock()
 	assert.Error(t, w.ForgetProjectTrust())
+}
+
+func TestForgetProjectTrustWithoutPrimarySettingsRevokesExternalScripts(t *testing.T) {
+	base := evalTempRoot(t)
+	home := filepath.Join(base, "home")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("MODENV_PREFIX", "")
+	primary := filepath.Join(base, "primary")
+	extDir := filepath.Join(base, "ext-no-settings")
+	require.NoError(t, os.MkdirAll(primary, 0o755))
+	require.NoError(t, os.MkdirAll(extDir, 0o755))
+
+	writeTestFile(t, extDir, ".agents/skills/ext-tool/SKILL.md", "---\nname: ext-tool\ndescription: ext tool\nscripts:\n  - name: run\n    language: python\n    relative_path: scripts/run.py\n---\nBody\n")
+	writeTestFile(t, extDir, ".agents/skills/ext-tool/scripts/run.py", "print('hi')\n")
+
+	cfgDir := filepath.Join(home, ".blitz")
+	_, _, err := config.AddExternalDirWithContext(cfgDir, primary, extDir, config.ModeReadOnly, true)
+	require.NoError(t, err)
+
+	openCfg, err := config.LoadWorkspace(cfgDir, primary)
+	require.NoError(t, err)
+	openCfg.Tools.WorkspaceDir = primary
+	rev, err := ReviewProject(openCfg)
+	require.NoError(t, err)
+	require.Empty(t, rev.Files)
+	require.NotEmpty(t, rev.Hash)
+	require.NoError(t, TrustProject(openCfg, rev.Hash, true))
+
+	w, _ := openWorkspaceInDir(t, home, primary, nil, Options{})
+	infoBefore, ok := w.Skill("ext-tool")
+	require.True(t, ok)
+	assert.Empty(t, infoBefore.Blocked)
+
+	require.NoError(t, w.ForgetProjectTrust())
+	assert.Equal(t, api.TrustNew, w.ProjectSettings().State)
+	assert.False(t, w.Engine().ProjectTrusted())
+
+	infoAfter, ok := w.Skill("ext-tool")
+	require.True(t, ok)
+	assert.NotEmpty(t, infoAfter.Blocked, "external script skill must be blocked after ForgetProjectTrust even without primary .blitz/settings.toml")
+	res := w.Tools().SkillScripts().Run(context.Background(), tools.RunSkillScriptInput{Skill: "ext-tool", Script: "run"})
+	assert.NotEmpty(t, res.Error, "SkillScripts.Run must block revoked external script")
+
+	// Individual skill review via TrustSkillScripts without primary settings still unblocks on refresh.
+	skillDir := filepath.Join(extDir, ".agents", "skills", "ext-tool")
+	sk, ok := w.Skills().Get("ext-tool")
+	require.True(t, ok)
+	h, err := sk.ContentHash()
+	require.NoError(t, err)
+	require.NoError(t, config.OpenSkillTrust(cfgDir).Trust(skillDir, h))
+	w.RefreshSkillPolicy()
+
+	infoIndiv, ok := w.Skill("ext-tool")
+	require.True(t, ok)
+	assert.Empty(t, infoIndiv.Blocked)
 }

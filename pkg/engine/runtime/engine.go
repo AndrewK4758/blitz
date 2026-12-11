@@ -241,6 +241,10 @@ type Engine struct {
 	compactAt int
 	// projectTrusted means the project's agents may loosen the mode.
 	projectTrusted atomic.Bool
+	// orgLookup reads the live OrgLayer under the workspace config lock so
+	// concurrent ReloadMCP calls never race with mayLoosen.
+	orgLookup       func() config.OrgLayer
+	pluginAgentDirs []string
 	// reviewModel reviews actions in the auto mode (nil: e.llm).
 	reviewModel model.LLM
 	agentReg    *agents.Registry
@@ -389,20 +393,21 @@ func NewEngine(
 		SetLearnedStore(modelfacts.Open(modelfacts.Path(config.Dir())))
 	}
 	e := &Engine{
-		agency:    cfg.Blitz.AgencyLevel,
-		cfg:       cfg,
-		agentReg:  agentReg,
-		skillProv: skillProv,
-		toolReg:   toolReg,
-		usage:     NewUsageTracker(cfg.Pricing),
-		sessions:  session.InMemoryService(),
-		artifacts: artifact.InMemoryService(),
-		memories:  memory.InMemoryService(),
-		media:     &mediaSource{store: toolReg.Images()},
-		active:    cfg.Blitz.DefaultAgent,
-		settings:  map[string]config.ModelSettings{},
-		tasks:     newTaskManager(),
-		now:       time.Now,
+		agency:          cfg.Blitz.AgencyLevel,
+		cfg:             cfg,
+		pluginAgentDirs: slices.Clone(cfg.PluginAgentDirs),
+		agentReg:        agentReg,
+		skillProv:       skillProv,
+		toolReg:         toolReg,
+		usage:           NewUsageTracker(cfg.Pricing),
+		sessions:        session.InMemoryService(),
+		artifacts:       artifact.InMemoryService(),
+		memories:        memory.InMemoryService(),
+		media:           &mediaSource{store: toolReg.Images()},
+		active:          cfg.Blitz.DefaultAgent,
+		settings:        map[string]config.ModelSettings{},
+		tasks:           newTaskManager(),
+		now:             time.Now,
 	}
 	if cfg.Enterprise.URL != "" {
 		e.usage.SetCatalogPrices(catalogPrices(cfg))

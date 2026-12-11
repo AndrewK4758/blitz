@@ -206,8 +206,15 @@ func (w *Workspace) loadPlugins(cfg *config.Config, ws *tools.Workspace, warn fu
 // instructions are the extra system instructions: project memory plus, for
 // non-English locales, which language to reply in.
 func (w *Workspace) instructions() string {
-	s := memory.Render(w.memory.Docs, len(w.memory.Rules) > 0)
-	if w.cfg.Memory.AutoOn() {
+	w.memoryMu.Lock()
+	mem := w.memory
+	w.memoryMu.Unlock()
+	return w.instructionsWith(mem)
+}
+
+func (w *Workspace) instructionsWith(mem memory.Loaded) string {
+	s := memory.Render(mem.Docs, len(mem.Rules) > 0)
+	if w.settings().Memory.AutoOn() {
 		if notes, err := memory.Notes(memory.NotesDir(w.Dir())); err == nil {
 			s += memory.RenderNotes(notes)
 		}
@@ -215,7 +222,7 @@ func (w *Workspace) instructions() string {
 	s += w.styleText()
 	s += harnessFolders(w.Dir())
 	if states := w.contextExternalDirs(); len(states) > 0 {
-		if block := config.FormatExternalDirsSummary(states, w.externalCapabilitiesSummary(states)); block != "" {
+		if block := config.FormatExternalDirsSummary(states, w.externalCapabilitiesSummary(states, mem)); block != "" {
 			s += "\n\n" + block
 		}
 	}

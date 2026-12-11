@@ -211,7 +211,7 @@ func (w *Workspace) memoryOptions() memory.Options {
 	}
 }
 
-func (w *Workspace) externalCapabilitiesSummary(states []config.ExternalDirState) map[string]config.ExternalCapabilitiesSummary {
+func (w *Workspace) externalCapabilitiesSummary(states []config.ExternalDirState, mem memory.Loaded) map[string]config.ExternalCapabilitiesSummary {
 	type extEntry struct {
 		state config.ExternalDirState
 		key   string
@@ -293,7 +293,7 @@ func (w *Workspace) externalCapabilitiesSummary(states []config.ExternalDirState
 			}
 		}
 	}
-	for _, d := range w.memory.Docs {
+	for _, d := range mem.Docs {
 		if d.OriginRoot == "" {
 			continue
 		}
@@ -304,7 +304,7 @@ func (w *Workspace) externalCapabilitiesSummary(states []config.ExternalDirState
 		}
 	}
 	seenRules := map[string]bool{}
-	for _, r := range w.memory.Rules {
+	for _, r := range mem.Rules {
 		if r.Path == "" || seenRules[r.Path] {
 			continue
 		}

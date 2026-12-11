@@ -383,7 +383,7 @@ func (p *Provider) External() int {
 // discover adds the skills in dirs; p.mu is held.
 func (p *Provider) discover(dirs []string) error {
 	var errs []error
-	addSkill := func(path string, data []byte, locked bool) {
+	addSkill := func(path string, data []byte, locked, confined bool, extRoot, extReal string) {
 		skill, err := ParseSkillMD(data, path)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", path, err))
@@ -410,6 +410,9 @@ func (p *Provider) discover(dirs []string) error {
 		skillDir := filepath.Dir(path)
 		skill.fsys, skill.root, skill.hostDir = os.DirFS(skillDir), ".", skillDir
 		skill.OriginRoot, skill.Mode = matchExternalOrigin(p.origins, skillDir)
+		if confined {
+			skill.confined, skill.extRoot, skill.extReal, skill.blocked = true, extRoot, extReal, p.blocked
+		}
 		skill.scanBundle()
 		p.skills[skill.Name] = skill
 	}
@@ -419,7 +422,7 @@ func (p *Provider) discover(dirs []string) error {
 		locked := p.locked[dir] || p.locked[expandedDir]
 		if extRoot, extReal, subRel, ok := p.matchOriginLocked(expandedDir); ok {
 			if err := walkConfinedSkillFiles(extRoot, extReal, subRel, p.blocked, true, func(path string, _ fs.FileInfo, data []byte) {
-				addSkill(path, data, locked)
+				addSkill(path, data, locked, true, extRoot, extReal)
 			}); err != nil {
 				errs = append(errs, err)
 			}
@@ -439,7 +442,7 @@ func (p *Provider) discover(dirs []string) error {
 				errs = append(errs, err)
 				return
 			}
-			addSkill(path, data, locked)
+			addSkill(path, data, locked, false, "", "")
 		}); err != nil {
 			errs = append(errs, err)
 		}

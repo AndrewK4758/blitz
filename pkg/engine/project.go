@@ -95,6 +95,29 @@ func trustProjectSkills(cfg *config.Config, sk *skills.Provider, states []config
 	}
 }
 
+// forgetProjectSkills forgets review records for the workspace's project and
+// context-enabled external script skills so revoking project trust also revokes
+// script execution even when no primary .blitz/settings.toml file exists.
+func forgetProjectSkills(cfg *config.Config, sk *skills.Provider, dir string, states []config.ExternalDirState) {
+	if cfg == nil || sk == nil || dir == "" {
+		return
+	}
+	store := skillTrust(cfg)
+	for _, s := range projectSkillsWithScripts(sk, dir, states) {
+		host := s.HostDir()
+		if host == "" {
+			continue
+		}
+		_ = store.Forget(host)
+		if real := config.EvalPathOrClean(host); real != "" && real != host {
+			_ = store.Forget(real)
+		}
+		if can, err := config.CanonicalWorkspace(host); err == nil && can != "" && can != host {
+			_ = store.Forget(can)
+		}
+	}
+}
+
 // ForgetProjectTrust removes the decision for cfg's workspace, so it's
 // asked again.
 func ForgetProjectTrust(cfg *config.Config) error {
@@ -102,7 +125,15 @@ func ForgetProjectTrust(cfg *config.Config) error {
 	if err != nil {
 		return err
 	}
-	return trustStore(cfg).Forget(dir)
+	if err := trustStore(cfg).Forget(dir); err != nil {
+		return err
+	}
+	if sk, err := skills.NewProvider(); err == nil {
+		states := config.StatesFromEntries(config.ResolveExternalContext(cfg))
+		configureExternalSkillProvider(cfg, sk, states)
+		forgetProjectSkills(cfg, sk, dir, states)
+	}
+	return nil
 }
 
 // reviewProject is ReviewProject with the workspace's skills loaded: the
@@ -362,8 +393,12 @@ func (w *Workspace) TrustProject(hash string, trusted bool) error {
 // ForgetProjectTrust forgets the decision about the workspace's project
 // settings: they wait for trust again.
 func (w *Workspace) ForgetProjectTrust() error {
-	if err := ForgetProjectTrust(w.settings()); err != nil {
+	cfg := w.settings()
+	if err := ForgetProjectTrust(cfg); err != nil {
 		return err
+	}
+	if dir, err := config.CanonicalWorkspace(cfg.Tools.WorkspaceDir); err == nil && w.skills != nil {
+		forgetProjectSkills(cfg, w.skills, dir, w.contextExternalDirs())
 	}
 	w.syncLiveProjectTrust()
 	return nil

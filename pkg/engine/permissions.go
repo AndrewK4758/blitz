@@ -112,7 +112,7 @@ func (w *Workspace) RemovePermissionRuleOf(rule, effect string, save api.Scope) 
 	}
 	// The organization's tools.off are merged into the deny rules: removing
 	// one would switch an org-disabled tool back on (N26 engine-top-2#3).
-	for _, off := range w.cfg.Org.Policy.Tools.Off {
+	for _, off := range w.settings().Org.Policy.Tools.Off {
 		if effect != "" && tools.Effect(effect) != tools.EffectDeny {
 			break
 		}
