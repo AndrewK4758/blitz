@@ -49,8 +49,8 @@ func (w *Workspace) ProjectRulesDir() string { return filepath.Join(w.Dir(), ".a
 
 // ruleDirs are the folders rules are read from: the organization's locked
 // ones, the workspace's rule folders (.blitz/rules, .agents/rules,
-// .claude/rules), the global one, then the organization's defaults; a
-// name in an earlier folder wins.
+// .claude/rules), the global one, context-enabled external directories,
+// then the organization's defaults; a name in an earlier folder wins.
 func (w *Workspace) ruleDirs() []string {
 	var out []string
 	for _, rd := range w.cfg.Memory.RuleDirs {

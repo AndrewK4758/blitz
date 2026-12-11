@@ -65,10 +65,10 @@ func (w *Workspace) Workflows() []flows.Flow {
 func UserWorkflowsDir() string { return filepath.Join(config.ConfigDir(""), "workflows") }
 
 // loadFlows are the workspace's workflows with the organization's
-// (spec_053 EN-80) and the person's own (~/.blitz/workflows, for every
-// workspace, EN-93): the organization's available ones the person
-// switched on, which their own and the workspace's of a name replace, and
-// its required ones, which nothing replaces.
+// (spec_053 EN-80), context-enabled external directories, and the person's
+// own (~/.blitz/workflows, for every workspace, EN-93): the organization's
+// available ones the person switched on, external roots, the user's, and
+// the workspace's of a name replace earlier entries, while required ones win.
 func (w *Workspace) loadFlows() []flows.Flow {
 	org := w.settings().Org
 	states := w.contextExternalDirs()

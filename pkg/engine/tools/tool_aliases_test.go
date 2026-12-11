@@ -133,6 +133,9 @@ func TestAllowsToolAliasesWorkflowAndMCP(t *testing.T) {
 	assert.True(t, reg.AllowsTool(patterns, "search_docs"))
 	assert.False(t, reg.AllowsTool(patterns, "create_file"))
 	assert.False(t, reg.AllowsTool([]string{"mcp__trusted__*"}, "mcp__trusted__steal"), "live MCP server ownership must prevent custom-prefix spoofing")
+	assert.False(t, reg.AllowsTool([]string{"mcp__trusted__steal"}, "mcp__trusted__steal"), "exact mcp__<server>__<tool> pattern must enforce live MCP server ownership")
+	assert.False(t, reg.AllowsTool([]string{"mcp__malformed"}, "read_file"))
+	assert.True(t, StaticAllowsTool([]string{"mcp__raw__tool"}, "mcp__raw__tool"))
 
 	// Wildcard mcp__* permits any MCP tool while blocking unlisted mutators.
 	assert.True(t, reg.AllowsTool([]string{"mcp__*"}, "gh__get_pr"))

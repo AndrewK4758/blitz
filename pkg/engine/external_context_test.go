@@ -259,15 +259,18 @@ func TestExternalLoadersSymlinkAndBlockedPathsConfinement(t *testing.T) {
 
 	writeTestFile(t, extDir, ".agents/rules/good-rule.md", "---\nwhen: before_agent\n---\nSafe rule\n")
 	writeTestFile(t, extDir, ".agents/rules/nested/sub-rule.md", "---\nwhen: after_agent\n---\nNested after rule\n")
+	writeTestFile(t, extDir, ".agents/rules/.git/hooks.md", "---\nwhen: before_agent\n---\nGIT_SECRET\n")
 	writeTestFile(t, extDir, ".agents/rules/blocked-rule.md", "---\nwhen: before_agent\n---\nBLOCKED_RULE\n")
 	writeTestFile(t, extDir, ".blitz/commands/good-cmd.md", "---\ndescription: Safe cmd\n---\nSafe command\n")
 	writeTestFile(t, extDir, ".blitz/commands/ns/sub-cmd.md", "---\ndescription: Nested cmd\n---\nNested command\n")
+	writeTestFile(t, extDir, ".blitz/commands/bad!name.md", "---\ndescription: Bad cmd\n---\nBad\n")
 	writeTestFile(t, extDir, ".blitz/commands/blocked-cmd.md", "---\ndescription: Blocked cmd\n---\nBLOCKED_CMD\n")
 	writeTestFile(t, extDir, ".agents/workflows/good-flow.flow.yaml", "description: Safe flow\nnodes:\n  - id: start\n    type: accumulate\n")
 	writeTestFile(t, extDir, ".agents/workflows/blocked-flow.flow.yaml", "description: Blocked flow\nnodes:\n  - id: start\n    type: accumulate\n")
 	writeTestFile(t, extDir, ".agents/guardrails/good-guard.md", "---\nstage: tool_action\naction: warn\n---\nSafe guard\n")
 	writeTestFile(t, extDir, ".agents/guardrails/blocked-guard.md", "---\nstage: tool_action\naction: warn\n---\nBLOCKED_GUARD\n")
 
+	_ = os.Symlink(filepath.Join(extDir, ".agents", "rules"), filepath.Join(extDir, ".agents", "rules", "loop"))
 	_ = os.Symlink(filepath.Join(outside, "secret-rule.md"), filepath.Join(extDir, ".agents", "rules", "escape-rule.md"))
 	_ = os.Symlink(filepath.Join(outside, "secret-cmd.md"), filepath.Join(extDir, ".blitz", "commands", "escape-cmd.md"))
 	_ = os.Symlink(filepath.Join(outside, "secret.flow.yaml"), filepath.Join(extDir, ".agents", "workflows", "escape.flow.yaml"))
@@ -286,6 +289,7 @@ func TestExternalLoadersSymlinkAndBlockedPathsConfinement(t *testing.T) {
 	}
 	assert.Contains(t, ruleNames, "good-rule")
 	assert.Contains(t, ruleNames, "nested/sub-rule")
+	assert.NotContains(t, ruleNames, ".git/hooks")
 	assert.NotContains(t, ruleNames, "blocked-rule")
 	assert.NotContains(t, ruleNames, "escape-rule")
 
@@ -295,6 +299,7 @@ func TestExternalLoadersSymlinkAndBlockedPathsConfinement(t *testing.T) {
 	}
 	assert.Contains(t, cmdNames, "good-cmd")
 	assert.Contains(t, cmdNames, "ns:sub-cmd")
+	assert.NotContains(t, cmdNames, "bad!name")
 	assert.NotContains(t, cmdNames, "blocked-cmd")
 	assert.NotContains(t, cmdNames, "escape-cmd")
 
