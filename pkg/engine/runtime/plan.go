@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/retail-cortex/blitz/pkg/api"
+	"github.com/retail-cortex/blitz/pkg/engine/tools"
 )
 
 // planReadOnlyTools may run in plan mode: they read, search or ask, and
@@ -115,41 +116,22 @@ func CarryOutPrompt(planFile string) string {
 	return s
 }
 
-// toolAliases maps Claude Code's tool names, as written in commands'
-// allowed-tools, to Blitz's.
-var toolAliases = map[string][]string{
-	"bash":         {"run_shell_command", "manage_background_process"},
-	"read":         {"read_file", "view_image", "view_document", "view_media"},
-	"edit":         {"replace_in_file", "delete_snippet", "apply_patch"},
-	"multiedit":    {"replace_in_file", "apply_patch"},
-	"write":        {"create_file"},
-	"grep":         {"grep"},
-	"glob":         {"glob"},
-	"ls":           {"list_files"},
-	"webfetch":     {"web_fetch"},
-	"websearch":    {"web_search"},
-	"task":         {"invoke_agent", "list_agents"},
-	"agent":        {"invoke_agent", "list_agents"},
-	"notebookedit": {"notebook_edit"},
-}
-
-// WithAllowedTools limits the run to the named tools (Blitz's names, or
-// Claude Code's such as Bash or Read; "Bash(git *)" counts as Bash): any
-// other tool is refused. Nil means no limit; empty, no tools.
+// WithAllowedTools limits the run to the named tools (Blitz's names, Claude
+// Code or Antigravity aliases, or mcp__* patterns): any other non-workflow tool
+// is refused. Nil means no limit; empty non-nil means no tools.
 func WithAllowedTools(names []string) ExecOption {
 	return func(s *runState) {
 		if names == nil {
 			return
 		}
 		s.allowed = map[string]bool{}
+		s.allowedPatterns = slices.Clone(names)
+		if s.allowedPatterns == nil {
+			s.allowedPatterns = []string{}
+		}
 		for _, n := range names {
-			if i := strings.IndexByte(n, '('); i >= 0 {
-				n = n[:i]
-			}
-			n = strings.TrimSpace(n)
-			s.allowed[n] = true
-			for _, alias := range toolAliases[strings.ToLower(n)] {
-				s.allowed[alias] = true
+			for _, resolved := range tools.ResolveToolAliases(n) {
+				s.allowed[resolved] = true
 			}
 		}
 	}
@@ -157,17 +139,49 @@ func WithAllowedTools(names []string) ExecOption {
 
 // allowedRefusal returns the tool result for a tool outside the run's
 // allowed tools, or nil.
-func allowedRefusal(st *runState, toolName string) map[string]any {
-	if st == nil || st.allowed == nil || st.allowed[toolName] {
+func allowedRefusal(st *runState, toolName string, reg ...*tools.Registry) map[string]any {
+	if st == nil || (st.allowed == nil && st.allowedPatterns == nil) {
 		return nil
 	}
-	names := make([]string, 0, len(st.allowed))
-	for n := range st.allowed {
-		names = append(names, n)
+	var live *tools.Registry
+	if len(reg) > 0 {
+		live = reg[0]
 	}
-	slices.Sort(names)
+	patterns := st.allowedPatterns
+	if patterns == nil {
+		patterns = mapKeysSorted(st.allowed)
+	}
+	if live != nil {
+		if live.AllowsTool(patterns, toolName) {
+			return nil
+		}
+	} else if tools.StaticAllowsTool(patterns, toolName) || (st.allowed != nil && st.allowed[toolName]) {
+		return nil
+	}
+	names := allowedDisplayNames(st.allowed, patterns)
 	if len(names) == 0 {
 		return map[string]any{"error": fmt.Sprintf("%s isn't allowed: this command allows no tools", toolName)}
 	}
 	return map[string]any{"error": fmt.Sprintf("%s isn't among the tools this command allows (%s)", toolName, strings.Join(names, ", "))}
+}
+
+func mapKeysSorted(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func allowedDisplayNames(allowed map[string]bool, patterns []string) []string {
+	if len(patterns) == 0 {
+		return mapKeysSorted(allowed)
+	}
+	if len(allowed) > 0 {
+		return mapKeysSorted(allowed)
+	}
+	out := slices.Clone(patterns)
+	slices.Sort(out)
+	return out
 }

@@ -577,6 +577,25 @@ func (m *MCPManager) Servers() []string {
 	return out
 }
 
+// OriginalToolOf reports which configured MCP server serves exposed toolName
+// and returns the tool's unprefixed name on that server.
+func (m *MCPManager) OriginalToolOf(toolName string) (server, originalTool string, ok bool) {
+	if m == nil {
+		return "", "", false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s := m.owner[toolName]
+	if s == nil {
+		return "", "", false
+	}
+	orig := toolName
+	if p := s.cfg.Prefix; p != "" {
+		orig = strings.TrimPrefix(orig, p+"__")
+	}
+	return s.cfg.Name, orig, true
+}
+
 // Lookup reports which server serves toolName.
 func (m *MCPManager) Lookup(toolName string) (server string, autoApprove, ok bool) {
 	if m == nil {

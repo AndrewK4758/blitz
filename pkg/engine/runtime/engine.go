@@ -87,8 +87,10 @@ type runState struct {
 	planOnly          bool   // refuse tools that could change anything (see WithPlanOnly)
 	mode              string // names a read-only mode other than plan in refusals (see WithReadOnly)
 	// allowed limits the run to these tools (see WithAllowedTools); nil
-	// means no limit.
-	allowed map[string]bool
+	// means no limit. allowedPatterns retains raw SK-82a declarations (e.g.
+	// mcp__<server>__*) alongside expanded built-in names.
+	allowed         map[string]bool
+	allowedPatterns []string
 	// agent and model replace the active agent and the configured model for
 	// this run only (see WithAgent, WithModel).
 	agent string
@@ -184,7 +186,7 @@ func (st *runState) effectiveTiers() tiers.Settings {
 func (st *runState) child(maxTurns int) *runState {
 	c := &runState{maxTurns: maxTurns}
 	if st != nil {
-		c.sessionID, c.planOnly, c.mode, c.allowed = st.sessionID, st.planOnly, st.mode, st.allowed
+		c.sessionID, c.planOnly, c.mode, c.allowed, c.allowedPatterns = st.sessionID, st.planOnly, st.mode, st.allowed, st.allowedPatterns
 		c.agent, c.model, c.conversationModel, c.models, c.taskID = st.agent, st.model, st.conversationModel, st.models, st.taskID
 		c.optimizer = st.optimizer
 		c.tiers = st.tiers.Clone()

@@ -332,7 +332,7 @@ func (e *Engine) beforeTool(ctx agent.Context, t tool.Tool, args map[string]any)
 	if r := planRefusal(stateFrom(ctx), tools.PlanGateFrom(ctx).Planning(), t.Name(), args); r != nil {
 		return r, nil
 	}
-	if r := allowedRefusal(stateFrom(ctx), t.Name()); r != nil {
+	if r := allowedRefusal(stateFrom(ctx), t.Name(), e.toolReg); r != nil {
 		return r, nil
 	}
 	if r := repeatedRefusal(ctx, t.Name(), args); r != nil {

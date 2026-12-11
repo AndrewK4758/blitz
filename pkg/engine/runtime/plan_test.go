@@ -161,3 +161,23 @@ func TestPlanAndAllowedToolsFilterRequestDeclarations(t *testing.T) {
 	allowedErr, _ := allowedResp["read_file"]["error"].(string)
 	assert.Contains(t, allowedErr, "isn't among the tools this command allows", "beforeTool must still refuse tools outside WithAllowedTools")
 }
+
+func TestAllowedToolsAliasesWorkflowToolsAndFallback(t *testing.T) {
+	st := &runState{}
+	WithAllowedTools([]string{"default_api:read_file", "ask_question"})(st)
+	assert.Nil(t, allowedRefusal(st, "read_file"))
+	assert.Nil(t, allowedRefusal(st, "ask_user_question"))
+	assert.Nil(t, allowedRefusal(st, "todo"))
+	assert.Contains(t, allowedRefusal(st, "create_file")["error"], "isn't among the tools")
+
+	// Empty list denies even workflow tools when e.toolReg is nil or live.
+	empty := &runState{}
+	WithAllowedTools([]string{})(empty)
+	assert.Contains(t, allowedRefusal(empty, "todo")["error"], "allows no tools")
+
+	// Live engine without registry falls back to static matcher without panicking.
+	engNoReg := &Engine{}
+	ctx := context.Background()
+	_ = ctx
+	assert.Nil(t, allowedRefusal(st, "view_image", engNoReg.toolReg))
+}
