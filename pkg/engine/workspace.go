@@ -116,19 +116,19 @@ type Workspace struct {
 	modelsUntil time.Time
 	// listedModels caches gateway model IDs (api/enterprise) for tier
 	// auto-matching without per-turn network calls (Implements: TIER-04, TIER-11).
-	listedMu     sync.RWMutex
-	listedModels []string
+	listedMu        sync.RWMutex
+	listedModels    []string
 	plugins         []plugins.Loaded
 	baseSkillPaths  []string
 	pluginSkillDirs []string
 	contextReloadMu sync.Mutex
 	activeOps       atomic.Int32
 	forRunTrust     bool
-	noticeMu     sync.Mutex
-	notices      map[string][]string // background processes' notices waiting, by session
-	styleMu      sync.Mutex
-	style        string // the output style ("": [ui] style, else none)
-	personality  string // the personality's name ("": default), under styleMu
+	noticeMu        sync.Mutex
+	notices         map[string][]string // background processes' notices waiting, by session
+	styleMu         sync.Mutex
+	style           string // the output style ("": [ui] style, else none)
+	personality     string // the personality's name ("": default), under styleMu
 	// appendPrompt is added to the instructions for this run
 	// (--append-system-prompt).
 	appendPrompt string
