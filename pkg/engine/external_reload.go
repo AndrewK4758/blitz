@@ -105,19 +105,36 @@ func (w *Workspace) ContextBusy() bool {
 	return w.engine != nil && w.engine.HasActiveTasks()
 }
 
-// RefreshSkillPolicy recomputes SK-108 untrusted skill roots from the current
-// skill trust store and pushes the updated SkillPolicy to live tools.
+// RefreshSkillPolicy recomputes SK-108 untrusted skill roots and live project
+// trust state from the current skill trust store and pushes them to tools and engine.
 func (w *Workspace) RefreshSkillPolicy() {
+	w.contextReloadMu.Lock()
+	defer w.contextReloadMu.Unlock()
+	w.refreshSkillPolicyLocked()
+}
+
+func (w *Workspace) refreshSkillPolicyLocked() {
 	cfgCopy := w.settings()
 	states := w.contextExternalDirs()
+	w.syncSkillTrustLocked(cfgCopy, states)
+}
+
+func (w *Workspace) syncSkillTrustLocked(cfgCopy *config.Config, states []config.ExternalDirState) {
 	proj := reviewProject(cfgCopy, w.skills, states)
 	untrusted := skillUntrustedRoots(cfgCopy, w.skills, states, w.forRunTrust, proj)
+	trusted := w.forRunTrust || proj.State == api.TrustTrusted
 	w.cfgMu.Lock()
+	proj.Loaded = w.project.Loaded
+	proj.Ignored = slices.Clone(w.project.Ignored)
+	w.project = proj
 	w.cfg.Skills.Policy.UntrustedRoots = slices.Clone(untrusted)
 	livePolicy := w.cfg.Skills.Policy
 	w.cfgMu.Unlock()
 	if w.tools != nil {
 		w.tools.SetSkillPolicy(livePolicy)
+	}
+	if w.engine != nil {
+		w.engine.SetProjectTrusted(trusted)
 	}
 }
 
@@ -207,19 +224,7 @@ func (w *Workspace) ReloadExternalContext(ctx context.Context) (needsReopen bool
 		_ = w.agents.SetExternalDirs(agentSearchDirs(&cfgCopy, states)...)
 	}
 
-	proj := reviewProject(&cfgCopy, w.skills, states)
-	untrusted := skillUntrustedRoots(&cfgCopy, w.skills, states, w.forRunTrust, proj)
-	trusted := w.forRunTrust || proj.State == api.TrustTrusted
-	w.cfgMu.Lock()
-	w.cfg.Skills.Policy.UntrustedRoots = slices.Clone(untrusted)
-	livePolicy := w.cfg.Skills.Policy
-	w.cfgMu.Unlock()
-	if w.tools != nil {
-		w.tools.SetSkillPolicy(livePolicy)
-	}
-	if w.engine != nil {
-		w.engine.SetProjectTrusted(trusted)
-	}
+	w.syncSkillTrustLocked(&cfgCopy, states)
 
 	w.rebuildMu.Lock()
 	w.syncAgentModelPinsLocked(ctx)

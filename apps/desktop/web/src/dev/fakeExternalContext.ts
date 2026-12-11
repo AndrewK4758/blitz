@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-import { Code, ConnectError } from "@connectrpc/connect";
 import { ExternalDirMode, ExternalDirScope, type ExternalDir } from "../gen/blitz/v1/workspace_pb";
+import { fakeError, fakeInvalid, notFound } from "./fakeHelpers";
 
 /** External directory state tracked in `?fake` workspace service mode. */
 export type FakeExternalDirEntry = Pick<ExternalDir, "path" | "mode" | "scope" | "active" | "includeContext">;
@@ -27,9 +27,12 @@ export function applyFakeExternalDirUpdate(
   mode: ExternalDirMode,
   includeContext?: boolean,
 ): { dirs: FakeExternalDirEntry[]; reopened: boolean; needsReopen: boolean } {
+  if (!mode && includeContext === undefined) {
+    throw fakeInvalid("update requires mode or include_context", "INVALID_EXTERNAL_DIR");
+  }
   const found = list.find((d) => d.path === path);
-  if (!found) throw new ConnectError("external directory not found", Code.NotFound);
-  if (found.scope === ExternalDirScope.GLOBAL) throw new ConnectError("global entry is read-only", Code.FailedPrecondition);
+  if (!found) notFound(path || "external directory");
+  if (found.scope === ExternalDirScope.GLOBAL) throw fakeError("global entry is read-only", "EXTERNAL_DIR_GLOBAL_READONLY");
 
   const nextMode = mode ? mode : found.mode;
   const modeChanged = nextMode !== found.mode;

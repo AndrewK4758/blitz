@@ -84,7 +84,13 @@ func (w *Workspace) loadFlows() []flows.Flow {
 		if dir == "" {
 			continue
 		}
-		for _, f := range flows.Load(dir) {
+		var loaded []flows.Flow
+		if extDir, _, ok := w.matchExternalSubdir(dir, ".agents/workflows"); ok {
+			loaded = w.loadExternalFlows(extDir)
+		} else {
+			loaded = flows.Load(dir)
+		}
+		for _, f := range loaded {
 			byName[f.Name] = f
 		}
 	}

@@ -366,12 +366,15 @@ func (h configService) SaveConfigFile(ctx context.Context, r req[pb.SaveConfigFi
 		openByDir[w.Dir()] = w
 	}
 	for wsDir, prev := range before {
-		after, err := config.SnapshotExternalDirs(h.s.configDir, wsDir)
-		if err == nil && config.ExternalDirsEqual(prev, after) {
+		afterEntries, aerr := config.EffectiveExternalDirs(h.s.configDir, wsDir)
+		after := config.StatesFromEntries(afterEntries)
+		w := openByDir[wsDir]
+		_, runtimeNonCLI := h.s.collectRuntimeExternalStates(wsDir, w, afterEntries)
+		if aerr == nil && config.ExternalDirsEqual(prev, after) && config.ExternalDirsEqual(after, runtimeNonCLI) {
 			continue
 		}
-		if err == nil && config.ExternalMountsEqual(prev, after) {
-			if w, ok := openByDir[wsDir]; ok {
+		if aerr == nil && config.ExternalMountsEqual(prev, after) && config.ExternalMountsEqual(after, runtimeNonCLI) {
+			if w != nil {
 				needsReopen, rerr := w.ReloadExternalContext(ctx)
 				if rerr == nil && !needsReopen {
 					continue

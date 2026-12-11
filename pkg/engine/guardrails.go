@@ -98,7 +98,33 @@ func GuardrailDirsWithExternal(cfg *config.Config, dir string, external []config
 // ones (with their defaults when they have no file) but those the
 // organization's policy switches off (spec_053 EN-31), then custom ones.
 func (w *Workspace) Guardrails() []gates.Guardrail {
-	all := gates.LoadGuardrails(w.guardrailDirs()...)
+	var all []gates.Guardrail
+	seen := map[string]bool{}
+	for _, dir := range w.guardrailDirs() {
+		var loaded []gates.Guardrail
+		if extDir, _, ok := w.matchExternalSubdir(dir, ".agents/guardrails"); ok {
+			loaded = w.loadExternalGuardrails(extDir)
+		} else {
+			for _, g := range gates.LoadGuardrails(dir) {
+				if g.Path != "" {
+					loaded = append(loaded, g)
+				}
+			}
+		}
+		for _, g := range loaded {
+			if seen[g.Name] {
+				continue
+			}
+			seen[g.Name] = true
+			all = append(all, g)
+		}
+	}
+	for _, b := range gates.Builtins {
+		if !seen[b.ID] && !slices.ContainsFunc(all, func(g gates.Guardrail) bool { return g.Builtin == b.ID }) {
+			all = append(all, gates.BuiltinDefault(b))
+		}
+	}
+	sortGuardrails(all)
 	if off := w.cfg.Org.Policy.Builtins.Off; len(off) > 0 {
 		all = slices.DeleteFunc(all, func(g gates.Guardrail) bool { return g.For() != "" && slices.Contains(off, g.For()) })
 	}

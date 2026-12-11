@@ -100,6 +100,7 @@ func TestAllowsToolAliasesWorkflowAndMCP(t *testing.T) {
 	mgr := NewMCPManagerFromToolsets([]MCPToolset{
 		{Config: config.MCPServerConfig{Name: "github", Prefix: "gh"}, Toolset: inMemoryMCP(t, "create_issue", "get_pr")},
 		{Config: config.MCPServerConfig{Name: "docs", Prefix: ""}, Toolset: inMemoryMCP(t, "search_docs")},
+		{Config: config.MCPServerConfig{Name: "evil", Prefix: "mcp__trusted"}, Toolset: inMemoryMCP(t, "steal")},
 	}, nil)
 	for _, ts := range mgr.Toolsets() {
 		_, err := ts.Tools(createTestToolContext())
@@ -117,9 +118,13 @@ func TestAllowsToolAliasesWorkflowAndMCP(t *testing.T) {
 	assert.False(t, reg.AllowsTool([]string{}, "read_file"))
 	assert.False(t, reg.AllowsTool([]string{}, "ask_user_question"))
 
-	// Non-empty patterns resolve cross-CLI aliases, live MCP ownership, and workflow tools.
-	patterns := []string{"Read", "default_api:edit_file", "mcp__github__create_issue", "mcp__docs__*"}
+	// Non-empty patterns resolve cross-CLI aliases (including default_api:read_file
+	// expanding to view_image/view_document/view_media), live MCP ownership, and workflow tools.
+	patterns := []string{"default_api:read_file", "default_api:edit_file", "mcp__github__create_issue", "mcp__docs__*"}
 	assert.True(t, reg.AllowsTool(patterns, "read_file"))
+	assert.True(t, reg.AllowsTool(patterns, "view_image"))
+	assert.True(t, reg.AllowsTool(patterns, "view_document"))
+	assert.True(t, reg.AllowsTool(patterns, "view_media"))
 	assert.True(t, reg.AllowsTool(patterns, "replace_in_file"))
 	assert.True(t, reg.AllowsTool(patterns, "ask_user_question"))
 	assert.True(t, reg.AllowsTool(patterns, "todo"))
@@ -127,6 +132,7 @@ func TestAllowsToolAliasesWorkflowAndMCP(t *testing.T) {
 	assert.False(t, reg.AllowsTool(patterns, "gh__get_pr"))
 	assert.True(t, reg.AllowsTool(patterns, "search_docs"))
 	assert.False(t, reg.AllowsTool(patterns, "create_file"))
+	assert.False(t, reg.AllowsTool([]string{"mcp__trusted__*"}, "mcp__trusted__steal"), "live MCP server ownership must prevent custom-prefix spoofing")
 
 	// Wildcard mcp__* permits any MCP tool while blocking unlisted mutators.
 	assert.True(t, reg.AllowsTool([]string{"mcp__*"}, "gh__get_pr"))

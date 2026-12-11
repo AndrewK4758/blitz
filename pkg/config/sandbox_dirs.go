@@ -422,27 +422,44 @@ func EffectiveExternalDirs(prefixDir, workspace string) ([]ExternalDirEntry, err
 	return out, nil
 }
 
-// SnapshotExternalDirs captures canonical (Dir, Writable, FilesOnly) tuples for workspace
-// from persisted global + workspace settings.
+// SnapshotExternalDirs captures sorted canonical (Dir, Writable, FilesOnly) tuples
+// for workspace from persisted global + workspace settings.
 func SnapshotExternalDirs(prefixDir, workspace string) ([]ExternalDirState, error) {
 	entries, err := EffectiveExternalDirs(prefixDir, workspace)
 	if err != nil {
 		return nil, err
 	}
-	return StatesFromEntries(entries), nil
+	return normalizeExternalDirStates(StatesFromEntries(entries)), nil
 }
 
-// StatesFromEntries converts ExternalDirEntry items into sorted comparable state tuples.
+// StatesFromEntries converts ExternalDirEntry items into state tuples while
+// preserving first-seen declaration order (RO-wins and FilesOnly-wins on duplicates).
 func StatesFromEntries(entries []ExternalDirEntry) []ExternalDirState {
+	if len(entries) == 0 {
+		return nil
+	}
 	out := make([]ExternalDirState, 0, len(entries))
+	idxByKey := make(map[string]int, len(entries))
 	for _, e := range entries {
-		out = append(out, ExternalDirState{
-			Dir:       e.Path,
+		clean := filepath.Clean(e.Path)
+		k := clean
+		if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+			k = strings.ToLower(k)
+		}
+		st := ExternalDirState{
+			Dir:       clean,
 			Writable:  e.Mode == ModeReadWrite,
 			FilesOnly: !e.IncludeContext,
-		})
+		}
+		if idx, ok := idxByKey[k]; ok {
+			out[idx].Writable = out[idx].Writable && st.Writable
+			out[idx].FilesOnly = out[idx].FilesOnly || st.FilesOnly
+			continue
+		}
+		idxByKey[k] = len(out)
+		out = append(out, st)
 	}
-	return normalizeExternalDirStates(out)
+	return out
 }
 
 // ExternalDirsEqual reports whether two sets of external root tuples match

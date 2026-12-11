@@ -37,6 +37,7 @@ import (
 type commandDir struct {
 	dir, source string
 	originRoot  string
+	subDir      string
 	readOnly    bool
 }
 
@@ -56,6 +57,7 @@ func (w *Workspace) commandDirs() []commandDir {
 				dir:        filepath.Join(st.Dir, filepath.FromSlash(d)),
 				source:     "external",
 				originRoot: st.Dir,
+				subDir:     d,
 				readOnly:   !st.Writable,
 			})
 		}
@@ -110,7 +112,15 @@ func (w *Workspace) commands() (map[string]commands.Command, error) {
 	}
 	var errs []error
 	for _, d := range w.commandDirs() {
-		list, err := commands.Load(d.dir, d.source)
+		var (
+			list []commands.Command
+			err  error
+		)
+		if d.originRoot != "" {
+			list, err = w.loadExternalCommands(d.originRoot, d.subDir, d.source)
+		} else {
+			list, err = commands.Load(d.dir, d.source)
+		}
 		if err != nil {
 			errs = append(errs, err)
 		}

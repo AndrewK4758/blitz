@@ -182,8 +182,13 @@ func TestAllowedToolsAliasesWorkflowToolsAndFallback(t *testing.T) {
 	assert.Nil(t, allowedRefusal(st, "view_image", engNoReg.toolReg))
 	assert.False(t, engNoReg.HasActiveTasks())
 
-	// Live engine with real registry resolves unknown MCP patterns via allowedDisplayNames.
+	// Live engine with real registry resolves default_api:read_file media targets and MCP patterns.
 	f := newEngineWith(t, fixtureOpts{})
+	assert.Nil(t, allowedRefusal(st, "read_file", f.eng.toolReg))
+	assert.Nil(t, allowedRefusal(st, "view_image", f.eng.toolReg))
+	assert.Nil(t, allowedRefusal(st, "view_document", f.eng.toolReg))
+	assert.Nil(t, allowedRefusal(st, "view_media", f.eng.toolReg))
+	assert.Contains(t, allowedRefusal(st, "create_file", f.eng.toolReg)["error"], "isn't among the tools")
 	mcpOnly := &runState{}
 	WithAllowedTools([]string{"mcp__unlisted__*"})(mcpOnly)
 	ref := allowedRefusal(mcpOnly, "read_file", f.eng.toolReg)

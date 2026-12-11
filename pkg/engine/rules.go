@@ -78,7 +78,24 @@ func (w *Workspace) ruleDirs() []string {
 // they're checks, not instructions, and the organization's locked ones
 // can't be switched off (spec_053 EN-31).
 func (w *Workspace) Rules() []gates.Rule {
-	all := gates.Load(w.ruleDirs()...)
+	var all []gates.Rule
+	seen := map[string]bool{}
+	for _, dir := range w.ruleDirs() {
+		var loaded []gates.Rule
+		if extDir, subDir, ok := w.matchExternalSubdir(dir, w.cfg.Memory.RuleDirs...); ok {
+			loaded = w.loadExternalRules(extDir, subDir)
+		} else {
+			loaded = gates.Load(dir)
+		}
+		for _, r := range loaded {
+			if seen[r.Name] {
+				continue
+			}
+			seen[r.Name] = true
+			all = append(all, r)
+		}
+	}
+	sortGatesRules(all)
 	if !w.cfg.Memory.Enabled {
 		all = slices.DeleteFunc(all, func(r gates.Rule) bool { return !r.IsGate() })
 	}

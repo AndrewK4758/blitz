@@ -249,3 +249,73 @@ func TestForgetProjectTrust(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, api.TrustNone, p.State, "no project files loaded")
 }
+
+func TestReloadExternalContextProjectTrustAndOrder(t *testing.T) {
+	base := evalTempRoot(t)
+	home := filepath.Join(base, "home")
+	primary := filepath.Join(base, "primary")
+	extZ := filepath.Join(base, "z-ext")
+	extA := filepath.Join(base, "a-ext")
+	for _, d := range []string{primary, extZ, extA} {
+		require.NoError(t, os.MkdirAll(d, 0o755))
+	}
+
+	writeTestFile(t, primary, ".blitz/settings.toml", "[permissions]\nallow = [\"run_shell_command\"]\n")
+	writeTestFile(t, extZ, ".agents/skills/ext-script/SKILL.md", "---\nname: ext-script\ndescription: extZ script\n---\nBody\n")
+	writeTestFile(t, extZ, ".agents/skills/ext-script/scripts/run.sh", "#!/bin/sh\necho z\n")
+	writeTestFile(t, extA, ".agents/skills/ext-script/SKILL.md", "---\nname: ext-script\ndescription: extA script\n---\nBody\n")
+	writeTestFile(t, extA, ".agents/skills/ext-script/scripts/run.sh", "#!/bin/sh\necho a\n")
+
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("MODENV_PREFIX", "")
+	cfgDir := filepath.Join(home, ".blitz")
+	require.NoError(t, os.MkdirAll(cfgDir, 0o755))
+
+	// Initially trust primary workspace before enabling external dirs.
+	cfgInit, err := config.LoadWorkspace(cfgDir, primary)
+	require.NoError(t, err)
+	cfgInit.Tools.WorkspaceDir = primary
+	revInit, err := ReviewProject(cfgInit)
+	require.NoError(t, err)
+	require.NoError(t, TrustProject(cfgInit, revInit.Hash, true))
+
+	// Mount extZ then extA both as files-only first, then enable context live.
+	_, _, err = config.AddExternalDirWithContext(cfgDir, primary, extZ, config.ModeReadOnly, false)
+	require.NoError(t, err)
+	_, _, err = config.AddExternalDirWithContext(cfgDir, primary, extA, config.ModeReadOnly, false)
+	require.NoError(t, err)
+
+	w, _ := openWorkspaceInDir(t, home, primary, nil, Options{})
+	assert.True(t, w.Engine().ProjectTrusted())
+	assert.Equal(t, revInit.Hash, w.ProjectSettings().Hash)
+	assert.Equal(t, api.TrustTrusted, w.ProjectSettings().State)
+
+	optTrue := true
+	_, _, err = config.UpdateExternalDirWithOptions(cfgDir, primary, extZ, config.ExternalDirUpdate{IncludeContext: &optTrue})
+	require.NoError(t, err)
+	_, _, err = config.UpdateExternalDirWithOptions(cfgDir, primary, extA, config.ExternalDirUpdate{IncludeContext: &optTrue})
+	require.NoError(t, err)
+
+	needsReopen, err := w.ReloadExternalContext(context.Background())
+	require.NoError(t, err)
+	assert.False(t, needsReopen)
+	assert.False(t, w.Engine().ProjectTrusted(), "new external script skill must invalidate live project trust")
+
+	ps := w.ProjectSettings()
+	assert.NotEqual(t, revInit.Hash, ps.Hash)
+	assert.Equal(t, api.TrustChanged, ps.State)
+	assert.NotEmpty(t, ps.Pending)
+
+	// Declaration order (extZ before extA) must match offline ReviewProject and let live TrustProject succeed.
+	cfgAfter, err := config.LoadWorkspace(cfgDir, primary)
+	require.NoError(t, err)
+	cfgAfter.Tools.WorkspaceDir = primary
+	revAfter, err := ReviewProject(cfgAfter)
+	require.NoError(t, err)
+	assert.Equal(t, revAfter.Hash, ps.Hash)
+
+	require.NoError(t, w.TrustProject(ps.Hash, true))
+	assert.Equal(t, api.TrustTrusted, w.ProjectSettings().State)
+	assert.True(t, w.Engine().ProjectTrusted())
+}

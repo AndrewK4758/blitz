@@ -318,6 +318,7 @@ func (w *Workspace) externalCommandOrigin(path string) (string, bool) {
 		cand = resolved
 	}
 	bestDir := ""
+	bestRealLen := -1
 	bestWritable := false
 	for _, st := range states {
 		if st.FilesOnly || st.Dir == "" {
@@ -327,8 +328,9 @@ func (w *Workspace) externalCommandOrigin(path string) (string, bool) {
 		if resolved, err := filepath.EvalSymlinks(rootReal); err == nil {
 			rootReal = resolved
 		}
-		if (pathUnderRoot(rootReal, cand) || pathUnderRoot(st.Dir, path)) && len(rootReal) > len(bestDir) {
+		if (pathUnderRoot(rootReal, cand) || pathUnderRoot(st.Dir, path)) && len(rootReal) > bestRealLen {
 			bestDir = st.Dir
+			bestRealLen = len(rootReal)
 			bestWritable = st.Writable
 		}
 	}

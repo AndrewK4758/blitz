@@ -151,7 +151,7 @@ func (w *Workspace) Reload(ctx context.Context) (api.ReloadResult, error) {
 	if err != nil {
 		return out, err
 	}
-	w.RefreshSkillPolicy()
+	w.refreshSkillPolicyLocked()
 	out.Agents, out.Files = w.agents.External(), files
 	if w.cfg.Skills.Enabled {
 		out.Skills = w.skills.External()

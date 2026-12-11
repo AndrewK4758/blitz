@@ -126,6 +126,30 @@ func TestExternalDirsServiceLifecycleAndAudit(t *testing.T) {
 	assert.Equal(t, "local", last.Caller)
 	assert.Equal(t, "add", last.Tool)
 	assert.Equal(t, config.CanonicalSandboxPath(ws, roExt), last.Detail)
+	assert.Equal(t, true, last.Args["include_context"])
+
+	// UpdateExternalDir toggling include_context also records include_context in audit Args.
+	_, err = w.UpdateExternalDir(ctx, connect.NewRequest(&pb.UpdateExternalDirRequest{
+		Workspace:      ws,
+		Path:           roExt,
+		Mode:           pb.ExternalDirMode_EXTERNAL_DIR_MODE_UNSPECIFIED,
+		IncludeContext: new(false),
+	}))
+	require.NoError(t, err)
+	entries = readAuditEntries(t, auditFiles[0])
+	updEntry := entries[len(entries)-1]
+	assert.Equal(t, "update", updEntry.Tool)
+	assert.Equal(t, false, updEntry.Args["include_context"])
+	assert.Equal(t, "include_context=false", updEntry.Decision)
+
+	// Reset back to include_context=true before testing open workspace.
+	_, err = w.UpdateExternalDir(ctx, connect.NewRequest(&pb.UpdateExternalDirRequest{
+		Workspace:      ws,
+		Path:           roExt,
+		Mode:           pb.ExternalDirMode_EXTERNAL_DIR_MODE_UNSPECIFIED,
+		IncludeContext: new(true),
+	}))
+	require.NoError(t, err)
 
 	// Open the workspace and inspect active roots + GetSandbox warnings slice.
 	sbResp, err := w.GetSandbox(ctx, connect.NewRequest(&pb.GetSandboxRequest{Workspace: ws}))
@@ -666,6 +690,30 @@ func TestExternalContextBusyReopenAndSaveConfigWarnings(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, strings.Join(saveBusy.Msg.Change.Problems, "\n"), "reopening the workspace when idle")
 
+	// Also add a second mount while busy so persisted mounts diverge from runtime.
+	ext2 := t.TempDir()
+	addDeferred, err := workspaces.AddExternalDir(ctx, connect.NewRequest(&pb.AddExternalDirRequest{
+		Workspace: ws,
+		Path:      ext2,
+		Mode:      pb.ExternalDirMode_EXTERNAL_DIR_MODE_READ_ONLY,
+	}))
+	require.NoError(t, err)
+	assert.True(t, addDeferred.Msg.NeedsReopen)
+
 	cancelTurn()
 	<-turnDone
+
+	// Once idle, SaveConfigFile editing only files_only_paths must detect runtime mount divergence
+	// and close the workspace rather than taking the live context-reload shortcut.
+	saveIdle, err := cfgCli.SaveConfigFile(ctx, connect.NewRequest(&pb.SaveConfigFileRequest{
+		Workspace: ws,
+		Text: "[sandbox]\nread_only_paths = [" + strconv.Quote(ext) + ", " + strconv.Quote(ext2) +
+			"]\nfiles_only_paths = [" + strconv.Quote(ext) + "]\n",
+	}))
+	require.NoError(t, err)
+	assert.Empty(t, saveIdle.Msg.Change.Problems)
+
+	listAfterSave, err := workspaces.ListExternalDirs(ctx, connect.NewRequest(&pb.ListExternalDirsRequest{Workspace: ws}))
+	require.NoError(t, err)
+	assert.False(t, listAfterSave.Msg.NeedsReopen)
 }

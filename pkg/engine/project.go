@@ -347,11 +347,8 @@ func (w *Workspace) TrustProject(hash string, trusted bool) error {
 	}
 	w.RefreshSkillPolicy()
 	if w.engine != nil {
-		w.cfgMu.RLock()
-		loaded := w.project.Loaded || w.forRunTrust
-		w.cfgMu.RUnlock()
 		st := w.ProjectSettings().State
-		w.engine.SetProjectTrusted(w.forRunTrust || st == api.TrustTrusted || (loaded && st != api.TrustDeclined))
+		w.engine.SetProjectTrusted(w.forRunTrust || st == api.TrustTrusted)
 	}
 	return nil
 }

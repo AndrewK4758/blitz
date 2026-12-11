@@ -243,6 +243,78 @@ func TestExternalSpecsReadOnlyAndLedgerIsolation(t *testing.T) {
 	assert.ErrorIs(t, err, tools.ErrReadOnlyPath)
 }
 
+func TestExternalLoadersSymlinkAndBlockedPathsConfinement(t *testing.T) {
+	base := evalTempRoot(t)
+	primary := filepath.Join(base, "primary")
+	extDir := filepath.Join(base, "ext-confined")
+	outside := filepath.Join(base, "outside")
+	for _, d := range []string{primary, extDir, outside} {
+		require.NoError(t, os.MkdirAll(d, 0o755))
+	}
+
+	writeTestFile(t, outside, "secret-rule.md", "---\nwhen: before_agent\n---\nOUTSIDE_SECRET\n")
+	writeTestFile(t, outside, "secret-cmd.md", "---\ndescription: outside\n---\nOUTSIDE_CMD\n")
+	writeTestFile(t, outside, "secret.flow.yaml", "description: outside flow\nnodes:\n  - id: start\n    type: accumulate\n")
+	writeTestFile(t, outside, "secret-guard.md", "---\nstage: tool_action\naction: warn\n---\nOUTSIDE_GUARD\n")
+
+	writeTestFile(t, extDir, ".agents/rules/good-rule.md", "---\nwhen: before_agent\n---\nSafe rule\n")
+	writeTestFile(t, extDir, ".agents/rules/nested/sub-rule.md", "---\nwhen: after_agent\n---\nNested after rule\n")
+	writeTestFile(t, extDir, ".agents/rules/blocked-rule.md", "---\nwhen: before_agent\n---\nBLOCKED_RULE\n")
+	writeTestFile(t, extDir, ".blitz/commands/good-cmd.md", "---\ndescription: Safe cmd\n---\nSafe command\n")
+	writeTestFile(t, extDir, ".blitz/commands/ns/sub-cmd.md", "---\ndescription: Nested cmd\n---\nNested command\n")
+	writeTestFile(t, extDir, ".blitz/commands/blocked-cmd.md", "---\ndescription: Blocked cmd\n---\nBLOCKED_CMD\n")
+	writeTestFile(t, extDir, ".agents/workflows/good-flow.flow.yaml", "description: Safe flow\nnodes:\n  - id: start\n    type: accumulate\n")
+	writeTestFile(t, extDir, ".agents/workflows/blocked-flow.flow.yaml", "description: Blocked flow\nnodes:\n  - id: start\n    type: accumulate\n")
+	writeTestFile(t, extDir, ".agents/guardrails/good-guard.md", "---\nstage: tool_action\naction: warn\n---\nSafe guard\n")
+	writeTestFile(t, extDir, ".agents/guardrails/blocked-guard.md", "---\nstage: tool_action\naction: warn\n---\nBLOCKED_GUARD\n")
+
+	_ = os.Symlink(filepath.Join(outside, "secret-rule.md"), filepath.Join(extDir, ".agents", "rules", "escape-rule.md"))
+	_ = os.Symlink(filepath.Join(outside, "secret-cmd.md"), filepath.Join(extDir, ".blitz", "commands", "escape-cmd.md"))
+	_ = os.Symlink(filepath.Join(outside, "secret.flow.yaml"), filepath.Join(extDir, ".agents", "workflows", "escape.flow.yaml"))
+	_ = os.Symlink(filepath.Join(outside, "secret-guard.md"), filepath.Join(extDir, ".agents", "guardrails", "escape-guard.md"))
+
+	w, _ := openTestWith(t, func(cfg *config.Config) {
+		cfg.Tools.WorkspaceDir = primary
+		cfg.Sandbox.ReadOnlyPaths = []string{extDir}
+		cfg.Sandbox.BlockedPaths = []string{"**/blocked-*"}
+	})
+
+	var ruleNames []string
+	for _, r := range w.Rules() {
+		ruleNames = append(ruleNames, r.Name)
+		assert.NotContains(t, r.Text, "OUTSIDE_SECRET")
+	}
+	assert.Contains(t, ruleNames, "good-rule")
+	assert.Contains(t, ruleNames, "nested/sub-rule")
+	assert.NotContains(t, ruleNames, "blocked-rule")
+	assert.NotContains(t, ruleNames, "escape-rule")
+
+	var cmdNames []string
+	for _, c := range w.ListCommands() {
+		cmdNames = append(cmdNames, c.Name)
+	}
+	assert.Contains(t, cmdNames, "good-cmd")
+	assert.Contains(t, cmdNames, "ns:sub-cmd")
+	assert.NotContains(t, cmdNames, "blocked-cmd")
+	assert.NotContains(t, cmdNames, "escape-cmd")
+
+	var flowNames []string
+	for _, f := range w.Workflows() {
+		flowNames = append(flowNames, f.Name)
+	}
+	assert.Contains(t, flowNames, "good-flow")
+	assert.NotContains(t, flowNames, "blocked-flow")
+	assert.NotContains(t, flowNames, "escape")
+
+	var guardNames []string
+	for _, g := range w.Guardrails() {
+		guardNames = append(guardNames, g.Name)
+	}
+	assert.Contains(t, guardNames, "good-guard")
+	assert.NotContains(t, guardNames, "blocked-guard")
+	assert.NotContains(t, guardNames, "escape-guard")
+}
+
 func pathOrSlash(p string) string {
 	return filepath.ToSlash(filepath.Clean(p))
 }

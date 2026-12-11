@@ -231,7 +231,7 @@ func allowsToolWithMCP(mcpMgr *MCPManager, patterns []string, toolName string) b
 		if clean == toolName {
 			return true
 		}
-		for _, target := range ResolveToolAliases(clean) {
+		for _, target := range ResolveToolAliases(raw) {
 			if target == toolName {
 				return true
 			}
@@ -256,8 +256,8 @@ func matchMCPPattern(pattern, toolName string, hasMCP bool, server, origTool str
 		if srvPat == "" {
 			return hasMCP || strings.HasPrefix(toolName, "mcp__")
 		}
-		if hasMCP && strings.EqualFold(server, srvPat) {
-			return true
+		if hasMCP {
+			return strings.EqualFold(server, srvPat)
 		}
 		return strings.HasPrefix(toolName, "mcp__"+srvPat+"__")
 	}

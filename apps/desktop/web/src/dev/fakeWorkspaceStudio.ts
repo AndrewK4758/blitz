@@ -487,7 +487,7 @@ export function fakeWorkspaceStudioHandlers(): StudioMethods {
       return {};
     },
     saveAgentFile: ({ workspace, scope, previousName, agent }) => {
-      if (scope === AgentScope.EXTERNAL) throw new ConnectError("external agent files are read-only", Code.FailedPrecondition);
+      if (scope === AgentScope.EXTERNAL) throw fakeError("external agent files are read-only", "READ_ONLY");
       return saveAgent(workspace, scope, previousName, agent!);
     },
     listTools: ({ workspace, all }) => {
@@ -499,7 +499,7 @@ export function fakeWorkspaceStudioHandlers(): StudioMethods {
       };
     },
     deleteAgentFile: ({ workspace, scope, name, path: byPath }) => {
-      if (scope === AgentScope.EXTERNAL) throw new ConnectError("external agent files are read-only", Code.FailedPrecondition);
+      if (scope === AgentScope.EXTERNAL) throw fakeError("external agent files are read-only", "READ_ONLY");
       const files = fakeAgentFiles.get(agentFolder(workspace, scope))!;
       const path = byPath ? (files.has(byPath) ? byPath : undefined) : [...files].find(([, f]) => f.agent?.name === name)?.[0];
       if (!path) throw new ConnectError(`no agent ${name || byPath}`, Code.NotFound);

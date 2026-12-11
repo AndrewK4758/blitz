@@ -42,6 +42,7 @@ go_library(
         "export.go",
         "extensions.go",
         "external_context.go",
+        "external_loaders.go",
         "external_reload.go",
         "files.go",
         "filewatch.go",
