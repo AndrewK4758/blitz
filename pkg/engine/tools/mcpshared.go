@@ -173,6 +173,30 @@ func (s *mcpServer) touch() {
 	}
 }
 
+// startList marks a tool listing or session connect in progress so idleCheck
+// will not stop the process before it completes.
+func (s *mcpServer) startList() func() {
+	if s.transport == nil {
+		return func() {}
+	}
+	s.idleMu.Lock()
+	s.inFlight++
+	s.lastUse = time.Now()
+	if s.idleTimer == nil && !s.shut {
+		s.idleTimer = time.AfterFunc(s.idleAfter, s.idleCheck)
+	}
+	s.idleMu.Unlock()
+	return func() {
+		s.idleMu.Lock()
+		s.inFlight--
+		s.lastUse = time.Now()
+		if s.idleTimer == nil && !s.shut {
+			s.idleTimer = time.AfterFunc(s.idleAfter, s.idleCheck)
+		}
+		s.idleMu.Unlock()
+	}
+}
+
 // idleCheck stops s's process when it has gone unused for mcpIdleTimeout,
 // else looks again when it next could have.
 func (s *mcpServer) idleCheck() {
@@ -182,7 +206,7 @@ func (s *mcpServer) idleCheck() {
 		return
 	}
 	wait := s.idleAfter - time.Since(s.lastUse)
-	if s.busy() {
+	if s.inFlight > 0 || s.busy() {
 		wait = s.idleAfter
 	}
 	if wait > 0 {

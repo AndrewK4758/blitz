@@ -87,9 +87,9 @@ func TestLedgerPricedByHand(t *testing.T) {
 	usage := func(prompt, cached, candidates, thoughts int32) *genai.GenerateContentResponseUsageMetadata {
 		return &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: prompt, CachedContentTokenCount: cached, CandidatesTokenCount: candidates, ThoughtsTokenCount: thoughts}
 	}
-	// OpenAI's 900 output tokens include its 300 of reasoning; the adapter
-	// keeps usage as Gemini counts it (CA-122).
-	openai := &model.LLMResponse{UsageMetadata: usage(8000, 2000, 900, 300)}
+	// OpenAI's 900 output tokens include its 300 of reasoning; ADK's
+	// openaimodel normalizes to Gemini's split (600 candidates + 300 thoughts, CA-122).
+	openai := &model.LLMResponse{UsageMetadata: usage(8000, 2000, 600, 300)}
 	stampResponse(fromGPT, openai)
 
 	var calls []api.Call

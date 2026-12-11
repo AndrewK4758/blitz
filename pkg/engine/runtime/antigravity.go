@@ -258,6 +258,10 @@ func (m *antigravityModel) SetToolHandler(h acp.ToolHandler) {
 }
 
 // GenerateContent executes a model prompt over ACP.
+func (m *antigravityModel) Capabilities() model.Capabilities {
+	return model.Capabilities{AcceptsOutputSchemaAndTools: true}
+}
+
 func (m *antigravityModel) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
 		client, err := m.getClient(ctx)

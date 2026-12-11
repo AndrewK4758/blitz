@@ -62,7 +62,7 @@ func (m *MCPManager) mcpClient(s *mcpServer) *mcp.Client {
 
 // sessionOf is server s's live session, connecting first if need be.
 func (m *MCPManager) sessionOf(ctx context.Context, s *mcpServer) (*mcp.ClientSession, error) {
-	s.touch()
+	defer s.startList()()
 	s.sessionMu.Lock()
 	cs := s.session
 	s.sessionMu.Unlock()

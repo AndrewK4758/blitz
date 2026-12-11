@@ -664,6 +664,9 @@ type apiModel struct {
 // Name is the model's name.
 func (m *apiModel) Name() string { return m.inner.Name() }
 
+// Capabilities reports the wrapped model's capabilities.
+func (m *apiModel) Capabilities() model.Capabilities { return m.inner.Capabilities() }
+
 // GenerateContent runs the call with its session's token.
 func (m *apiModel) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {

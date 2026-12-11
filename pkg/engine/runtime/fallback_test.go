@@ -46,7 +46,8 @@ type scripted struct {
 	calls int
 }
 
-func (s *scripted) Name() string { return s.name }
+func (s *scripted) Name() string                     { return s.name }
+func (s *scripted) Capabilities() model.Capabilities { return model.Capabilities{} }
 func (s *scripted) set(failing bool) {
 	s.mu.Lock()
 	s.failing = failing

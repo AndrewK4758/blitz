@@ -88,6 +88,12 @@ func (m *escalatingModel) Name() string {
 	return cur.Name()
 }
 
+// Capabilities returns the active (primary or promoted Frontier) model's capabilities.
+func (m *escalatingModel) Capabilities() model.Capabilities {
+	cur, _ := m.current()
+	return cur.Capabilities()
+}
+
 // GenerateContent delegates to the promoted Frontier endpoint when set (tagging
 // ctx with the Frontier tier), else to primary (Implements: TIER-05, TIER-11).
 func (m *escalatingModel) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {

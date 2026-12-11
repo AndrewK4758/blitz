@@ -43,6 +43,7 @@ func TestCheckSettings(t *testing.T) {
 		want       []Problem // Message compared as a prefix
 	}{
 		{name: "valid", text: "[llm]\nprovider = \"gemini\"\n[llm.gemini]\nmodel = \"gemini-3.8-flash\"\n"},
+		{name: "valid enterprise provider", text: "[llm]\nprovider = \"enterprise\"\n"},
 		{name: "empty", text: ""},
 		{name: "broken TOML at its line", text: "[llm]\nprovider = \"gemini\"\nmax_retries = = 3\n", want: []Problem{{Line: 3, Error: true, Message: "expected value"}}},
 		{name: "unclosed table", text: "# settings\n[llm\n", want: []Problem{{Line: 2, Error: true}}},

@@ -79,7 +79,8 @@ type spyTierLLM struct {
 	lastInput string
 }
 
-func (s *spyTierLLM) Name() string { return s.name }
+func (s *spyTierLLM) Name() string                     { return s.name }
+func (s *spyTierLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
 
 func (s *spyTierLLM) GenerateContent(ctx context.Context, req *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	s.mu.Lock()
@@ -665,7 +666,8 @@ type countingLLM struct {
 	calls *int
 }
 
-func (c *countingLLM) Name() string { return c.inner.Name() }
+func (c *countingLLM) Name() string                     { return c.inner.Name() }
+func (c *countingLLM) Capabilities() model.Capabilities { return c.inner.Capabilities() }
 
 func (c *countingLLM) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
 	*c.calls++
@@ -680,7 +682,8 @@ type pricedMockLLM struct {
 	idx     int
 }
 
-func (p *pricedMockLLM) Name() string { return p.name }
+func (p *pricedMockLLM) Name() string                     { return p.name }
+func (p *pricedMockLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
 
 func (p *pricedMockLLM) GenerateContent(_ context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	c := p.replies[min(p.idx, len(p.replies)-1)]

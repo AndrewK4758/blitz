@@ -533,7 +533,8 @@ func TestCloudVoiceReplyFails(t *testing.T) {
 // awayLLM is a text model that fails.
 type awayLLM struct{ err error }
 
-func (awayLLM) Name() string { return "failing" }
+func (awayLLM) Name() string                     { return "failing" }
+func (awayLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
 
 func (f awayLLM) GenerateContent(context.Context, *model.LLMRequest, bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) { yield(nil, f.err) }

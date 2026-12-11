@@ -49,6 +49,8 @@ type answeredBy struct {
 
 func (a *answeredBy) Name() string { return a.inner.Name() }
 
+func (a *answeredBy) Capabilities() model.Capabilities { return a.inner.Capabilities() }
+
 func (a *answeredBy) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
 		for resp, err := range a.inner.GenerateContent(ctx, req, stream) {

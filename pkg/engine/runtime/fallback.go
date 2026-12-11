@@ -82,6 +82,9 @@ func newFallbackModel(chain []model.LLM) model.LLM {
 // Name is the primary model's name: the one configured and shown.
 func (f *fallbackModel) Name() string { return f.chain[0].Name() }
 
+// Capabilities reports the primary model's capabilities.
+func (f *fallbackModel) Capabilities() model.Capabilities { return f.chain[0].Capabilities() }
+
 func (f *fallbackModel) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
 		var errs []error

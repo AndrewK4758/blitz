@@ -44,7 +44,8 @@ type recorder struct {
 	configs []*genai.GenerateContentConfig
 }
 
-func (r *recorder) Name() string { return r.name }
+func (r *recorder) Name() string                     { return r.name }
+func (r *recorder) Capabilities() model.Capabilities { return model.Capabilities{} }
 func (r *recorder) GenerateContent(_ context.Context, req *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
 		r.mu.Lock()

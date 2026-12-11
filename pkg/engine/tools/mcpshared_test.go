@@ -165,10 +165,17 @@ func TestIdleMCPServerStopsAndStartsAgain(t *testing.T) {
 	end()
 	gone(t, second, "stopped once idle after its call")
 
-	// Shut down for good: no idle check runs afterwards.
 	third := echoPID(t, m)
+	endList := s.startList() // a listing/connect in progress
+	time.Sleep(3 * mcpIdleTimeout)
+	assert.True(t, running(third), "not stopped mid-listing")
+	endList()
+	gone(t, third, "stopped once idle after listing")
+
+	// Shut down for good: no idle check runs afterwards.
+	fourth := echoPID(t, m)
 	m.Close()
-	gone(t, third, "closed")
+	gone(t, fourth, "closed")
 	s.idleMu.Lock()
 	assert.Nil(t, s.idleTimer)
 	s.idleMu.Unlock()

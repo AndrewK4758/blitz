@@ -467,7 +467,8 @@ func (s *syncBuffer) Write(p []byte) (int, error) {
 // blockingLLM blocks until the request context is cancelled.
 type blockingLLM struct{ started chan struct{} }
 
-func (b *blockingLLM) Name() string { return "blocking" }
+func (b *blockingLLM) Name() string                     { return "blocking" }
+func (b *blockingLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
 func (b *blockingLLM) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
 		select {

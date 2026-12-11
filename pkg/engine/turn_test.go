@@ -314,8 +314,9 @@ type heldModel struct {
 	once    sync.Once
 }
 
-func (m *heldModel) Name() string { return "gemini-3.8-flash" }
-func (m *heldModel) open()        { m.once.Do(func() { close(m.release) }) }
+func (m *heldModel) Name() string                     { return "gemini-3.8-flash" }
+func (m *heldModel) Capabilities() model.Capabilities { return model.Capabilities{} }
+func (m *heldModel) open()                            { m.once.Do(func() { close(m.release) }) }
 func (m *heldModel) GenerateContent(ctx context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
 		select {

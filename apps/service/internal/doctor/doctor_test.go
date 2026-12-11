@@ -695,3 +695,14 @@ func TestDoctorGuardrails(t *testing.T) {
 	assert.Contains(t, got[0], filepath.Join(dir, "broken.md"))
 	assert.Contains(t, got[0], "front matter")
 }
+
+func TestDoctorEnterpriseProviderWithoutURL(t *testing.T) {
+	_, ws := doctorHome(t, "[llm]\nprovider = \"enterprise\"\n")
+	checks := Run(context.Background(), Options{Dir: ws})
+	assertChecks(t, checks, []wantCheck{
+		{"organization", statusFail, "no organization URL set"},
+	})
+	for _, c := range checks {
+		assert.NotContains(t, c.detail, "no API key for provider")
+	}
+}

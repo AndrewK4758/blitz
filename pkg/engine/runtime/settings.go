@@ -79,6 +79,8 @@ func withModelSettings(m model.LLM, provider string) model.LLM {
 
 func (m *settingsModel) Name() string { return m.inner.Name() }
 
+func (m *settingsModel) Capabilities() model.Capabilities { return m.inner.Capabilities() }
+
 func (m *settingsModel) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
 	o := m.origin()
 	back := namesBack(req)
@@ -326,6 +328,8 @@ func withAgentSettings(m model.LLM, spec *agents.AgentSpec) model.LLM {
 }
 
 func (m *agentSettingsModel) Name() string { return m.inner.Name() }
+
+func (m *agentSettingsModel) Capabilities() model.Capabilities { return m.inner.Capabilities() }
 
 func (m *agentSettingsModel) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
 	if m.hasSettings {

@@ -273,6 +273,22 @@ func TestSetProvider(t *testing.T) {
 	assert.Equal(t, "", info.Provider, "provider removed")
 	assert.Equal(t, "", info.DefaultModel, "model removed")
 	assert.Equal(t, map[string]string{"anthropic": "claude-opus-5-5", "vertex-anthropic": "claude-opus-5-5"}, info.Models, "the provider keeps its own (Claude on Vertex AI shares it)")
+
+	_, err = SetProvider("", ws, ProviderChoice{Provider: "enterprise", Model: "enterprise/smart"})
+	require.NoError(t, err)
+	cfg, err = LoadWorkspace("", ws)
+	require.NoError(t, err)
+	assert.Equal(t, "enterprise", cfg.LLM.Provider)
+	assert.Equal(t, "enterprise/smart", cfg.Blitz.DefaultModel)
+	assert.Empty(t, cfg.Warnings, "no unknown [llm.enterprise] section written")
+
+	_, err = SetProvider("", ws, ProviderChoice{Provider: "enterprise"})
+	require.NoError(t, err)
+	cfg, err = LoadWorkspace("", ws)
+	require.NoError(t, err)
+	assert.Equal(t, "enterprise", cfg.LLM.Provider)
+	assert.Equal(t, "", cfg.Blitz.DefaultModel)
+	assert.Equal(t, "", cfg.ModelName())
 	assert.Equal(t, KeyKeychain, source(t, ws, "anthropic").KeySource, "removing the provider keeps its key")
 
 	// Refused before anything is written.
@@ -863,6 +879,12 @@ func TestSetProviderLists(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"gemini", "openai"}, info.Active)
 	assert.Equal(t, map[string][]string{"gemini": {"gemini-3.8-flash", "gemini-4-carbon"}}, info.MenuModels)
+
+	_, err = SetValue("", ws, "llm.providers", "enterprise, openai")
+	require.NoError(t, err)
+	info, err = Describe("", ws)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"enterprise", "openai"}, info.Active)
 }
 
 // A key left as modenv's xor: value is decoded when the secrets resolve.

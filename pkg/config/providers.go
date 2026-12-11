@@ -50,10 +50,8 @@ var KeyedProviders = []string{"gemini", "anthropic", "openai"}
 // cloud's chain: Claude on Bedrock and on Vertex AI, and models on Azure.
 var CloudProviders = []string{"bedrock", "azure", "vertex-anthropic"}
 
-// Providers are the values llm.provider takes, the one list of them
-// (an organization's provider, "enterprise", comes from the connection,
-// not this setting).
-var Providers = []string{"gemini", "anthropic", "openai", "ollama", "bedrock", "azure", "vertex-anthropic", "api", "antigravity", "claude-acp"}
+// Providers are the values llm.provider takes, the one list of them.
+var Providers = []string{"gemini", "anthropic", "openai", "ollama", "bedrock", "azure", "vertex-anthropic", "api", "enterprise", "antigravity", "claude-acp"}
 
 // ValidProvider reports whether p is a provider Blitz can use.
 func ValidProvider(p string) bool { return slices.Contains(Providers, p) }
@@ -245,7 +243,7 @@ var modelProviders = []string{"gemini", "anthropic", "vertex-anthropic", "openai
 // splitModelRef splits "provider/model" as the runtime does
 // (runtime.ParseModelRef): a prefix counts only when it's a provider.
 func splitModelRef(ref string) (provider, name string, prefixed bool) {
-	if p, rest, ok := strings.Cut(ref, "/"); ok && rest != "" && slices.Contains(modelProviders, strings.ToLower(p)) {
+	if p, rest, ok := strings.Cut(ref, "/"); ok && rest != "" && ValidProvider(strings.ToLower(p)) {
 		return strings.ToLower(p), rest, true
 	}
 	return "", ref, false
@@ -1002,6 +1000,15 @@ func SetProvider(prefixDir, workspace string, c ProviderChoice) (string, error) 
 		if c.Provider == "" {
 			return "", errors.New("a provider is needed to save its sign-in")
 		}
+	case c.Provider == "enterprise":
+		model := ""
+		switch {
+		case prefixed && p != "enterprise":
+			model = c.Model
+		case name != "":
+			model = "enterprise/" + name
+		}
+		edits = append(edits, settingEdit{"llm", "provider", c.Provider}, settingEdit{"blitz", "default_model", model})
 	case c.Provider == "" || (prefixed && p != c.Provider):
 		edits = append(edits, settingEdit{"llm", "provider", c.Provider}, settingEdit{"blitz", "default_model", c.Model})
 	default:

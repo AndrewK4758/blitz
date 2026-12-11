@@ -416,6 +416,8 @@ type streamingModel struct {
 
 func (m *streamingModel) Name() string { return m.inner.Name() }
 
+func (m *streamingModel) Capabilities() model.Capabilities { return m.inner.Capabilities() }
+
 func (m *streamingModel) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
 		name := m.inner.Name()

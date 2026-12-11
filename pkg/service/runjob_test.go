@@ -481,7 +481,8 @@ func TestRunJobPauses(t *testing.T) {
 // cancelled, as one working on a long reply would.
 type waiting struct{}
 
-func (waiting) Name() string { return "waiting" }
+func (waiting) Name() string                     { return "waiting" }
+func (waiting) Capabilities() model.Capabilities { return model.Capabilities{} }
 
 func (waiting) GenerateContent(ctx context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {

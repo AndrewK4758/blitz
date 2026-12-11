@@ -60,7 +60,8 @@ type capLimitedModel struct {
 	failAfter bool
 }
 
-func (m *capLimitedModel) Name() string { return "capped" }
+func (m *capLimitedModel) Name() string                     { return "capped" }
+func (m *capLimitedModel) Capabilities() model.Capabilities { return model.Capabilities{} }
 
 func (m *capLimitedModel) GenerateContent(_ context.Context, req *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {

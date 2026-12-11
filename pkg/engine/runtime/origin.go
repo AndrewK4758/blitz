@@ -116,11 +116,6 @@ func stampResponse(o Origin, resp *model.LLMResponse) {
 	if _, set := resp.CustomMetadata[OriginKey]; !set {
 		resp.CustomMetadata[OriginKey] = map[string]any{"api": o.API, "provider": o.Provider, "model": o.Model}
 	}
-	if u := resp.UsageMetadata; u != nil && o.API == "openai" && u.ThoughtsTokenCount > 0 {
-		// OpenAI's output tokens include its reasoning; Gemini's candidates,
-		// the form usage is kept in, don't (CA-122).
-		u.CandidatesTokenCount = max(u.CandidatesTokenCount-u.ThoughtsTokenCount, 0)
-	}
 	if resp.Content == nil {
 		return
 	}

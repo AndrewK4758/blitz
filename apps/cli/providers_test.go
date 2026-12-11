@@ -103,6 +103,11 @@ func TestProviders(t *testing.T) {
 	assert.Equal(t, "ollama", c.LLM.Provider)
 	assert.Equal(t, "ollama/qwen3", c.Blitz.DefaultModel)
 
+	_, err = runBlitz(t, "-c", cfg, "providers", "use", "enterprise")
+	require.NoError(t, err)
+	c, _ = config.Load(cfg)
+	assert.Equal(t, "enterprise", c.LLM.Provider)
+
 	_, err = runBlitz(t, "-c", cfg, "providers", "remove", "gemini")
 	require.NoError(t, err, "a script removes without being asked")
 

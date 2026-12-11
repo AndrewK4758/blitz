@@ -272,7 +272,8 @@ func TestJudgeGoal(t *testing.T) {
 // stalledModel answers nothing until its call is cancelled.
 type stalledModel struct{}
 
-func (stalledModel) Name() string { return "stalled" }
+func (stalledModel) Name() string                     { return "stalled" }
+func (stalledModel) Capabilities() model.Capabilities { return model.Capabilities{} }
 
 func (stalledModel) GenerateContent(ctx context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
@@ -437,7 +438,8 @@ type tierAwareStubLLM struct {
 	reply    string
 }
 
-func (s *tierAwareStubLLM) Name() string { return s.name }
+func (s *tierAwareStubLLM) Name() string                     { return s.name }
+func (s *tierAwareStubLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
 
 func (s *tierAwareStubLLM) GenerateContent(ctx context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	if s.seenTier != nil {

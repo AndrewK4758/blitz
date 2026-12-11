@@ -191,7 +191,8 @@ type callScript struct {
 	reqs  []*model.LLMRequest
 }
 
-func (m *callScript) Name() string { return m.name }
+func (m *callScript) Name() string                     { return m.name }
+func (m *callScript) Capabilities() model.Capabilities { return model.Capabilities{} }
 
 func (m *callScript) GenerateContent(_ context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {

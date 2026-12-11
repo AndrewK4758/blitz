@@ -39,7 +39,8 @@ import (
 // decides, so an eval run stays going on until it's stopped.
 type hangingLLM struct{}
 
-func (hangingLLM) Name() string { return "hanging" }
+func (hangingLLM) Name() string                     { return "hanging" }
+func (hangingLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
 
 func (hangingLLM) GenerateContent(ctx context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {

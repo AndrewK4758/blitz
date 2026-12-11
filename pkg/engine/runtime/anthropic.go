@@ -205,6 +205,10 @@ func anthropicProfile(cfg config.AnthropicConfig) (*anthropicconfig.Config, erro
 
 func (m *anthropicModel) Name() string { return m.name }
 
+func (m *anthropicModel) Capabilities() model.Capabilities {
+	return model.Capabilities{AcceptsOutputSchemaAndTools: true}
+}
+
 // GenerateContent sends one request. When streaming, text arrives as partial
 // responses followed by one complete, non-partial response (the same shape
 // the Gemini model produces), which is what the engine persists. A request

@@ -39,7 +39,8 @@ type promptLLM struct {
 	prompts []string
 }
 
-func (p *promptLLM) Name() string { return "drafter" }
+func (p *promptLLM) Name() string                     { return "drafter" }
+func (p *promptLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
 
 func (p *promptLLM) GenerateContent(_ context.Context, req *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	var b strings.Builder

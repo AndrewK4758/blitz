@@ -391,7 +391,8 @@ func TestPartialWorkerRunUndoReportsTheError(t *testing.T) {
 // cancelled, as a model working on a long reply would.
 type thinking struct{ calls chan struct{} }
 
-func (m thinking) Name() string { return "thinking" }
+func (m thinking) Name() string                     { return "thinking" }
+func (m thinking) Capabilities() model.Capabilities { return model.Capabilities{} }
 
 func (m thinking) GenerateContent(ctx context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {

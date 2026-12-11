@@ -90,6 +90,7 @@ type mcpServer struct {
 	idleMu    sync.Mutex
 	idleAfter time.Duration // mcpIdleTimeout when it was made
 	lastUse   time.Time     // when it was last listed or called
+	inFlight  int           // active tool listings (never idle-stopped mid-connect)
 	idleTimer *time.Timer   // stops its process once idle (stdio only)
 	shut      bool          // shut down for good
 }
@@ -823,7 +824,7 @@ func (r *recordingToolset) Tools(ctx agent.ReadonlyContext) ([]tool.Tool, error)
 	if ok, _ := r.srv.health.Allow(); !ok {
 		return nil, nil
 	}
-	r.srv.touch()
+	defer r.srv.startList()()
 	lctx, cancel := context.WithTimeout(ctx, mcpListTimeout)
 	defer cancel()
 	tools, err := r.srv.toolset.Tools(readonlyWith{adkReadonly{ctx}, lctx})

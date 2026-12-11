@@ -44,6 +44,8 @@ func NewUnavailableModel(name, why string) model.LLM {
 
 func (m *unavailableModel) Name() string { return m.name }
 
+func (m *unavailableModel) Capabilities() model.Capabilities { return model.Capabilities{} }
+
 func (m *unavailableModel) GenerateContent(context.Context, *model.LLMRequest, bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
 		yield(nil, fmt.Errorf("%w: %s", ErrModelUnavailable, m.why))

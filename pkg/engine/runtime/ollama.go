@@ -86,6 +86,18 @@ func (a *ollamaAuto) Name() string {
 	return "ollama"
 }
 
+// Capabilities reports the resolved model's capabilities, or OpenAI-compatible
+// defaults before the first call.
+func (a *ollamaAuto) Capabilities() model.Capabilities {
+	a.mu.Lock()
+	inner := a.inner
+	a.mu.Unlock()
+	if inner != nil {
+		return inner.Capabilities()
+	}
+	return model.Capabilities{AcceptsOutputSchemaAndTools: true}
+}
+
 // resolve finds the model on the first call, and again after a failure.
 func (a *ollamaAuto) resolve(ctx context.Context) (model.LLM, error) {
 	a.finding.Lock()

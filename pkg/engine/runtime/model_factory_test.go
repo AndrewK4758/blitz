@@ -248,8 +248,13 @@ func TestBuildProviderModel(t *testing.T) {
 		},
 		{name: "none: openai address", model: "gpt-x", cfg: func(c *config.Config) { c.LLM.OpenAI.BaseURL = "http://127.0.0.1:1/v1" }, want: "openai"},
 		{name: "none: ollama", model: "llama", want: "openai"},
+		{name: "enterprise without url", provider: "enterprise", err: "[enterprise] url"},
+		{name: "enterprise connected", provider: "enterprise", model: "fast", cfg: func(c *config.Config) {
+			s := newOrgService(t)
+			*c = *signedIn(t, s)
+		}, want: "openai", wantName: "fast"},
 		// A misspelt provider is never Gemini's model under its name (N26 engine-runtime#17).
-		{name: "unknown with a gemini key", provider: "antropic", model: "claude-opus-5", cfg: func(c *config.Config) { c.LLM.Gemini.APIKey = "AIza" }, err: `unknown provider "antropic" (gemini, anthropic, openai, ollama, bedrock, azure, vertex-anthropic, api, antigravity or claude-acp)`},
+		{name: "unknown with a gemini key", provider: "antropic", model: "claude-opus-5", cfg: func(c *config.Config) { c.LLM.Gemini.APIKey = "AIza" }, err: `unknown provider "antropic" (gemini, anthropic, openai, ollama, bedrock, azure, vertex-anthropic, api, enterprise, antigravity or claude-acp)`},
 		{name: "unknown", provider: "mystery", err: `unknown provider "mystery"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -469,4 +474,36 @@ func TestGeminiOnVertexAITools(t *testing.T) {
 	require.NotNil(t, got)
 	assert.Contains(t, body, "googleSearch", "Gemini's own search")
 	assert.NotContains(t, body, "includeServerSideToolInvocations")
+}
+
+func TestModelCapabilities(t *testing.T) {
+	innerTrue := &anthropicModel{name: "claude-opus-5-5"}
+	innerFalse := NewMockLLM("mock")
+	cases := []struct {
+		name string
+		llm  model.LLM
+		want model.Capabilities
+	}{
+		{"anthropic", &anthropicModel{name: "claude"}, model.Capabilities{AcceptsOutputSchemaAndTools: true}},
+		{"antigravity", &antigravityModel{name: "agy"}, model.Capabilities{AcceptsOutputSchemaAndTools: true}},
+		{"api", &apiModel{inner: innerTrue}, model.Capabilities{AcceptsOutputSchemaAndTools: true}},
+		{"answeredBy", &answeredBy{inner: innerTrue}, model.Capabilities{AcceptsOutputSchemaAndTools: true}},
+		{"escalating", &escalatingModel{primary: innerTrue}, model.Capabilities{AcceptsOutputSchemaAndTools: true}},
+		{"fallback", &fallbackModel{chain: []model.LLM{innerTrue, innerFalse}}, model.Capabilities{AcceptsOutputSchemaAndTools: true}},
+		{"image", &imageModel{inner: innerTrue}, model.Capabilities{AcceptsOutputSchemaAndTools: true}},
+		{"mock", innerFalse, model.Capabilities{}},
+		{"toolCallParsing", &toolCallParsingModel{inner: innerTrue}, model.Capabilities{AcceptsOutputSchemaAndTools: true}},
+		{"ollama unresolved", &ollamaAuto{}, model.Capabilities{AcceptsOutputSchemaAndTools: true}},
+		{"ollama resolved", &ollamaAuto{inner: innerFalse}, model.Capabilities{}},
+		{"outputCap", &outputCapModel{inner: innerTrue}, model.Capabilities{AcceptsOutputSchemaAndTools: true}},
+		{"streaming", &streamingModel{inner: innerTrue}, model.Capabilities{AcceptsOutputSchemaAndTools: true}},
+		{"settings", &settingsModel{inner: innerTrue}, model.Capabilities{AcceptsOutputSchemaAndTools: true}},
+		{"agentSettings", &agentSettingsModel{inner: innerTrue}, model.Capabilities{AcceptsOutputSchemaAndTools: true}},
+		{"unavailable", &unavailableModel{name: "off"}, model.Capabilities{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, tc.llm.Capabilities())
+		})
+	}
 }

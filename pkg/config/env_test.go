@@ -74,7 +74,7 @@ func TestModelName(t *testing.T) {
 	cfg.LLM.Bedrock.Model, cfg.LLM.Azure.Model = "bed", "az"
 	for provider, want := range map[string]string{
 		"gemini": "gem", "": "gem", "openai": "oai", "Ollama": "oai", "anthropic": "claude",
-		"vertex-anthropic": "claude", "bedrock": "bed", "azure": "az",
+		"vertex-anthropic": "claude", "bedrock": "bed", "azure": "az", "enterprise": "",
 	} {
 		t.Run(provider, func(t *testing.T) {
 			cfg.LLM.Provider = provider

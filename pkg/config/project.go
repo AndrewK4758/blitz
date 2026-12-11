@@ -663,6 +663,8 @@ func (c *Config) providerReady(ref string) bool {
 		return c.LLM.Azure.Resource != "" || c.LLM.Azure.BaseURL != "" || c.LLM.Azure.AnthropicBaseURL != "" || c.LLM.Azure.Auth != ""
 	case "api":
 		return c.LLM.API.BaseURL != ""
+	case "enterprise":
+		return c.Enterprise.URL != ""
 	}
 	return false
 }

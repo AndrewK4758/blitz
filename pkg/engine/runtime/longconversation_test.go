@@ -44,7 +44,8 @@ type chattyLLM struct {
 	turn  bool     // the next call starts a turn
 }
 
-func (*chattyLLM) Name() string { return "gemini-3.8-flash" }
+func (*chattyLLM) Name() string                     { return "gemini-3.8-flash" }
+func (*chattyLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
 
 func (m *chattyLLM) GenerateContent(_ context.Context, req *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {

@@ -204,7 +204,8 @@ func TestConformanceOpenAIReasoningCountedOnce(t *testing.T) {
 // servedBy answers as the model it's named.
 type servedBy struct{ name string }
 
-func (m servedBy) Name() string { return m.name }
+func (m servedBy) Name() string                     { return m.name }
+func (m servedBy) Capabilities() model.Capabilities { return model.Capabilities{} }
 
 func (m servedBy) GenerateContent(context.Context, *model.LLMRequest, bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
@@ -219,7 +220,8 @@ func (m servedBy) GenerateContent(context.Context, *model.LLMRequest, bool) iter
 // failing refuses every call.
 type failing struct{ name string }
 
-func (m failing) Name() string { return m.name }
+func (m failing) Name() string                     { return m.name }
+func (m failing) Capabilities() model.Capabilities { return model.Capabilities{} }
 
 func (m failing) GenerateContent(context.Context, *model.LLMRequest, bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) { yield(nil, errors.New("overloaded")) }

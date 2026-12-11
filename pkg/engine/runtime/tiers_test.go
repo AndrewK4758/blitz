@@ -244,7 +244,8 @@ type recordingLLM struct {
 	calls    *atomic.Int32
 }
 
-func (r *recordingLLM) Name() string { return r.name }
+func (r *recordingLLM) Name() string                     { return r.name }
+func (r *recordingLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
 
 func (r *recordingLLM) GenerateContent(ctx context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	if r.calls != nil {

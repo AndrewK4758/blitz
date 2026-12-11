@@ -551,6 +551,8 @@ func TestProviderReadySignIn(t *testing.T) {
 		{"gemini ADC", "gemini/flash", func(c *Config) { c.LLM.Gemini.Auth = AuthADC }, true},
 		{"bedrock profile", "bedrock/claude", func(c *Config) { c.LLM.Bedrock.Auth = AuthOAuth }, true},
 		{"azure entra", "azure/gpt", func(c *Config) { c.LLM.Azure.Auth = AuthEntra }, true},
+		{"enterprise, no url", "enterprise/smart", func(*Config) {}, false},
+		{"enterprise connected", "enterprise/smart", func(c *Config) { c.Enterprise.URL = "https://blitz.acme.com" }, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

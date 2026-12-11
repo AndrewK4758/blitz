@@ -497,6 +497,11 @@ func (m *MockLLM) Name() string {
 	return m.ModelName
 }
 
+// Capabilities reports the mock model's capabilities.
+func (m *MockLLM) Capabilities() model.Capabilities {
+	return model.Capabilities{}
+}
+
 // GenerateContent records the request and answers with the next scripted
 // response ("Done." once they run out), as one final response whether or
 // not streaming was asked for. As strict as the APIs it stands for: a
@@ -645,6 +650,10 @@ type toolCallParsingModel struct {
 
 func (m *toolCallParsingModel) Name() string {
 	return m.inner.Name()
+}
+
+func (m *toolCallParsingModel) Capabilities() model.Capabilities {
+	return m.inner.Capabilities()
 }
 
 func (m *toolCallParsingModel) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {

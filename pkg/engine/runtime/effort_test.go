@@ -151,7 +151,8 @@ type effortCaptureLLM struct {
 	lastBudget *int32
 }
 
-func (c *effortCaptureLLM) Name() string { return c.name }
+func (c *effortCaptureLLM) Name() string                     { return c.name }
+func (c *effortCaptureLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
 
 func (c *effortCaptureLLM) GenerateContent(ctx context.Context, req *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	c.lastEffort = effortFrom(ctx)

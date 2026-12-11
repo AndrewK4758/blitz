@@ -42,9 +42,10 @@ type gated struct {
 	once    sync.Once
 }
 
-func newGated() *gated        { return &gated{release: make(chan struct{})} }
-func (g *gated) Name() string { return "gemini-3.8-flash" }
-func (g *gated) open()        { g.once.Do(func() { close(g.release) }) }
+func newGated() *gated                            { return &gated{release: make(chan struct{})} }
+func (g *gated) Name() string                     { return "gemini-3.8-flash" }
+func (g *gated) Capabilities() model.Capabilities { return model.Capabilities{} }
+func (g *gated) open()                            { g.once.Do(func() { close(g.release) }) }
 func (g *gated) GenerateContent(ctx context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
 		select {

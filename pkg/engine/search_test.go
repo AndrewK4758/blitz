@@ -572,7 +572,8 @@ func TestSearchEnrichment(t *testing.T) {
 // failingLLM fails every call.
 type failingLLM struct{}
 
-func (failingLLM) Name() string { return "failing" }
+func (failingLLM) Name() string                     { return "failing" }
+func (failingLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
 
 func (failingLLM) GenerateContent(context.Context, *model.LLMRequest, bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) { yield(nil, errors.New("model unavailable")) }

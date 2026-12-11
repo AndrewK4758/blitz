@@ -182,7 +182,7 @@ const DefaultGoalMaxContinues = 20
 // LLMConfig holds provider configurations for LLM backends.
 type LLMConfig struct {
 	// Provider is the model provider: gemini, openai, anthropic, ollama,
-	// bedrock, azure, vertex-anthropic, api or antigravity.
+	// bedrock, azure, vertex-anthropic, api, enterprise, antigravity or claude-acp.
 	Provider string `toml:"provider"`
 	// MaxRetries is how often a failed model request is retried (rate
 	// limits, overload, 5xx, connection errors), with exponential backoff
@@ -486,6 +486,8 @@ func (c *Config) ModelName() string {
 		return c.LLM.Azure.Model
 	case "api":
 		return c.LLM.API.Model
+	case "enterprise":
+		return ""
 	default:
 		return c.LLM.Gemini.Model
 	}

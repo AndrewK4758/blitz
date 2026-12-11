@@ -79,13 +79,13 @@ func TestStampResponse(t *testing.T) {
 	stampResponse(fromClaude, nil)
 }
 
-// OpenAI's output tokens include its reasoning; usage is kept as Gemini
-// counts it, reasoning apart (CA-122).
+// Usage is kept as the model adapters report it, reasoning apart from
+// candidates (CA-122; openaimodel already separates them in ADK v2.9.1+).
 func TestStampResponseUsage(t *testing.T) {
 	for _, tc := range []struct {
 		o          Origin
 		candidates int32
-	}{{fromGPT, 200}, {fromGemini, 300}, {fromClaude, 300}} {
+	}{{fromGPT, 300}, {fromGemini, 300}, {fromClaude, 300}} {
 		t.Run(tc.o.API, func(t *testing.T) {
 			resp := &model.LLMResponse{UsageMetadata: &genai.GenerateContentResponseUsageMetadata{CandidatesTokenCount: 300, ThoughtsTokenCount: 100}}
 			stampResponse(tc.o, resp)

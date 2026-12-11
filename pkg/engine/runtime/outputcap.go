@@ -52,6 +52,8 @@ func capOutput(m model.LLM) model.LLM {
 
 func (m *outputCapModel) Name() string { return m.inner.Name() }
 
+func (m *outputCapModel) Capabilities() model.Capabilities { return m.inner.Capabilities() }
+
 func (m *outputCapModel) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
 		req = m.clamp(req)

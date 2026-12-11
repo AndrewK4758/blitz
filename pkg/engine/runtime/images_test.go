@@ -373,7 +373,8 @@ func TestModelsThatReadPDFs(t *testing.T) {
 // namedModel is a model with a name only.
 type namedModel struct{ name string }
 
-func (m namedModel) Name() string { return m.name }
+func (m namedModel) Name() string                     { return m.name }
+func (m namedModel) Capabilities() model.Capabilities { return model.Capabilities{} }
 func (m namedModel) GenerateContent(context.Context, *model.LLMRequest, bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(func(*model.LLMResponse, error) bool) {}
 }

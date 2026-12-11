@@ -75,6 +75,8 @@ func withImages(llm model.LLM, media *mediaSource) model.LLM {
 
 func (m *imageModel) Name() string { return m.inner.Name() }
 
+func (m *imageModel) Capabilities() model.Capabilities { return m.inner.Capabilities() }
+
 func (m *imageModel) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
 	if req != nil && len(req.Contents) > 0 {
 		pruned := req.Contents

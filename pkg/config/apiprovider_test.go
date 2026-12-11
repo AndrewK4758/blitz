@@ -331,9 +331,10 @@ func TestSetProviderAPI(t *testing.T) {
 	}
 }
 
-// The api provider is valid in llm.provider and named in its errors.
+// The api and enterprise providers are valid in llm.provider and named in its errors.
 func TestAPIProviderIsValid(t *testing.T) {
 	assert.True(t, ValidProvider("api"))
+	assert.True(t, ValidProvider("enterprise"))
 	keysEnv(t)
 	_, err := SetValue("", "", "llm.provider", "nope")
 	assert.ErrorContains(t, err, "antigravity or claude-acp")

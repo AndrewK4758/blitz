@@ -270,7 +270,8 @@ type multiChunkModel struct {
 	name string
 }
 
-func (m multiChunkModel) Name() string { return m.name }
+func (m multiChunkModel) Name() string                     { return m.name }
+func (m multiChunkModel) Capabilities() model.Capabilities { return model.Capabilities{} }
 func (m multiChunkModel) GenerateContent(_ context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
 		if !yield(&model.LLMResponse{Partial: true, Content: genai.NewContentFromText("hel", genai.RoleModel)}, nil) {

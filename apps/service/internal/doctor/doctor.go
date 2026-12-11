@@ -120,6 +120,8 @@ func Run(ctx context.Context, o Options) []Check {
 		// The organization's models stand in for the person's own.
 		st, detail := checkEnterprise(ctx, cfg.Enterprise.URL, secrets.Default(cfgDir), online)
 		add("organization", st, "%s", detail)
+	case strings.EqualFold(cfg.LLM.Provider, "enterprise"):
+		add("organization", statusFail, "no organization URL set: connect with Settings › Providers › Organization or `blitz enterprise connect <url>`")
 	case cfg.LLM.Provider == "gemini" && cfg.LLM.Gemini.UsesADC():
 		st, detail := checkADC("gemini", cfg.LLM.Gemini.ProjectID, cfg.LLM.Gemini.Location, confirm)
 		add("credentials", st, "%s", detail)

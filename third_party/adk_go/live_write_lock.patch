@@ -1,14 +1,14 @@
 --- a/internal/llminternal/googlellm/live_connection.go
 +++ b/internal/llminternal/googlellm/live_connection.go
-@@ -19,6 +19,7 @@
- 	"fmt"
+@@ -20,6 +20,7 @@
  	"log"
+ 	"reflect"
  	"strings"
 +	"sync"
  
  	"google.golang.org/genai"
  
-@@ -29,6 +30,10 @@
+@@ -30,6 +31,10 @@
  type LiveConnection struct {
  	// Using the correct Session type from the GenAI SDK.
  	sdkSession *genai.Session
@@ -18,8 +18,8 @@
 +	writeMu sync.Mutex
  
  	modelName               string
- 	backend                 genai.Backend
-@@ -48,6 +53,8 @@
+ 	inputTranscriptionText  string
+@@ -47,6 +52,8 @@
  
  // SendHistory sends the conversation history to prime the session.
  func (c *LiveConnection) SendHistory(ctx context.Context, history []*genai.Content) error {
@@ -28,7 +28,7 @@
  	// TODO: genai seems to be missing initial_history_in_client_content flag
  	isGemini31 := strings.Contains(c.modelName, "gemini-3.1")
  	if isGemini31 {
-@@ -95,6 +102,8 @@
+@@ -135,6 +142,8 @@
  
  // SendContent sends unary content or function responses to the model.
  func (c *LiveConnection) SendContent(ctx context.Context, content *genai.Content) error {
@@ -37,7 +37,7 @@
  	if content == nil || len(content.Parts) == 0 {
  		return fmt.Errorf("empty content")
  	}
-@@ -142,6 +151,8 @@
+@@ -179,6 +188,8 @@
  
  // SendRealtime sends real-time input (audio/video).
  func (c *LiveConnection) SendRealtime(ctx context.Context, input any) error {
@@ -46,7 +46,7 @@
  	switch v := input.(type) {
  	case *genai.Blob:
  		if v.MIMEType == "" {
-@@ -287,6 +298,8 @@
+@@ -349,6 +360,8 @@
  
  // Close closes the live server connection.
  func (c *LiveConnection) Close() error {
