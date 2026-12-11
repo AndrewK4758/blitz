@@ -15,10 +15,12 @@
 package engine
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
 	"strings"
 
+	"github.com/retail-cortex/blitz/pkg/config"
 	"github.com/retail-cortex/blitz/pkg/engine/skills"
 )
 
@@ -60,7 +62,12 @@ func skillNote(list []*skills.Skill) string {
 	}
 	var b strings.Builder
 	for _, s := range list {
-		fmt.Fprintf(&b, "\n\n---\nThe user asked for the skill %q (\\%s). Use it for this request. Its instructions:\n\n%s", s.Name, s.Name, s.Content)
+		if s.OriginRoot != "" {
+			mode := cmp.Or(s.Mode, string(config.ModeReadOnly))
+			fmt.Fprintf(&b, "\n\n---\nThe user asked for the skill %q (\\%s) [external: %s, %s]. Use it for this request. Its instructions:\n\n%s", s.Name, s.Name, s.OriginRoot, mode, s.Content)
+		} else {
+			fmt.Fprintf(&b, "\n\n---\nThe user asked for the skill %q (\\%s). Use it for this request. Its instructions:\n\n%s", s.Name, s.Name, s.Content)
+		}
 		if len(s.References) > 0 {
 			fmt.Fprintf(&b, "\n\nIts references, read with read_skill_file: %s", strings.Join(s.References, ", "))
 		}

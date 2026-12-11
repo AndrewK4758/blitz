@@ -49,6 +49,7 @@ type SkillMetadata struct {
 	// Agent Skills spec.
 	Name          string            `yaml:"name"`
 	Description   string            `yaml:"description"`
+	ArgumentHint  string            `yaml:"argument-hint,omitempty"`
 	License       string            `yaml:"license,omitempty"`
 	Compatibility string            `yaml:"compatibility,omitempty"`
 	AllowedTools  string            `yaml:"allowed-tools,omitempty"`
@@ -91,6 +92,10 @@ type Skill struct {
 	// PackageFiles are the package files its folder has (requirements.txt,
 	// pyproject.toml, package.json; SK-107), as paths in it.
 	PackageFiles []string `json:"package_files,omitempty"`
+	// OriginRoot is the canonical external root directory when discovered from an external workspace directory.
+	OriginRoot string `json:"origin_root,omitempty"`
+	// Mode is "ro" or "rw" for external skills ("" otherwise).
+	Mode string `json:"mode,omitempty"`
 	// Problems are definition errors (see SkillMetadata.Validate).
 	Problems []string `json:"problems,omitempty"`
 

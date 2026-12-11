@@ -23,13 +23,21 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/retail-cortex/blitz/pkg/config"
 	"github.com/retail-cortex/blitz/pkg/engine/skills/builtin"
 )
+
+// ExternalOrigin identifies a mounted external workspace root and its mode.
+type ExternalOrigin struct {
+	Dir  string
+	Mode string // "ro" or "rw"
+}
 
 // Provider discovers, indexes, and activates skills across embedded and external paths.
 type Provider struct {
@@ -51,6 +59,7 @@ type Provider struct {
 	// (SetVersions), and byDir each such folder's skill, loaded once.
 	versions func(agent string) map[string]string
 	byDir    map[string]*Skill
+	origins  []ExternalOrigin
 }
 
 // NewProvider initializes the skills provider with embedded built-in skills.
@@ -159,6 +168,90 @@ func (p *Provider) DiscoverExternal(dirs []string) error {
 	err := p.discover(dirs)
 	p.stamps = stamps(p.dirs)
 	return err
+}
+
+// SetExternalOrigins records the mounted external roots so discovered skills
+// carry their external OriginRoot and ro/rw Mode across reloads.
+func (p *Provider) SetExternalOrigins(origins []ExternalOrigin) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([]ExternalOrigin, 0, len(origins))
+	for _, o := range origins {
+		dir := config.ExpandHome(o.Dir)
+		if real, err := filepath.EvalSymlinks(dir); err == nil {
+			dir = real
+		}
+		out = append(out, ExternalOrigin{Dir: filepath.Clean(dir), Mode: o.Mode})
+	}
+	p.origins = out
+	for name, s := range p.skills {
+		if s.hostDir == "" {
+			continue
+		}
+		origin, mode := matchExternalOrigin(p.origins, s.hostDir)
+		if origin == s.OriginRoot && mode == s.Mode {
+			continue
+		}
+		cp := *s
+		cp.OriginRoot, cp.Mode = origin, mode
+		p.skills[name] = &cp
+	}
+	for dir, s := range p.byDir {
+		if s == nil || s.hostDir == "" {
+			continue
+		}
+		origin, mode := matchExternalOrigin(p.origins, s.hostDir)
+		if origin == s.OriginRoot && mode == s.Mode {
+			continue
+		}
+		cp := *s
+		cp.OriginRoot, cp.Mode = origin, mode
+		p.byDir[dir] = &cp
+	}
+}
+
+// SetDirs replaces the external search directories in exact precedence order
+// and rediscovers non-builtin skills while keeping built-ins, SwitchOff,
+// SetVersions, and organization Lock directories intact.
+func (p *Provider) SetDirs(dirs []string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.dirs = make([]string, 0, len(dirs))
+	for _, d := range dirs {
+		if d != "" && !slices.Contains(p.dirs, d) {
+			p.dirs = append(p.dirs, d)
+		}
+	}
+	return p.rediscover(stamps(p.dirs))
+}
+
+func matchExternalOrigin(origins []ExternalOrigin, hostDir string) (string, string) {
+	if hostDir == "" || len(origins) == 0 {
+		return "", ""
+	}
+	cand := filepath.Clean(hostDir)
+	if real, err := filepath.EvalSymlinks(cand); err == nil {
+		cand = real
+	}
+	bestRoot, bestMode := "", ""
+	for _, o := range origins {
+		if !withinOriginRoot(o.Dir, cand) {
+			continue
+		}
+		if bestRoot == "" || len(o.Dir) > len(bestRoot) {
+			bestRoot, bestMode = o.Dir, o.Mode
+		}
+	}
+	return bestRoot, bestMode
+}
+
+func withinOriginRoot(root, cand string) bool {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		rel, err := filepath.Rel(strings.ToLower(root), strings.ToLower(cand))
+		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+	}
+	rel, err := filepath.Rel(root, cand)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
 // stamps are what each folder holds, as discover reads it: every SKILL.md's
@@ -339,6 +432,7 @@ func (p *Provider) discover(dirs []string) error {
 			// Its resources, references and scripts, from its folder.
 			skillDir := filepath.Dir(path)
 			skill.fsys, skill.root, skill.hostDir = os.DirFS(skillDir), ".", skillDir
+			skill.OriginRoot, skill.Mode = matchExternalOrigin(p.origins, skillDir)
 			skill.scanBundle()
 			p.skills[skill.Name] = skill
 		}); err != nil {
@@ -449,6 +543,7 @@ func (p *Provider) ListFor(agent string) []*Skill {
 func (p *Provider) versionOf(agent, name string) (*Skill, bool) {
 	p.mu.RLock()
 	versions := p.versions
+	origins := slices.Clone(p.origins)
 	p.mu.RUnlock()
 	if versions == nil || agent == "" {
 		return nil, false
@@ -466,6 +561,8 @@ func (p *Provider) versionOf(agent, name string) (*Skill, bool) {
 	s, err := LoadFolder(dir)
 	if err != nil || s.Name != name {
 		s = nil // the provider's own, then
+	} else {
+		s.OriginRoot, s.Mode = matchExternalOrigin(origins, s.hostDir)
 	}
 	p.mu.Lock()
 	if p.byDir == nil {

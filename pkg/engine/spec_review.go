@@ -111,6 +111,7 @@ func (w *Workspace) ListSpecs() ([]api.SpecSummary, error) {
 		}
 		out = append(out, sum)
 	}
+	out = append(out, w.listExternalSpecs()...)
 	return out, nil
 }
 
@@ -121,11 +122,14 @@ var ErrNotASpec = errors.New("not a spec: a Markdown file in " + specdoc.Dir)
 // without a model (SDD-02), and with judge the model's review too (SDD-03),
 // which can fail on its own: Problem says why.
 func (w *Workspace) ReviewSpec(ctx context.Context, p, text string, judge bool) (api.SpecReview, error) {
-	p = path.Clean(filepath.ToSlash(p))
-	file := path.Base(p)
-	if path.Dir(p) != specdoc.Dir || !strings.EqualFold(path.Ext(file), ".md") {
-		return api.SpecReview{}, fmt.Errorf("%w: %s", ErrNotASpec, p)
+	tgt, err := w.resolveSpecTarget(p)
+	if err != nil {
+		return api.SpecReview{}, err
 	}
+	if tgt.external {
+		return w.reviewExternalSpec(ctx, tgt, text, judge)
+	}
+	file := tgt.file
 	all, texts, err := w.readSpecs(map[string]string{file: text})
 	if err != nil {
 		return api.SpecReview{}, err

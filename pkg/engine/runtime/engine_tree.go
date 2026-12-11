@@ -294,7 +294,11 @@ func (e *Engine) skillIndex(agent string) string {
 	var sb strings.Builder
 	for _, s := range e.skillProv.ListFor(agent) { // its own versions (EN-82)
 		if s.OfferedTo(agent) { // agents: offers it to others only
-			fmt.Fprintf(&sb, "- **%s**: %s%s\n", s.Name, s.Description, skills.TriggerHint(s.TriggerPhrases))
+			origin := ""
+			if s.OriginRoot != "" {
+				origin = fmt.Sprintf(" [external: %s, %s]", s.OriginRoot, cmp.Or(s.Mode, "ro"))
+			}
+			fmt.Fprintf(&sb, "- **%s**%s: %s%s\n", s.Name, origin, s.Description, skills.TriggerHint(s.TriggerPhrases))
 		}
 	}
 	if sb.Len() == 0 {

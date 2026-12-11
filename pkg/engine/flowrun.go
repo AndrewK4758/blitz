@@ -71,8 +71,16 @@ func UserWorkflowsDir() string { return filepath.Join(config.ConfigDir(""), "wor
 // its required ones, which nothing replaces.
 func (w *Workspace) loadFlows() []flows.Flow {
 	org := w.settings().Org
+	states := w.contextExternalDirs()
+	dirs := []string{org.ItemDir(config.OrgAvailable, "workflows")}
+	for i := len(states) - 1; i >= 0; i-- {
+		if !states[i].FilesOnly && states[i].Dir != "" {
+			dirs = append(dirs, filepath.Join(states[i].Dir, ".agents", "workflows"))
+		}
+	}
+	dirs = append(dirs, UserWorkflowsDir(), w.ProjectWorkflowsDir(), org.ItemDir(config.OrgRequired, "workflows"))
 	byName := map[string]flows.Flow{}
-	for _, dir := range []string{org.ItemDir(config.OrgAvailable, "workflows"), UserWorkflowsDir(), w.ProjectWorkflowsDir(), org.ItemDir(config.OrgRequired, "workflows")} {
+	for _, dir := range dirs {
 		if dir == "" {
 			continue
 		}

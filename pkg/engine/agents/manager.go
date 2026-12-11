@@ -121,6 +121,34 @@ func (r *Registry) LoadExternalAgents(dirs ...string) error {
 	return errors.Join(r.load(r.agents, dirs)...)
 }
 
+// SetExternalDirs replaces the external agent search directories in exact
+// precedence order and reloads all non-builtin agents while preserving built-ins,
+// SwitchOff removals, Hide filters, and organization Lock directories.
+func (r *Registry) SetExternalDirs(dirs ...string) error {
+	r.reload.Lock()
+	defer r.reload.Unlock()
+	expanded := make([]string, 0, len(dirs))
+	for _, d := range dirs {
+		if d != "" {
+			expanded = append(expanded, config.ExpandHome(d))
+		}
+	}
+	r.mu.RLock()
+	agents := make(map[string]*AgentSpec, len(r.agents))
+	for name, spec := range r.agents {
+		if r.builtin[name] {
+			agents[name] = spec
+		}
+	}
+	r.mu.RUnlock()
+	now := stamp(expanded)
+	errs := r.load(agents, expanded)
+	r.mu.Lock()
+	r.dirs, r.agents, r.stamp = expanded, agents, now
+	r.mu.Unlock()
+	return errors.Join(errs...)
+}
+
 // Refresh loads the external agents again if a file in their directories
 // was added, changed or removed since they were last loaded, and reports
 // whether it did. An agent whose file is gone is gone.

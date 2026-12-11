@@ -54,10 +54,12 @@ type Command struct {
 	// refused.
 	Plan bool
 	Body string
-	// Source is where it came from: "bundled", "user", "project", or
+	// Source is where it came from: "bundled", "user", "project", "external", or
 	// "skill".
-	Source string
-	Path   string
+	Source     string
+	OriginRoot string
+	ReadOnly   bool
+	Path       string
 }
 
 // meta is a command's front matter. A key it doesn't have is an error

@@ -64,6 +64,11 @@ type SkillInfo struct {
 	// Project means the workspace's own: its folder is in the workspace,
 	// so Studio edits it.
 	Project bool
+	// OriginRoot is the external workspace directory that provided this skill
+	// ("" for built-in, user, plugin, or primary workspace skills).
+	OriginRoot string
+	// ReadOnly reports whether this external skill resides in a read-only mount.
+	ReadOnly bool
 	// NeedsReview means its scripts, on disk, weren't reviewed and trusted
 	// with this content (new, changed, a registry's): each run asks first.
 	NeedsReview bool
@@ -206,7 +211,9 @@ type CommandInfo struct {
 	Name         string
 	Description  string
 	ArgumentHint string
-	Source       string // project, user, bundled, skill, or "plugin <name>"
+	Source       string // project, user, bundled, external, skill, or "plugin <name>"
+	OriginRoot   string
+	ReadOnly     bool
 }
 
 // ErrUnknownCommand reports a slash command that doesn't exist.

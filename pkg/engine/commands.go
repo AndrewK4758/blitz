@@ -34,17 +34,38 @@ import (
 	"github.com/retail-cortex/blitz/pkg/i18n"
 )
 
-// commandDirs are where command files live, with their source: the user's
-// own, then the workspace's (other agents' directories too), which win.
-func (w *Workspace) commandDirs() []struct{ dir, source string } {
-	out := []struct{ dir, source string }{
-		{config.ExpandHome("~/.blitz/commands"), "user"},
+type commandDir struct {
+	dir, source string
+	originRoot  string
+	readOnly    bool
+}
+
+// commandDirs are where command files live, with their source: context-enabled
+// external directories first, then the user's own, plugins, and finally the
+// workspace's (later entries win).
+func (w *Workspace) commandDirs() []commandDir {
+	var out []commandDir
+	states := w.contextExternalDirs()
+	for i := len(states) - 1; i >= 0; i-- {
+		st := states[i]
+		if st.FilesOnly || st.Dir == "" {
+			continue
+		}
+		for _, d := range []string{".blitz/commands", ".claude/commands", ".agents/workflows"} {
+			out = append(out, commandDir{
+				dir:        filepath.Join(st.Dir, filepath.FromSlash(d)),
+				source:     "external",
+				originRoot: st.Dir,
+				readOnly:   !st.Writable,
+			})
+		}
 	}
+	out = append(out, commandDir{dir: config.ExpandHome("~/.blitz/commands"), source: "user"})
 	for _, d := range w.cfg.PluginCommandDirs { // plugins' before the project's, which win
-		out = append(out, struct{ dir, source string }{d.Dir, "plugin " + d.Plugin})
+		out = append(out, commandDir{dir: d.Dir, source: "plugin " + d.Plugin})
 	}
 	for _, d := range []string{".blitz/commands", ".claude/commands", ".agents/workflows"} {
-		out = append(out, struct{ dir, source string }{filepath.Join(w.Dir(), filepath.FromSlash(d)), "project"})
+		out = append(out, commandDir{dir: filepath.Join(w.Dir(), filepath.FromSlash(d)), source: "project"})
 	}
 	return out
 }
@@ -74,9 +95,16 @@ func (w *Workspace) commands() (map[string]commands.Command, error) {
 		if _, taken := byName[name]; taken || !commands.ValidName(name) {
 			continue
 		}
+		body := fmt.Sprintf("Use the skill %q for this request: $ARGUMENTS\n\nThe skill's instructions:\n\n%s", s.Name, s.Content)
+		if s.OriginRoot != "" {
+			mode := cmp.Or(s.Mode, string(config.ModeReadOnly))
+			body = fmt.Sprintf("Use the skill %q [external: %s, %s] for this request: $ARGUMENTS\n\nThe skill's instructions:\n\n%s", s.Name, s.OriginRoot, mode, s.Content)
+		}
 		byName[name] = commands.Command{
-			Name: name, Description: s.Description, Source: "skill",
-			Body:         fmt.Sprintf("Use the skill %q for this request: $ARGUMENTS\n\nThe skill's instructions:\n\n%s", s.Name, s.Content),
+			Name: name, Description: s.Description, ArgumentHint: s.ArgumentHint, Source: "skill",
+			OriginRoot:   s.OriginRoot,
+			ReadOnly:     s.OriginRoot != "" && s.Mode != string(config.ModeReadWrite),
+			Body:         body,
 			AllowedTools: skillTools(s),
 		}
 	}
@@ -87,6 +115,8 @@ func (w *Workspace) commands() (map[string]commands.Command, error) {
 			errs = append(errs, err)
 		}
 		for _, c := range list {
+			c.OriginRoot = d.originRoot
+			c.ReadOnly = d.readOnly
 			byName[c.Name] = c
 		}
 	}
@@ -102,12 +132,13 @@ func (w *Workspace) ListCommands() []api.CommandInfo {
 	}
 	out := make([]api.CommandInfo, 0, len(byName))
 	for _, c := range byName {
-		out = append(out, api.CommandInfo{Name: c.Name, Description: c.Description, ArgumentHint: c.ArgumentHint, Source: c.Source})
+		out = append(out, api.CommandInfo{Name: c.Name, Description: c.Description, ArgumentHint: c.ArgumentHint, Source: c.Source, OriginRoot: c.OriginRoot, ReadOnly: c.ReadOnly})
 	}
 	// Workflows run as /name (spec_043_workflows), over a command of the same name.
 	for _, f := range w.Workflows() {
 		out = slices.DeleteFunc(out, func(c api.CommandInfo) bool { return c.Name == f.Name })
-		out = append(out, api.CommandInfo{Name: f.Name, Description: cmp.Or(f.Description, i18n.T("flow.command")), ArgumentHint: i18n.T("flow.argument"), Source: "workflow"})
+		originRoot, readOnly := w.externalCommandOrigin(f.Path)
+		out = append(out, api.CommandInfo{Name: f.Name, Description: cmp.Or(f.Description, i18n.T("flow.command")), ArgumentHint: i18n.T("flow.argument"), Source: "workflow", OriginRoot: originRoot, ReadOnly: readOnly})
 	}
 	// MCP servers' prompts, as /mcp__<server>__<prompt> (PAR-MCP-03).
 	for _, p := range w.tools.MCP().Prompts(context.Background(), mcpPromptWait) {

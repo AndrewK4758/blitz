@@ -179,3 +179,54 @@ func TestRefreshWhileLoading(t *testing.T) {
 	_, ok := reg.Get("a")
 	assert.True(t, ok)
 }
+
+func TestSetExternalDirsPreservesPolicyAndPrecedence(t *testing.T) {
+	root := t.TempDir()
+	extDir := filepath.Join(root, "ext-agents")
+	priDir := filepath.Join(root, "pri-agents")
+	lockedDir := filepath.Join(root, "org-required")
+
+	writeAgent(t, extDir, "spec.md", "spec-agent", "External Spec")
+	writeAgent(t, extDir, "shared.md", "shared", "From External")
+	writeAgent(t, priDir, "shared.md", "shared", "From Primary")
+	writeAgent(t, lockedDir, "locked.md", "locked-agent", "Locked Org")
+	writeAgent(t, priDir, "locked.md", "locked-agent", "Attempted Override")
+
+	reg, err := NewRegistry()
+	require.NoError(t, err)
+	builtins := reg.List()
+	require.NotEmpty(t, builtins)
+	offName := builtins[0].Name
+	reg.SwitchOff([]string{offName})
+	reg.Lock(lockedDir)
+	reg.Hide(func(from, name string) bool {
+		return filepath.Clean(from) == filepath.Clean(extDir) && name == "hidden"
+	})
+	writeAgent(t, extDir, "hidden.md", "hidden", "Hidden External")
+
+	err = reg.SetExternalDirs(extDir, lockedDir, priDir)
+	require.ErrorContains(t, err, "locked")
+
+	_, stillOff := reg.Get(offName)
+	assert.False(t, stillOff, "SwitchOff must survive SetExternalDirs")
+	_, stillHidden := reg.Get("hidden")
+	assert.False(t, stillHidden, "Hide must apply on SetExternalDirs")
+
+	specAgent, ok := reg.Get("spec-agent")
+	require.True(t, ok)
+	assert.Equal(t, "External Spec", specAgent.DisplayName)
+
+	shared, ok := reg.Get("shared")
+	require.True(t, ok)
+	assert.Equal(t, "From Primary", shared.DisplayName)
+
+	locked, ok := reg.Get("locked-agent")
+	require.True(t, ok)
+	assert.Equal(t, "Locked Org", locked.DisplayName)
+
+	// Removing extDir via SetExternalDirs drops spec-agent cleanly.
+	err = reg.SetExternalDirs(lockedDir, priDir)
+	require.ErrorContains(t, err, "locked")
+	_, gone := reg.Get("spec-agent")
+	assert.False(t, gone)
+}

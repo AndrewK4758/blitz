@@ -127,7 +127,7 @@ func (w *Workspace) refreshAgentFiles(ctx context.Context) {
 	skills := w.cfg.Skills.Enabled && w.skills.Refresh()
 	w.memoryMu.Lock()
 	defer w.memoryMu.Unlock()
-	if memory.Stamp(w.Dir(), w.cfg.Memory, w.memory) != w.memoryStamp {
+	if memory.Stamp(w.Dir(), w.cfg.Memory, w.memory, w.memoryOptions()) != w.memoryStamp {
 		if _, err := w.reloadMemory(ctx); err != nil { // its rebuild takes the skills too
 			w.warn(err.Error())
 		}

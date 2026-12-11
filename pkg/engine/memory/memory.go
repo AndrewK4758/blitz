@@ -48,6 +48,9 @@ type Doc struct {
 	// Local marks a personal file (BLITZ.local.md) that shouldn't be
 	// committed.
 	Local bool
+	// OriginRoot and Mode identify files loaded from an external workspace root.
+	OriginRoot string
+	Mode       config.ExternalDirMode
 }
 
 // Rule is a rule file scoped to paths: it applies once the agent reads or
@@ -55,22 +58,25 @@ type Doc struct {
 type Rule struct {
 	Path    string // the rule file
 	Content string
-	// Paths are globs relative to Root.
+	// Paths are globs relative to Root (or any root in Roots).
 	Paths []string
 	Root  string
+	Roots []string
 	res   []*regexp.Regexp
 }
 
 // Matches reports whether the absolute file path abs is one this rule
 // applies to.
 func (r *Rule) Matches(abs string) bool {
-	rel, err := filepath.Rel(r.Root, abs)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return false
+	roots := r.Roots
+	if len(roots) == 0 && r.Root != "" {
+		roots = []string{r.Root}
 	}
-	rel = filepath.ToSlash(rel)
-	for _, re := range r.res {
-		if re.MatchString(rel) {
+	for _, root := range roots {
+		if root == "" {
+			continue
+		}
+		if matchRuleRoot(root, abs, r.res) {
 			return true
 		}
 	}
@@ -83,7 +89,8 @@ type Loaded struct {
 	Rules []Rule // scoped rules, handed out by path
 	// Problems are the rule files left out, and why: front matter that
 	// doesn't parse, or paths none of which can be read as a glob.
-	Problems []string
+	Problems     []string
+	externalDirs []config.ExternalDirState
 }
 
 // Options refine loading.
@@ -91,6 +98,12 @@ type Options struct {
 	// Blocked reports paths that must never be read (the sandbox's
 	// blocked_paths): an import of one is skipped.
 	Blocked func(abs string) bool
+	// ExternalDirs specifies active external workspace directories whose
+	// instruction and rule files should be loaded (skipping FilesOnly).
+	ExternalDirs []config.ExternalDirState
+	// RootPrimary anchors scoped rules from external roots against the
+	// primary workspace root in addition to the external root itself.
+	RootPrimary string
 }
 
 const (
@@ -131,6 +144,7 @@ func LoadAll(workspace string, cfg config.MemoryConfig, opts ...Options) Loaded 
 	if cfg.GlobalRules != "" {
 		l.rules(config.ExpandHome(cfg.GlobalRules), home, workspace)
 	}
+	globalEnd := len(l.out.Docs)
 	for _, dir := range dirs {
 		for _, name := range cfg.Files {
 			l.add(filepath.Join(dir, name), repoRoot, "", false, 0)
@@ -141,6 +155,15 @@ func LoadAll(workspace string, cfg config.MemoryConfig, opts ...Options) Loaded 
 		for _, rd := range cfg.RuleDirs {
 			l.rules(filepath.Join(dir, filepath.FromSlash(rd)), repoRoot, dir)
 		}
+	}
+	primaryEnd := len(l.out.Docs)
+	if len(opts) > 0 && len(opts[0].ExternalDirs) > 0 {
+		l.out.externalDirs = slices.Clone(opts[0].ExternalDirs)
+		primaryRoot := opts[0].RootPrimary
+		if primaryRoot == "" {
+			primaryRoot = workspace
+		}
+		l.loadExternal(opts[0].ExternalDirs, primaryRoot, globalEnd, primaryEnd)
 	}
 	return l.out
 }
@@ -379,7 +402,7 @@ func resolveImport(imp, dir, root string) (string, bool) {
 // created later changes it), every rule file in the rule folders, and each
 // file loaded reads imported. Comparing it with the stamp taken when they
 // were loaded says whether to load them again; it reads no file.
-func Stamp(workspace string, cfg config.MemoryConfig, loaded Loaded) string {
+func Stamp(workspace string, cfg config.MemoryConfig, loaded Loaded, opts ...Options) string {
 	if !cfg.Enabled {
 		return ""
 	}
@@ -417,6 +440,13 @@ func Stamp(workspace string, cfg config.MemoryConfig, loaded Loaded) string {
 		if d.ImportedFrom != "" {
 			file(d.Path)
 		}
+	}
+	extDirs := loaded.externalDirs
+	if len(opts) > 0 {
+		extDirs = opts[0].ExternalDirs
+	}
+	if len(extDirs) > 0 {
+		stampExternal(h, cfg, extDirs)
 	}
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
@@ -470,10 +500,18 @@ func Render(docs []Doc, scoped ...bool) string {
 			"they arrive with the tool result as `project_rules`. Follow them from then on.\n")
 	}
 	for _, d := range docs {
+		suffix := ""
+		if d.OriginRoot != "" {
+			mode := d.Mode
+			if mode == "" {
+				mode = config.ModeReadOnly
+			}
+			suffix = fmt.Sprintf(" [external: %s, %s]", d.OriginRoot, mode)
+		}
 		if d.ImportedFrom != "" {
-			fmt.Fprintf(&sb, "\n### %s (imported by %s)\n%s\n", d.Path, d.ImportedFrom, d.Content)
+			fmt.Fprintf(&sb, "\n### %s (imported by %s)%s\n%s\n", d.Path, d.ImportedFrom, suffix, d.Content)
 		} else {
-			fmt.Fprintf(&sb, "\n### %s\n%s\n", d.Path, d.Content)
+			fmt.Fprintf(&sb, "\n### %s%s\n%s\n", d.Path, suffix, d.Content)
 		}
 		if d.Truncated {
 			sb.WriteString("(truncated)\n")

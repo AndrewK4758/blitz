@@ -116,7 +116,9 @@ type Workspace struct {
 	// auto-matching without per-turn network calls (Implements: TIER-04, TIER-11).
 	listedMu     sync.RWMutex
 	listedModels []string
-	plugins      []plugins.Loaded
+	plugins         []plugins.Loaded
+	baseSkillPaths  []string
+	pluginSkillDirs []string
 	noticeMu     sync.Mutex
 	notices      map[string][]string // background processes' notices waiting, by session
 	styleMu      sync.Mutex
@@ -295,7 +297,16 @@ func Open(ctx context.Context, cfg *config.Config, o Options) (*Workspace, error
 	if err := SetupNetwork(cfg); err != nil {
 		o.Warn(err.Error())
 	}
-	if err := w.openRegistries(cfg, dir, o.Warn); err != nil {
+	extWS, err := tools.OpenWorkspaceForConfig(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("failed to initialize tools: failed to open workspace: %w", err)
+	}
+	defer func() {
+		if extWS != nil {
+			extWS.Close()
+		}
+	}()
+	if err := w.openRegistries(cfg, dir, w.externalDirStatesFrom(cfg, extWS), o.Warn); err != nil {
 		return nil, err
 	}
 
@@ -306,14 +317,15 @@ func Open(ctx context.Context, cfg *config.Config, o Options) (*Workspace, error
 	// Skills' scripts on disk run unasked only once reviewed (SK-108).
 	cfg.Skills.Policy.Reviewed = skillTrust(cfg).Reviewed
 	w.loadProject(cfg, o.TrustProject || cfg.Blitz.TrustWorkspace, o.Warn)
-	w.loadPlugins(cfg, o.Warn)
+	w.loadPlugins(cfg, extWS, o.Warn)
 
 	// The registry starts the servers as they run; the settings keep them
 	// as written (applyMCP).
 	written := cfg.MCP.Servers
 	w.mcpLive = w.withConnectors(mcpWithSecrets(written, dir), cfg.Dir, dir, o.Warn)
 	cfg.MCP.Servers = w.mcpLive
-	w.tools, err = tools.NewRegistry(cfg, w.agents, w.skills)
+	w.tools, err = tools.NewRegistryWithOptions(cfg, w.agents, w.skills, tools.WithWorkspace(extWS))
+	extWS = nil
 	cfg.MCP.Servers = written
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize tools: %w", err)

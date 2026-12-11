@@ -17,6 +17,7 @@ load("@rules_go//go:def.bzl", "go_library", "go_test")
 go_library(
     name = "memory",
     srcs = [
+        "external_memory.go",
         "memory.go",
         "notes.go",
         "summaries.go",
@@ -47,6 +48,7 @@ go_test(
     size = "small",
     srcs = [
         "compat_test.go",
+        "external_memory_test.go",
         "memory_more_test.go",
         "memory_test.go",
         "notes_test.go",

@@ -464,3 +464,67 @@ func TestProviderVersions(t *testing.T) {
 	}
 	assert.Positive(t, calls)
 }
+
+func TestExternalOriginsAndSetDirsPreservation(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	extDir := filepath.Join(base, "ext")
+	primaryDir := filepath.Join(base, "primary")
+	lockedDir := filepath.Join(base, "org-required")
+	for name, dir := range map[string]string{
+		"ext-skill":      filepath.Join(extDir, ".agents", "skills", "spec-check"),
+		"override-skill": filepath.Join(extDir, ".agents", "skills", "shared"),
+		"pri-skill":      filepath.Join(primaryDir, ".agents", "skills", "shared"),
+		"locked-skill":   filepath.Join(lockedDir, "locked"),
+		"bypass-locked":  filepath.Join(primaryDir, ".agents", "skills", "locked"),
+	} {
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		skillName := filepath.Base(dir)
+		content := "---\nname: " + skillName + "\ndescription: " + name + "\nargument-hint: \"<target>\"\n---\nbody\n"
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(content), 0o644))
+	}
+
+	p, err := NewProvider()
+	require.NoError(t, err)
+	builtins := p.List()
+	require.NotEmpty(t, builtins)
+	switchedOffName := builtins[0].Name
+	p.SwitchOff([]string{switchedOffName})
+	p.Lock(lockedDir)
+	p.SetExternalOrigins([]ExternalOrigin{{Dir: extDir, Mode: "ro"}})
+
+	dirs := []string{
+		filepath.Join(extDir, ".agents", "skills"),
+		filepath.Join(primaryDir, ".agents", "skills"),
+		lockedDir,
+	}
+	err = p.SetDirs(dirs)
+	require.ErrorContains(t, err, "locked")
+
+	_, stillOff := p.Get(switchedOffName)
+	assert.False(t, stillOff, "SwitchOff must survive SetDirs")
+
+	extSkill, ok := p.Get("spec-check")
+	require.True(t, ok)
+	assert.Equal(t, "<target>", extSkill.ArgumentHint)
+	assert.Equal(t, extDir, extSkill.OriginRoot)
+	assert.Equal(t, "ro", extSkill.Mode)
+
+	shared, ok := p.Get("shared")
+	require.True(t, ok)
+	assert.Equal(t, "pri-skill", shared.Description, "primary must win over external")
+	assert.Empty(t, shared.OriginRoot)
+
+	// Re-tagging external origins must copy-on-write without mutating previously fetched *Skill.
+	p.SetExternalOrigins([]ExternalOrigin{{Dir: extDir, Mode: "rw"}})
+	assert.Equal(t, "ro", extSkill.Mode)
+	updated, ok := p.Get("spec-check")
+	require.True(t, ok)
+	assert.Equal(t, "rw", updated.Mode)
+
+	// Dropping external dir via SetDirs removes spec-check while preserving built-ins/locked.
+	err = p.SetDirs([]string{filepath.Join(primaryDir, ".agents", "skills"), lockedDir})
+	require.ErrorContains(t, err, "locked")
+	_, gone := p.Get("spec-check")
+	assert.False(t, gone)
+}

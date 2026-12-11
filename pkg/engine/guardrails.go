@@ -71,13 +71,27 @@ func (w *Workspace) ProjectGuardrailsDir() string {
 // (~/.blitz/guardrails), then the organization's defaults; a name in an
 // earlier folder wins, so a locked guardrail can't be replaced or switched
 // off by a file of its name (spec_053_enterprise EN-31).
-func (w *Workspace) guardrailDirs() []string { return GuardrailDirs(w.cfg, w.Dir()) }
+func (w *Workspace) guardrailDirs() []string {
+	return GuardrailDirsWithExternal(w.cfg, w.Dir(), w.contextExternalDirs())
+}
 
 // GuardrailDirs are the folders a workspace at dir reads its guardrails
 // from, with cfg's organization (Workspace.Guardrails; blitz doctor checks
 // the same files).
 func GuardrailDirs(cfg *config.Config, dir string) []string {
-	return cfg.Org.LockedFirst([]string{filepath.Join(dir, ".agents", "guardrails"), filepath.Join(config.ConfigDir(""), "guardrails")}, "guardrails")
+	return GuardrailDirsWithExternal(cfg, dir, config.StatesFromEntries(config.ResolveExternalContext(cfg)))
+}
+
+// GuardrailDirsWithExternal builds ordered guardrail folders with earlier-wins
+// precedence: [OrgLocked, Primary, User, External[0..N-1], OrgAvailable].
+func GuardrailDirsWithExternal(cfg *config.Config, dir string, external []config.ExternalDirState) []string {
+	dirs := []string{filepath.Join(dir, ".agents", "guardrails"), filepath.Join(config.ConfigDir(""), "guardrails")}
+	for _, ext := range external {
+		if !ext.FilesOnly && ext.Dir != "" {
+			dirs = append(dirs, filepath.Join(ext.Dir, ".agents", "guardrails"))
+		}
+	}
+	return cfg.Org.LockedFirst(dirs, "guardrails")
 }
 
 // Guardrails are the workspace's guardrails, read afresh: the built-in

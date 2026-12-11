@@ -33,6 +33,7 @@ import (
 	"github.com/retail-cortex/blitz/pkg/api"
 	"github.com/retail-cortex/blitz/pkg/engine/runtime"
 	specdoc "github.com/retail-cortex/blitz/pkg/engine/specs"
+	"github.com/retail-cortex/blitz/pkg/engine/tools"
 	"google.golang.org/genai"
 )
 
@@ -60,16 +61,22 @@ var specNow = time.Now
 // readSpecFile reads the saved spec at p (checked to be one): its file
 // name and text.
 func (w *Workspace) readSpecFile(p string) (string, string, error) {
-	p = path.Clean(filepath.ToSlash(p))
-	file := path.Base(p)
-	if path.Dir(p) != specdoc.Dir || !strings.EqualFold(path.Ext(file), ".md") || strings.EqualFold(file, specdoc.Index) {
+	tgt, err := w.resolveSpecTarget(p)
+	if err != nil {
+		return "", "", err
+	}
+	if tgt.external {
+		return "", "", fmt.Errorf("%w: %s", tools.ErrReadOnlyPath, p)
+	}
+	if strings.EqualFold(tgt.file, specdoc.Index) {
 		return "", "", fmt.Errorf("%w: %s", ErrNotASpec, p)
 	}
+	p = path.Join(specdoc.Dir, tgt.file)
 	data, _, err := w.files().UserReadFile(filepath.FromSlash(p), specMaxBytes)
 	if err != nil {
 		return "", "", err
 	}
-	return file, string(data), nil
+	return tgt.file, string(data), nil
 }
 
 // readLedger is file's ledger entry (empty when there's none).
@@ -128,6 +135,15 @@ func requirements(s specdoc.Spec, l specdoc.Ledger) []api.SpecRequirement {
 // TraceSpecs is the requirements of the spec at p ("" for every spec, in
 // order) as the ledger traces them (spec_057_spec_driven SDD-10).
 func (w *Workspace) TraceSpecs(p string) ([]api.SpecRequirement, error) {
+	if p != "" {
+		tgt, err := w.resolveSpecTarget(p)
+		if err != nil {
+			return nil, err
+		}
+		if tgt.external {
+			return w.traceExternalSpec(tgt)
+		}
+	}
 	all, _, err := w.readSpecs(nil)
 	if err != nil {
 		return nil, err
@@ -150,6 +166,9 @@ func (w *Workspace) TraceSpecs(p string) ([]api.SpecRequirement, error) {
 			return nil, err
 		}
 		out = append(out, requirements(s, l)...)
+	}
+	if p == "" {
+		out = append(out, w.traceAllExternalSpecs()...)
 	}
 	return out, nil
 }

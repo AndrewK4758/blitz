@@ -58,7 +58,7 @@ func (w *Workspace) warnOnce(msg string) {
 
 // openRegistries loads the agent and skill registries, hides and locks
 // per-project and organization entries, and reports configuration warnings.
-func (w *Workspace) openRegistries(cfg *config.Config, dir string, warn func(string)) error {
+func (w *Workspace) openRegistries(cfg *config.Config, dir string, extStates []config.ExternalDirState, warn func(string)) error {
 	var err error
 	if w.agents, err = agents.NewRegistry(); err != nil {
 		return fmt.Errorf("failed to load agent registry: %w", err)
@@ -73,7 +73,7 @@ func (w *Workspace) openRegistries(cfg *config.Config, dir string, warn func(str
 	if d := cfg.Org.ItemDir(config.OrgRequired, "agents"); d != "" {
 		w.agents.Lock(d)
 	}
-	if err := w.agents.LoadExternalAgents(cfg.AgentSearchPaths(dir)...); err != nil {
+	if err := w.agents.LoadExternalAgents(agentSearchDirs(cfg, extStates)...); err != nil {
 		warn(err.Error())
 	}
 	if w.skills, err = skills.NewProvider(); err != nil {
@@ -94,10 +94,12 @@ func (w *Workspace) openRegistries(cfg *config.Config, dir string, warn func(str
 		w.agents.SwitchOff(off)
 		w.skills.SwitchOff(off)
 	}
+	w.baseSkillPaths = slices.Clone(cfg.Skills.Paths)
 	w.skills.Lock(cfg.Org.ItemDir(config.OrgRequired, "skills"))
 	w.skills.SetVersions(w.skillVersions)
+	w.skills.SetExternalOrigins(externalSkillOrigins(extStates))
 	if cfg.Skills.Enabled {
-		if err := w.skills.DiscoverExternal(cfg.SkillSearchPaths(dir)); err != nil {
+		if err := w.skills.DiscoverExternal(skillSearchDirs(cfg, w.baseSkillPaths, nil, extStates)); err != nil {
 			warn(err.Error())
 		}
 		for _, p := range cfg.Skills.Policy.Problems() {
@@ -177,18 +179,22 @@ func (w *Workspace) LoadAttachments(paths []string, prompt string, warn func(str
 // loadPlugins adds the enabled plugins (after the project settings, which
 // may enable or disable some): their agents and skills now, their hooks,
 // MCP servers and commands through cfg.
-func (w *Workspace) loadPlugins(cfg *config.Config, warn func(string)) {
+func (w *Workspace) loadPlugins(cfg *config.Config, ws *tools.Workspace, warn func(string)) {
 	skillPaths := len(cfg.Skills.Paths)
 	var problems []string
 	w.plugins, problems = plugins.Apply(cfg, plugins.Default())
 	for _, p := range problems {
 		warn(p)
 	}
-	if err := w.agents.LoadExternalAgents(cfg.PluginAgentDirs...); err != nil {
-		warn(err.Error())
+	w.pluginSkillDirs = slices.Clone(cfg.Skills.Paths[skillPaths:])
+	extStates := w.externalDirStatesFrom(cfg, ws)
+	if len(cfg.PluginAgentDirs) > 0 {
+		if err := w.agents.SetExternalDirs(agentSearchDirs(cfg, extStates)...); err != nil {
+			warn(err.Error())
+		}
 	}
-	if cfg.Skills.Enabled && len(cfg.Skills.Paths) > skillPaths {
-		if err := w.skills.DiscoverExternal(cfg.Skills.Paths[skillPaths:]); err != nil {
+	if cfg.Skills.Enabled && len(w.pluginSkillDirs) > 0 {
+		if err := w.skills.SetDirs(skillSearchDirs(cfg, w.baseSkillPaths, w.pluginSkillDirs, extStates)); err != nil {
 			warn(err.Error())
 		}
 	}
@@ -205,12 +211,8 @@ func (w *Workspace) instructions() string {
 	}
 	s += w.styleText()
 	s += harnessFolders(w.Dir())
-	if ext := w.ExternalRoots(); len(ext) > 0 {
-		states := make([]config.ExternalDirState, len(ext))
-		for i, r := range ext {
-			states[i] = config.ExternalDirState{Dir: r.Dir, Writable: r.Writable}
-		}
-		if block := config.FormatExternalDirsInstructions(states); block != "" {
+	if states := w.contextExternalDirs(); len(states) > 0 {
+		if block := config.FormatExternalDirsSummary(states, w.externalCapabilitiesSummary(states)); block != "" {
 			s += "\n\n" + block
 		}
 	}
@@ -281,12 +283,9 @@ func harnessFolders(dir string) string {
 // loadMemory reads instruction files and rules; imports of blocked or
 // hidden paths (.env, keys) are never read into the prompt.
 func (w *Workspace) loadMemory() {
-	ws := w.tools.Workspace()
-	w.memory = memory.LoadAll(w.Dir(), w.cfg.Memory, memory.Options{Blocked: func(p string) bool {
-		_, b := ws.KeptFromModel(p)
-		return b
-	}})
-	w.memoryStamp = memory.Stamp(w.Dir(), w.cfg.Memory, w.memory)
+	opts := w.memoryOptions()
+	w.memory = memory.LoadAll(w.Dir(), w.cfg.Memory, opts)
+	w.memoryStamp = memory.Stamp(w.Dir(), w.cfg.Memory, w.memory, opts)
 	for _, p := range w.memory.Problems {
 		w.warnOnce(p) // read again at each change: said once
 	}

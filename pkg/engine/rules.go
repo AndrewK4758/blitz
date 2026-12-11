@@ -59,6 +59,14 @@ func (w *Workspace) ruleDirs() []string {
 	if w.cfg.Memory.GlobalRules != "" {
 		out = append(out, config.ExpandHome(w.cfg.Memory.GlobalRules))
 	}
+	for _, ext := range w.contextExternalDirs() {
+		if ext.FilesOnly || ext.Dir == "" {
+			continue
+		}
+		for _, rd := range w.cfg.Memory.RuleDirs {
+			out = append(out, filepath.Join(ext.Dir, filepath.FromSlash(rd)))
+		}
+	}
 	// The organization's locked rules before them, its defaults after
 	// (spec_053_enterprise EN-31); its guardrails are guardrailDirs'.
 	return w.cfg.Org.LockedFirst(out, "rules")

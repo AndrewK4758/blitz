@@ -117,6 +117,8 @@ type ActivateSkillOutput struct {
 	// WritesWorkspace means the scripts change the workspace's files, in a
 	// copy; the user approves what they changed before it's kept.
 	WritesWorkspace bool   `json:"writes_workspace,omitempty"`
+	OriginRoot      string `json:"origin_root,omitempty"`
+	Mode            string `json:"mode,omitempty"`
 	Error           string `json:"error,omitempty"`
 }
 
@@ -247,11 +249,17 @@ func activate(provider *skills.Provider, policy config.SkillPolicy, rules *Permi
 		return ActivateSkillOutput{SkillName: name, Error: fmt.Sprintf("skill '%s' is offered to %s, not to this agent", name, strings.Join(skill.Agents, ", "))}
 	}
 	seen[skill.Name] = true
+	instructions := skill.Content
+	if skill.OriginRoot != "" {
+		instructions = fmt.Sprintf("[external: %s, %s]\n\n%s", skill.OriginRoot, cmp.Or(skill.Mode, string(config.ModeReadOnly)), skill.Content)
+	}
 	out := ActivateSkillOutput{
 		SkillName:    skill.Name,
-		Instructions: skill.Content,
+		Instructions: instructions,
 		Resources:    skill.Resources,
 		References:   skill.References,
+		OriginRoot:   skill.OriginRoot,
+		Mode:         skill.Mode,
 	}
 	out.WritesWorkspace = skill.ExecutionHints != nil && skill.ExecutionHints.WritesWorkspace
 	out.Assets = skillAssets(skill)

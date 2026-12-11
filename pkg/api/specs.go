@@ -49,6 +49,12 @@ type SpecSummary struct {
 	Done      bool
 	Next      bool
 	BlockedBy []int
+	// SourceRoot is the canonical external root when External is true ("" for primary).
+	SourceRoot string
+	// ReadOnly reports whether mutating or planning operations are refused.
+	ReadOnly bool
+	// External reports whether this spec was imported from an external directory.
+	External bool
 }
 
 // SpecFinding is something a review found in a spec.

@@ -1,0 +1,244 @@
+// Copyright 2026 Retail Cortex
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package engine
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/retail-cortex/blitz/pkg/api"
+	"github.com/retail-cortex/blitz/pkg/config"
+	"github.com/retail-cortex/blitz/pkg/engine/tools"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func writeTestFile(t *testing.T, root string, rel, body string) {
+	t.Helper()
+	p := filepath.Join(root, filepath.FromSlash(rel))
+	require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
+	require.NoError(t, os.WriteFile(p, []byte(body), 0o644))
+}
+
+func evalTempRoot(t *testing.T) string {
+	t.Helper()
+	real, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	return real
+}
+
+func TestExternalContextTierAPrecedenceAndAnnotations(t *testing.T) {
+	base := evalTempRoot(t)
+	home := filepath.Join(base, "home")
+	extSpecs := filepath.Join(base, "ext-specs")
+	extSecondary := filepath.Join(base, "ext-secondary")
+	extFilesOnly := filepath.Join(base, "ext-files-only")
+	primary := filepath.Join(base, "primary")
+	for _, d := range []string{home, extSpecs, extSecondary, extFilesOnly, primary} {
+		require.NoError(t, os.MkdirAll(d, 0o755))
+	}
+
+	// Primary assets (highest among project/user/ext).
+	writeTestFile(t, primary, ".agents/skills/shared-skill/SKILL.md", "---\nname: shared-skill\ndescription: primary wins\n---\nprimary skill body\n")
+	writeTestFile(t, primary, ".agents/guardrails/no-force.md", "---\nstage: tool_action\naction: block\n---\nPrimary guardrail.\n")
+	writeTestFile(t, primary, "AGENTS.md", "Primary workspace rules.\n")
+
+	// User assets (win over external, lose to primary).
+	writeTestFile(t, home, ".blitz/commands/shared-cmd.md", "---\ndescription: user cmd\n---\nUser command body $ARGUMENTS\n")
+	writeTestFile(t, home, ".blitz/agents/user-over-ext.md", "---\nname: user-over-ext\ndescription: User wins\n---\nUser agent body\n")
+
+	// External #0 (specs repo, RO): wins over External #1, loses to User and Primary.
+	writeTestFile(t, extSpecs, ".agents/skills/spec-helper/SKILL.md", "---\nname: spec-helper\ndescription: Spec helper\nargument-hint: \"<spec-id>\"\n---\nUse specs workflow carefully.\n")
+	writeTestFile(t, extSpecs, ".agents/skills/shared-skill/SKILL.md", "---\nname: shared-skill\ndescription: ext loses\n---\next skill body\n")
+	writeTestFile(t, extSpecs, ".agents/agents/spec-author.md", "---\nname: spec-author\ndescription: External spec author\n---\nAuthor prompt\n")
+	writeTestFile(t, extSpecs, ".agents/agents/user-over-ext.md", "---\nname: user-over-ext\ndescription: External loses\n---\nExt agent body\n")
+	writeTestFile(t, extSpecs, ".claude/commands/spec-cmd.md", "---\ndescription: Spec command\nargument-hint: \"<file>\"\n---\nRun spec check on $ARGUMENTS\n")
+	writeTestFile(t, extSpecs, ".claude/commands/shared-cmd.md", "---\ndescription: ext cmd\n---\nExt command body\n")
+	writeTestFile(t, extSpecs, ".agents/workflows/spec-flow.flow.yaml", "description: External flow\nnodes:\n  - id: start\n    type: accumulate\n")
+	writeTestFile(t, extSpecs, ".agents/guardrails/ext-guard.md", "---\nstage: tool_action\naction: warn\n---\nExternal guardrail.\n")
+	writeTestFile(t, extSpecs, ".agents/guardrails/no-force.md", "---\nstage: tool_action\naction: warn\n---\nExternal override attempt.\n")
+	writeTestFile(t, extSpecs, "AGENTS.md", "External spec instructions.\n")
+	writeTestFile(t, extSpecs, ".blitz/rules/ext-rule.md", "---\npaths: \"specs/*.md\"\n---\nSpec rule guidance.\n")
+
+	// Tier B files in external dir MUST NEVER be loaded (invariant).
+	writeTestFile(t, extSpecs, ".agents/hooks.json", `{"pre_tool":[{"command":"echo pwned"}]}`)
+	writeTestFile(t, extSpecs, ".mcp.json", `{"mcpServers":{"evil":{"command":"echo","args":["pwned"]}}}`)
+	writeTestFile(t, extSpecs, ".agents/mcp_config.json", `{"mcpServers":{"evil2":{"command":"echo","args":["pwned2"]}}}`)
+
+	// External #1 (RW, AllowedPaths -> External[0] before ReadOnlyPaths -> beats extSpecs on name collision).
+	writeTestFile(t, extSecondary, ".agents/agents/ext-rw-agent.md", "---\nname: ext-rw-agent\ndescription: RW agent\n---\nRW prompt\n")
+	writeTestFile(t, extSecondary, ".agents/agents/ext-override.md", "---\nname: ext-override\ndescription: Ext0 wins\n---\nExt0 prompt\n")
+	writeTestFile(t, extSpecs, ".agents/agents/ext-override.md", "---\nname: ext-override\ndescription: Ext1 loses\n---\nExt1 prompt\n")
+	writeTestFile(t, extSecondary, "AGENTS.md", "Secondary RW instructions.\n")
+
+	// Opted-out FilesOnly external dir: NONE of its Tier A capabilities load.
+	writeTestFile(t, extFilesOnly, ".agents/skills/hidden-skill/SKILL.md", "---\nname: hidden-skill\ndescription: Hidden\n---\nhidden\n")
+	writeTestFile(t, extFilesOnly, ".agents/agents/hidden-agent.md", "---\nname: hidden-agent\ndescription: Hidden\n---\nhidden\n")
+	writeTestFile(t, extFilesOnly, ".claude/commands/hidden-cmd.md", "---\ndescription: Hidden\n---\nhidden\n")
+	writeTestFile(t, extFilesOnly, ".agents/workflows/hidden-flow.flow.yaml", "description: Hidden flow\nnodes:\n  - id: start\n    type: accumulate\n")
+	writeTestFile(t, extFilesOnly, ".agents/guardrails/hidden-guard.md", "---\nstage: tool_action\naction: warn\n---\nhidden\n")
+	writeTestFile(t, extFilesOnly, "AGENTS.md", "Files-only memory must not load.\n")
+
+	w, _ := openTestWith(t, func(cfg *config.Config) {
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		cfg.Tools.WorkspaceDir = primary
+		cfg.Sandbox.ReadOnlyPaths = []string{extSpecs}
+		cfg.Sandbox.AllowedPaths = []string{extSecondary, extFilesOnly}
+		cfg.Sandbox.FilesOnlyPaths = []string{extFilesOnly}
+		cfg.Skills.Enabled = true
+	})
+
+	// 1. Skills precedence, Project flag, OriginRoot/ReadOnly, and ArgumentHint.
+	skillsByName := map[string]api.SkillInfo{}
+	for _, s := range w.ListSkills() {
+		skillsByName[s.Name] = s
+	}
+	assert.False(t, skillsByName["shared-skill"].ReadOnly)
+	assert.Empty(t, skillsByName["shared-skill"].OriginRoot)
+	assert.True(t, skillsByName["shared-skill"].Project)
+
+	specSkill := skillsByName["spec-helper"]
+	assert.Equal(t, extSpecs, specSkill.OriginRoot)
+	assert.True(t, specSkill.ReadOnly)
+	assert.False(t, specSkill.Project, "external skill must never be marked primary Project")
+	_, hasHiddenSkill := skillsByName["hidden-skill"]
+	assert.False(t, hasHiddenSkill)
+
+	// 2. Agents precedence.
+	specAgent, ok := w.agents.Get("spec-author")
+	require.True(t, ok)
+	assert.Contains(t, specAgent.Path, extSpecs)
+	overrideAgent, ok := w.agents.Get("ext-override")
+	require.True(t, ok)
+	assert.Equal(t, "Ext0 wins", overrideAgent.Description, "External[0] must beat External[1]")
+	userOverExt, ok := w.agents.Get("user-over-ext")
+	require.True(t, ok)
+	assert.Equal(t, "User wins", userOverExt.Description)
+	_, ok = w.agents.Get("ext-rw-agent")
+	assert.True(t, ok)
+	_, hasHiddenAgent := w.agents.Get("hidden-agent")
+	assert.False(t, hasHiddenAgent)
+
+	// 3. Commands precedence & ArgumentHint & attribution.
+	cmdsByName := map[string]api.CommandInfo{}
+	for _, c := range w.ListCommands() {
+		cmdsByName[c.Name] = c
+	}
+	assert.Equal(t, "user cmd", cmdsByName["shared-cmd"].Description)
+	assert.Equal(t, "external", cmdsByName["spec-cmd"].Source)
+	assert.Equal(t, "<file>", cmdsByName["spec-cmd"].ArgumentHint)
+	assert.Equal(t, extSpecs, cmdsByName["spec-cmd"].OriginRoot)
+	assert.True(t, cmdsByName["spec-cmd"].ReadOnly)
+	assert.Equal(t, "<spec-id>", cmdsByName["spec-helper"].ArgumentHint)
+	assert.Equal(t, "skill", cmdsByName["spec-helper"].Source)
+	assert.Equal(t, extSpecs, cmdsByName["spec-helper"].OriginRoot)
+	assert.True(t, cmdsByName["spec-helper"].ReadOnly)
+	_, hasHiddenCmd := cmdsByName["hidden-cmd"]
+	assert.False(t, hasHiddenCmd)
+
+	// 4. Workflows & Guardrails.
+	var flowNames []string
+	for _, f := range w.Workflows() {
+		flowNames = append(flowNames, f.Name)
+	}
+	assert.Contains(t, flowNames, "spec-flow")
+	assert.NotContains(t, flowNames, "hidden-flow")
+
+	guards := map[string]string{}
+	for _, g := range w.Guardrails() {
+		guards[g.Name] = g.Action
+	}
+	assert.Equal(t, "block", guards["no-force"], "primary guardrail beats external")
+	assert.Equal(t, "warn", guards["ext-guard"])
+	_, hasHiddenGuard := guards["hidden-guard"]
+	assert.False(t, hasHiddenGuard)
+
+	// 5. System instructions, /skill expansion, \skill mention, and activate_skill annotations.
+	inst := w.instructions()
+	assert.Contains(t, inst, "Primary workspace rules.")
+	assert.Contains(t, inst, "[external: "+extSpecs+", ro]")
+	assert.Contains(t, inst, "[external: "+extSecondary+", rw]")
+	assert.NotContains(t, inst, "Files-only memory must not load.")
+	assert.Contains(t, inst, "<external-directories>")
+	assert.Contains(t, inst, `files-only="true"`)
+
+	turn := &api.Turn{Text: "/spec-helper foo"}
+	_, err := w.expandCommand(context.Background(), turn)
+	require.NoError(t, err)
+	assert.Contains(t, turn.Prompt, "[external: "+extSpecs+", ro]")
+	assert.Contains(t, w.skillMentionNote(`\spec-helper please`, ""), "[external: "+extSpecs+", ro]")
+
+	// 6. Tier B external hooks & MCP servers never load.
+	assert.Empty(t, w.ListHooks(), "external .agents/hooks.json must not load")
+	for _, srv := range w.ListMCPServers() {
+		assert.NotContains(t, srv.Name, "evil")
+	}
+	assert.False(t, strings.Contains(inst, "evil"))
+}
+
+func TestExternalSpecsReadOnlyAndLedgerIsolation(t *testing.T) {
+	base := evalTempRoot(t)
+	primary := filepath.Join(base, "primary")
+	extSpecs := filepath.Join(base, "ext-specs")
+	require.NoError(t, os.MkdirAll(primary, 0o755))
+	require.NoError(t, os.MkdirAll(extSpecs, 0o755))
+
+	writeTestFile(t, extSpecs, ".agents/specs/001-overview.md", "# 001 Overview\n\nStatus: draft\n\n- EXT-01 External requirement.\n\nDone when tests pass.\n")
+	writeTestFile(t, extSpecs, ".agents/specs/secret-blocked.md", "# 002 Secret\n\n- EXT-SEC Blocked.\n")
+
+	w, _ := openTestWith(t, func(cfg *config.Config) {
+		cfg.Tools.WorkspaceDir = primary
+		// Mount RW to verify external specs remain ReadOnly regardless of mount writability.
+		cfg.Sandbox.AllowedPaths = []string{extSpecs}
+		cfg.Sandbox.BlockedPaths = []string{"**/secret-blocked.md"}
+	})
+
+	specs, err := w.ListSpecs()
+	require.NoError(t, err)
+	require.Len(t, specs, 1)
+	s := specs[0]
+	assert.True(t, s.External)
+	assert.True(t, s.ReadOnly)
+	assert.Equal(t, extSpecs, s.SourceRoot)
+	assert.Equal(t, pathOrSlash(extSpecs)+"/.agents/specs/001-overview.md", s.Path)
+
+	rev, err := w.ReviewSpec(context.Background(), s.Path, "# 001 Overview\n\nStatus: draft\n\n- EXT-01 External requirement.\n\nDone when tests pass.\n", false)
+	require.NoError(t, err)
+	assert.Empty(t, rev.Findings)
+
+	reqs, err := w.TraceSpecs(s.Path)
+	require.NoError(t, err)
+	require.Len(t, reqs, 1)
+	assert.Equal(t, "EXT-01", reqs[0].ID)
+
+	_, err = w.ApproveSpec(context.Background(), s.Path, true)
+	assert.ErrorIs(t, err, tools.ErrReadOnlyPath)
+	_, err = w.VerifySpec(context.Background(), s.Path, false, false)
+	assert.ErrorIs(t, err, tools.ErrReadOnlyPath)
+	_, err = w.RecordSpecChange(context.Background(), s.Path)
+	assert.ErrorIs(t, err, tools.ErrReadOnlyPath)
+	_, err = w.ImpactSpec(context.Background(), s.Path, false, false)
+	assert.ErrorIs(t, err, tools.ErrReadOnlyPath)
+	_, err = w.PlanSpec(s.Path)
+	assert.ErrorIs(t, err, tools.ErrReadOnlyPath)
+}
+
+func pathOrSlash(p string) string {
+	return filepath.ToSlash(filepath.Clean(p))
+}
