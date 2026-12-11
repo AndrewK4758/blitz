@@ -72,7 +72,7 @@ func (w *Workspace) ProjectGuardrailsDir() string {
 // earlier folder wins, so a locked guardrail can't be replaced or switched
 // off by a file of its name (spec_053_enterprise EN-31).
 func (w *Workspace) guardrailDirs() []string {
-	return GuardrailDirsWithExternal(w.cfg, w.Dir(), w.contextExternalDirs())
+	return GuardrailDirsWithExternal(w.settings(), w.Dir(), w.contextExternalDirs())
 }
 
 // GuardrailDirs are the folders a workspace at dir reads its guardrails
@@ -125,7 +125,7 @@ func (w *Workspace) Guardrails() []gates.Guardrail {
 		}
 	}
 	sortGuardrails(all)
-	if off := w.cfg.Org.Policy.Builtins.Off; len(off) > 0 {
+	if off := w.settings().Org.Policy.Builtins.Off; len(off) > 0 {
 		all = slices.DeleteFunc(all, func(g gates.Guardrail) bool { return g.For() != "" && slices.Contains(off, g.For()) })
 	}
 	return all

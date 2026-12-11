@@ -52,24 +52,25 @@ func (w *Workspace) ProjectRulesDir() string { return filepath.Join(w.Dir(), ".a
 // .claude/rules), the global one, context-enabled external directories,
 // then the organization's defaults; a name in an earlier folder wins.
 func (w *Workspace) ruleDirs() []string {
+	cfg := w.settings()
 	var out []string
-	for _, rd := range w.cfg.Memory.RuleDirs {
+	for _, rd := range cfg.Memory.RuleDirs {
 		out = append(out, filepath.Join(w.Dir(), filepath.FromSlash(rd)))
 	}
-	if w.cfg.Memory.GlobalRules != "" {
-		out = append(out, config.ExpandHome(w.cfg.Memory.GlobalRules))
+	if cfg.Memory.GlobalRules != "" {
+		out = append(out, config.ExpandHome(cfg.Memory.GlobalRules))
 	}
 	for _, ext := range w.contextExternalDirs() {
 		if ext.FilesOnly || ext.Dir == "" {
 			continue
 		}
-		for _, rd := range w.cfg.Memory.RuleDirs {
+		for _, rd := range cfg.Memory.RuleDirs {
 			out = append(out, filepath.Join(ext.Dir, filepath.FromSlash(rd)))
 		}
 	}
 	// The organization's locked rules before them, its defaults after
 	// (spec_053_enterprise EN-31); its guardrails are guardrailDirs'.
-	return w.cfg.Org.LockedFirst(out, "rules")
+	return cfg.Org.LockedFirst(out, "rules")
 }
 
 // Rules are the workspace's rules, gates first (in the order they run),
@@ -78,11 +79,12 @@ func (w *Workspace) ruleDirs() []string {
 // they're checks, not instructions, and the organization's locked ones
 // can't be switched off (spec_053 EN-31).
 func (w *Workspace) Rules() []gates.Rule {
+	cfg := w.settings()
 	var all []gates.Rule
 	seen := map[string]bool{}
 	for _, dir := range w.ruleDirs() {
 		var loaded []gates.Rule
-		if extDir, subDir, ok := w.matchExternalSubdir(dir, w.cfg.Memory.RuleDirs...); ok {
+		if extDir, subDir, ok := w.matchExternalSubdir(dir, cfg.Memory.RuleDirs...); ok {
 			loaded = w.loadExternalRules(extDir, subDir)
 		} else {
 			loaded = gates.Load(dir)
@@ -96,7 +98,7 @@ func (w *Workspace) Rules() []gates.Rule {
 		}
 	}
 	sortGatesRules(all)
-	if !w.cfg.Memory.Enabled {
+	if !cfg.Memory.Enabled {
 		all = slices.DeleteFunc(all, func(r gates.Rule) bool { return !r.IsGate() })
 	}
 	return all

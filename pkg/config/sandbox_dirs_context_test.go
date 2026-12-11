@@ -227,3 +227,27 @@ func TestExternalDirsContextValidationAndMergeEdges(t *testing.T) {
 	_, _, err = UpdateExternalDirWithOptions(cfgDir, ws, wsInGlobalFO, ExternalDirUpdate{IncludeContext: &optTrue})
 	require.ErrorIs(t, err, ErrExternalDirGlobalReadOnly)
 }
+
+func TestExternalRootPathHelpers(t *testing.T) {
+	assert.True(t, HasGitPathComponent(".git/config"))
+	assert.True(t, HasGitPathComponent("sub/.GIT/hooks"))
+	assert.False(t, HasGitPathComponent(".github/workflows"))
+
+	base := t.TempDir()
+	realBase, err := filepath.EvalSymlinks(base)
+	require.NoError(t, err)
+	sub := filepath.Join(realBase, "sub", "file.md")
+	require.NoError(t, os.MkdirAll(filepath.Dir(sub), 0o755))
+	require.NoError(t, os.WriteFile(sub, []byte("ok"), 0o644))
+
+	assert.Equal(t, sub, EvalPathOrClean(sub))
+	missing := filepath.Join(realBase, "missing", "dir")
+	assert.Equal(t, missing, EvalPathOrClean(missing))
+
+	rel, ok := RelWithinRoot(realBase, sub)
+	assert.True(t, ok)
+	assert.Equal(t, filepath.Join("sub", "file.md"), rel)
+
+	_, ok = RelWithinRoot(realBase, filepath.Dir(realBase))
+	assert.False(t, ok)
+}

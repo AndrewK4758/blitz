@@ -311,7 +311,7 @@ func Open(ctx context.Context, cfg *config.Config, o Options) (*Workspace, error
 			extWS.Close()
 		}
 	}()
-	if err := w.openRegistries(cfg, dir, w.externalDirStatesFrom(cfg, extWS), o.Warn); err != nil {
+	if err := w.openRegistries(cfg, dir, w.externalDirStatesFrom(cfg, extWS), extWS, o.Warn); err != nil {
 		return nil, err
 	}
 

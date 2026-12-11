@@ -81,6 +81,11 @@ func ListFiles(dir string, builtin func(string) bool) ([]File, error) {
 		out = append(out, f)
 		return nil
 	})
+	markDuplicateAgentFiles(out)
+	return out, err
+}
+
+func markDuplicateAgentFiles(out []File) {
 	// Two files of one name: the later is used (N26 engine-sub-1 #6).
 	last := map[string]string{}
 	for i := len(out) - 1; i >= 0; i-- {
@@ -94,7 +99,6 @@ func ListFiles(dir string, builtin func(string) bool) ([]File, error) {
 		}
 		last[f.Spec.Name] = f.Path
 	}
-	return out, err
 }
 
 // Save writes spec to its file in dir: in place of previous's file when

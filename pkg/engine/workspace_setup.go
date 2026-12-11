@@ -58,7 +58,7 @@ func (w *Workspace) warnOnce(msg string) {
 
 // openRegistries loads the agent and skill registries, hides and locks
 // per-project and organization entries, and reports configuration warnings.
-func (w *Workspace) openRegistries(cfg *config.Config, dir string, extStates []config.ExternalDirState, warn func(string)) error {
+func (w *Workspace) openRegistries(cfg *config.Config, dir string, extStates []config.ExternalDirState, extWS *tools.Workspace, warn func(string)) error {
 	var err error
 	if w.agents, err = agents.NewRegistry(); err != nil {
 		return fmt.Errorf("failed to load agent registry: %w", err)
@@ -73,6 +73,8 @@ func (w *Workspace) openRegistries(cfg *config.Config, dir string, extStates []c
 	if d := cfg.Org.ItemDir(config.OrgRequired, "agents"); d != "" {
 		w.agents.Lock(d)
 	}
+	blockedFn := blockedFromToolsWorkspace(extWS)
+	w.agents.SetExternalConfinement(externalRootDirs(extStates), blockedFn)
 	if err := w.agents.LoadExternalAgents(agentSearchDirs(cfg, extStates)...); err != nil {
 		warn(err.Error())
 	}
@@ -97,6 +99,7 @@ func (w *Workspace) openRegistries(cfg *config.Config, dir string, extStates []c
 	w.baseSkillPaths = slices.Clone(cfg.Skills.Paths)
 	w.skills.Lock(cfg.Org.ItemDir(config.OrgRequired, "skills"))
 	w.skills.SetVersions(w.skillVersions)
+	w.skills.SetBlocked(blockedFn)
 	w.skills.SetExternalOrigins(externalSkillOrigins(extStates))
 	if cfg.Skills.Enabled {
 		if err := w.skills.DiscoverExternal(skillSearchDirs(cfg, w.baseSkillPaths, nil, extStates)); err != nil {

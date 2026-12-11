@@ -70,10 +70,14 @@ func (w *Workspace) connectorDirs() connectors.Dirs {
 // connectorTrusted says whether the person trusted a workspace connection
 // file: they trusted the project's settings, or saved it as it is now.
 func (w *Workspace) connectorTrusted(file string) bool {
-	if w.project.Loaded {
+	w.cfgMu.RLock()
+	loaded := w.project.Loaded
+	cfg := w.cfg
+	w.cfgMu.RUnlock()
+	if loaded {
 		return true
 	}
-	return connectorTrust(w.cfg).Reviewed(file, connectors.Hash(file))
+	return connectorTrust(cfg).Reviewed(file, connectors.Hash(file))
 }
 
 // connectorOn says whether the connection with key is on in the workspace

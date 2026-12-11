@@ -359,3 +359,39 @@ func TestReloadExternalContextPinsAndErrors(t *testing.T) {
 	require.Error(t, err)
 	assert.False(t, needsReopen)
 }
+
+func TestConcurrentReloadAndTrustReadsRaceFree(t *testing.T) {
+	base := evalTempRoot(t)
+	home := filepath.Join(base, "home")
+	primary := filepath.Join(base, "primary")
+	extDir := filepath.Join(base, "ext-race")
+	require.NoError(t, os.MkdirAll(primary, 0o755))
+	require.NoError(t, os.MkdirAll(extDir, 0o755))
+	writeTestFile(t, primary, ".blitz/settings.toml", "model = \"gpt-4o\"\n")
+	writeTestFile(t, extDir, "AGENTS.md", "Ext\n")
+
+	cfgDir := filepath.Join(home, ".blitz")
+	_, _, err := config.AddExternalDirWithContext(cfgDir, primary, extDir, config.ModeReadOnly, true)
+	require.NoError(t, err)
+	w, _ := openWorkspaceInDir(t, home, primary, nil, Options{TrustProject: true})
+	var wg sync.WaitGroup
+	for g := range 4 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := range 20 {
+				if id%2 == 0 {
+					w.RefreshSkillPolicy()
+					if i%4 == 0 {
+						_, _ = w.ReloadExternalContext(context.Background())
+					}
+				} else {
+					_ = w.LanguageTrusted()
+					_ = w.ProjectSettings()
+					_ = w.ConnectorCatalog()
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+}

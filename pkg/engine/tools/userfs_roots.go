@@ -178,9 +178,10 @@ func (w *Workspace) checkGitComponent(loc location) error {
 	if loc.rel == "." {
 		return nil
 	}
-	first, _, _ := strings.Cut(loc.rel, string(filepath.Separator))
-	if first == ".git" || ((caseInsensitiveFS || loc.root != w.roots[0]) && IsGitPathComponent(first)) {
-		return ErrGitDir
+	for _, seg := range strings.Split(filepath.ToSlash(loc.rel), "/") {
+		if seg == ".git" || ((caseInsensitiveFS || loc.root != w.roots[0]) && IsGitPathComponent(seg)) {
+			return ErrGitDir
+		}
 	}
 	return nil
 }

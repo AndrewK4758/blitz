@@ -18,6 +18,7 @@ go_library(
     name = "skills",
     srcs = [
         "definition.go",
+        "external_confine.go",
         "folder.go",
         "policy.go",
         "provider.go",

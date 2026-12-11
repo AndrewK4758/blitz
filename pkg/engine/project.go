@@ -37,10 +37,7 @@ func ReviewProject(cfg *config.Config) (api.ProjectSettings, error) {
 		return api.ProjectSettings{}, err
 	}
 	states := config.StatesFromEntries(config.ResolveExternalContext(cfg))
-	sk.SetExternalOrigins(externalSkillOrigins(states))
-	if cfg.Skills.Enabled {
-		_ = sk.DiscoverExternal(skillSearchDirs(cfg, cfg.Skills.Paths, nil, states))
-	}
+	configureExternalSkillProvider(cfg, sk, states)
 	return reviewProject(cfg, sk, states), nil
 }
 
@@ -72,10 +69,7 @@ func TrustProject(cfg *config.Config, hash string, trusted bool) error {
 		return err
 	}
 	states := config.StatesFromEntries(config.ResolveExternalContext(fresh))
-	sk.SetExternalOrigins(externalSkillOrigins(states))
-	if fresh.Skills.Enabled {
-		_ = sk.DiscoverExternal(skillSearchDirs(fresh, fresh.Skills.Paths, nil, states))
-	}
+	configureExternalSkillProvider(fresh, sk, states)
 	trustProjectSkills(fresh, sk, states)
 	return nil
 }
@@ -236,6 +230,13 @@ func skillUntrustedRoots(cfg *config.Config, sk *skills.Provider, states []confi
 	if cfg.Project != nil && proj.State != api.TrustTrusted && proj.State != api.TrustNone {
 		addRoot(cfg.Tools.WorkspaceDir)
 		addRoot(dir)
+		if len(cfg.Project.Files) > 0 {
+			for _, st := range states {
+				if !st.FilesOnly && st.Dir != "" {
+					addRoot(st.Dir)
+				}
+			}
+		}
 	}
 	trust := skillTrust(cfg)
 	for _, s := range projectSkillsWithScripts(sk, dir, states) {
@@ -332,11 +333,20 @@ func (w *Workspace) loadProject(cfg *config.Config, forRun bool, warn func(strin
 func (w *Workspace) ProjectSettings() api.ProjectSettings {
 	w.cfgMu.RLock()
 	out := w.project
+	cfg := w.cfg
 	w.cfgMu.RUnlock()
 	if dir, err := config.CanonicalWorkspace(w.Dir()); err == nil && out.Hash != "" {
-		out.State = trustStore(w.cfg).State(dir, out.Hash)
+		out.State = trustStore(cfg).State(dir, out.Hash)
 	}
 	return out
+}
+
+func (w *Workspace) syncLiveProjectTrust() {
+	w.RefreshSkillPolicy()
+	if w.engine != nil {
+		st := w.ProjectSettings().State
+		w.engine.SetProjectTrusted(w.forRunTrust || st == api.TrustTrusted)
+	}
 }
 
 // TrustProject records trusting or declining the workspace's project
@@ -345,17 +355,19 @@ func (w *Workspace) TrustProject(hash string, trusted bool) error {
 	if err := TrustProject(w.settings(), hash, trusted); err != nil {
 		return err
 	}
-	w.RefreshSkillPolicy()
-	if w.engine != nil {
-		st := w.ProjectSettings().State
-		w.engine.SetProjectTrusted(w.forRunTrust || st == api.TrustTrusted)
-	}
+	w.syncLiveProjectTrust()
 	return nil
 }
 
 // ForgetProjectTrust forgets the decision about the workspace's project
 // settings: they wait for trust again.
-func (w *Workspace) ForgetProjectTrust() error { return ForgetProjectTrust(w.cfg) }
+func (w *Workspace) ForgetProjectTrust() error {
+	if err := ForgetProjectTrust(w.settings()); err != nil {
+		return err
+	}
+	w.syncLiveProjectTrust()
+	return nil
+}
 
 func trustStore(cfg *config.Config) *config.TrustStore {
 	dir := cfg.Dir

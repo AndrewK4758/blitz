@@ -43,7 +43,7 @@ func (h workspaceService) ListAgentFiles(ctx context.Context, r req[pb.ListAgent
 		}
 		out := &pb.ListAgentFilesResponse{}
 		for _, ext := range w.ExternalAgentDirs() {
-			files, err := agents.ListFiles(ext.Dir, isBuiltinAgent)
+			files, err := agents.ListFilesConfined(ext.OriginRoot, ext.Dir, w.IsPathBlocked, isBuiltinAgent)
 			if err != nil {
 				return nil, err
 			}

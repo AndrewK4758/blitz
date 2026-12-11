@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/fstest"
@@ -556,4 +557,81 @@ func TestExternalOriginsUpdatesVersionedByDirSkills(t *testing.T) {
 	sRW, ok := p.GetFor("spec-worker", "ver")
 	require.True(t, ok)
 	assert.Equal(t, "rw", sRW.Mode)
+}
+
+func TestExternalSkillConfinementAndRefresh(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	extDir := filepath.Join(base, "ext-skills")
+	outside := filepath.Join(base, "outside")
+	skillsRoot := filepath.Join(extDir, ".agents", "skills")
+
+	for _, rel := range []string{
+		filepath.Join(skillsRoot, "good-skill"),
+		filepath.Join(skillsRoot, "blocked-skill"),
+		filepath.Join(skillsRoot, ".git", "hidden-skill"),
+		filepath.Join(skillsRoot, "node_modules", "pkg-skill"),
+		filepath.Join(skillsRoot, "sym-inside-skill"),
+		filepath.Join(skillsRoot, "sym-outside-skill"),
+		filepath.Join(outside, "ext-skill"),
+	} {
+		require.NoError(t, os.MkdirAll(rel, 0o755))
+	}
+
+	writeMD := func(dir, name, desc string) {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: "+name+"\ndescription: "+desc+"\n---\nBody\n"), 0o644))
+	}
+	writeMD(filepath.Join(skillsRoot, "good-skill"), "good-skill", "Good initial")
+	writeMD(filepath.Join(skillsRoot, "blocked-skill"), "blocked-skill", "Blocked")
+	writeMD(filepath.Join(skillsRoot, ".git", "hidden-skill"), "git-skill", "Git")
+	writeMD(filepath.Join(skillsRoot, "node_modules", "pkg-skill"), "pkg-skill", "NodePkg")
+	writeMD(filepath.Join(outside, "ext-skill"), "outside-skill", "Outside")
+	_ = os.Symlink(filepath.Join(skillsRoot, "good-skill", "SKILL.md"), filepath.Join(skillsRoot, "sym-inside-skill", "SKILL.md"))
+	_ = os.Symlink(filepath.Join(outside, "ext-skill", "SKILL.md"), filepath.Join(skillsRoot, "sym-outside-skill", "SKILL.md"))
+
+	p, err := NewProvider()
+	require.NoError(t, err)
+	p.SetExternalOrigins([]ExternalOrigin{{Dir: extDir, Mode: "ro"}})
+	p.SetBlocked(func(path string) bool {
+		return strings.Contains(path, "blocked-skill")
+	})
+
+	require.NoError(t, p.DiscoverExternal([]string{skillsRoot, filepath.Join(extDir, ".agents", "missing-skills")}))
+	s, ok := p.Get("good-skill")
+	require.True(t, ok)
+	assert.Equal(t, extDir, s.OriginRoot)
+	assert.Equal(t, "Good initial", s.Description)
+	for _, disallowed := range []string{"blocked-skill", "git-skill", "pkg-skill", "outside-skill"} {
+		_, found := p.Get(disallowed)
+		assert.False(t, found, "confined external discovery must reject %s", disallowed)
+	}
+	for _, sItem := range p.List() {
+		assert.NotEqual(t, filepath.Join(skillsRoot, "sym-inside-skill"), sItem.HostDir(), "symlinked SKILL.md inside root must also be rejected")
+	}
+
+	// Unchanged external root returns Refresh() == false; edited SKILL.md returns true.
+	assert.False(t, p.Refresh())
+	writeMD(filepath.Join(skillsRoot, "good-skill"), "good-skill", "Good updated")
+	assert.True(t, p.Refresh())
+	s2, ok := p.Get("good-skill")
+	require.True(t, ok)
+	assert.Equal(t, "Good updated", s2.Description)
+	require.NoError(t, p.Reload())
+
+	// Symlinked external root resolves to extDir and missing roots fail closed safely.
+	extLink := filepath.Join(base, "ext-skills-link")
+	_ = os.Symlink(extDir, extLink)
+	p2, err := NewProvider()
+	require.NoError(t, err)
+	p2.SetExternalOrigins([]ExternalOrigin{
+		{Dir: filepath.Join(base, "missing-root"), Mode: "ro"},
+		{Dir: extDir, Mode: "ro"},
+	})
+	assert.NoError(t, p2.DiscoverExternal([]string{
+		filepath.Join(base, "missing-root", ".agents", "skills"),
+		filepath.Join(extDir, ".git"),
+		filepath.Join(extLink, ".agents", "skills"),
+	}))
+	_, okLinked := p2.Get("good-skill")
+	assert.True(t, okLinked)
 }

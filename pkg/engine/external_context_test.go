@@ -23,6 +23,7 @@ import (
 
 	"github.com/retail-cortex/blitz/pkg/api"
 	"github.com/retail-cortex/blitz/pkg/config"
+	"github.com/retail-cortex/blitz/pkg/engine/agents"
 	"github.com/retail-cortex/blitz/pkg/engine/tools"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -256,12 +257,23 @@ func TestExternalLoadersSymlinkAndBlockedPathsConfinement(t *testing.T) {
 	writeTestFile(t, outside, "secret-cmd.md", "---\ndescription: outside\n---\nOUTSIDE_CMD\n")
 	writeTestFile(t, outside, "secret.flow.yaml", "description: outside flow\nnodes:\n  - id: start\n    type: accumulate\n")
 	writeTestFile(t, outside, "secret-guard.md", "---\nstage: tool_action\naction: warn\n---\nOUTSIDE_GUARD\n")
+	writeTestFile(t, outside, "secret-agent.md", "---\nname: escape-agent\ndescription: Escaped\n---\nOUTSIDE_AGENT\n")
+	writeTestFile(t, outside, "secret-skill/SKILL.md", "---\nname: escape-skill\ndescription: Escaped\n---\nOUTSIDE_SKILL\n")
 
+	writeTestFile(t, extDir, "AGENTS.md", "Safe mem\n@.git/config\n")
+	writeTestFile(t, extDir, ".git/config", "[core]\nGIT_CONFIG_LEAK\n")
+	writeTestFile(t, extDir, "sub/.git/hooks.md", "---\nwhen: before_agent\n---\nNESTED_GIT_SECRET\n")
+	writeTestFile(t, extDir, ".agents/rules/.git/secret-instruction.md", "MEM_GIT_LEAK\n")
+	writeTestFile(t, extDir, ".agents/agents/good-agent.md", "---\nname: good-agent\ndescription: Safe\n---\nSAFE_AGENT\n")
+	writeTestFile(t, extDir, ".agents/agents/blocked-agent.md", "---\nname: blocked-agent\ndescription: Blocked\n---\nBLOCKED_AGENT\n")
+	writeTestFile(t, extDir, ".agents/skills/good-skill/SKILL.md", "---\nname: good-skill\ndescription: Safe\n---\nSAFE_SKILL\n")
+	writeTestFile(t, extDir, ".agents/skills/blocked-skill/SKILL.md", "---\nname: blocked-skill\ndescription: Blocked\n---\nBLOCKED_SKILL\n")
 	writeTestFile(t, extDir, ".agents/rules/good-rule.md", "---\nwhen: before_agent\n---\nSafe rule\n")
 	writeTestFile(t, extDir, ".agents/rules/nested/sub-rule.md", "---\nwhen: after_agent\n---\nNested after rule\n")
 	writeTestFile(t, extDir, ".agents/rules/.git/hooks.md", "---\nwhen: before_agent\n---\nGIT_SECRET\n")
 	writeTestFile(t, extDir, ".agents/rules/blocked-rule.md", "---\nwhen: before_agent\n---\nBLOCKED_RULE\n")
 	writeTestFile(t, extDir, ".blitz/commands/good-cmd.md", "---\ndescription: Safe cmd\n---\nSafe command\n")
+	writeTestFile(t, extDir, ".blitz/commands/broken-cmd.md", "---\ndescription: [unclosed\n---\nBroken\n")
 	writeTestFile(t, extDir, ".blitz/commands/ns/sub-cmd.md", "---\ndescription: Nested cmd\n---\nNested command\n")
 	writeTestFile(t, extDir, ".blitz/commands/bad!name.md", "---\ndescription: Bad cmd\n---\nBad\n")
 	writeTestFile(t, extDir, ".blitz/commands/blocked-cmd.md", "---\ndescription: Blocked cmd\n---\nBLOCKED_CMD\n")
@@ -271,10 +283,14 @@ func TestExternalLoadersSymlinkAndBlockedPathsConfinement(t *testing.T) {
 	writeTestFile(t, extDir, ".agents/guardrails/blocked-guard.md", "---\nstage: tool_action\naction: warn\n---\nBLOCKED_GUARD\n")
 
 	_ = os.Symlink(filepath.Join(extDir, ".agents", "rules"), filepath.Join(extDir, ".agents", "rules", "loop"))
+	_ = os.Symlink(filepath.Join("..", "..", "sub", ".git"), filepath.Join(extDir, ".agents", "rules", "subgit"))
 	_ = os.Symlink(filepath.Join(outside, "secret-rule.md"), filepath.Join(extDir, ".agents", "rules", "escape-rule.md"))
 	_ = os.Symlink(filepath.Join(outside, "secret-cmd.md"), filepath.Join(extDir, ".blitz", "commands", "escape-cmd.md"))
 	_ = os.Symlink(filepath.Join(outside, "secret.flow.yaml"), filepath.Join(extDir, ".agents", "workflows", "escape.flow.yaml"))
 	_ = os.Symlink(filepath.Join(outside, "secret-guard.md"), filepath.Join(extDir, ".agents", "guardrails", "escape-guard.md"))
+	require.NoError(t, os.MkdirAll(filepath.Join(extDir, ".agents", "skills", "escape-skill"), 0o755))
+	_ = os.Symlink(filepath.Join(outside, "secret-agent.md"), filepath.Join(extDir, ".agents", "agents", "escape-agent.md"))
+	_ = os.Symlink(filepath.Join(outside, "secret-skill", "SKILL.md"), filepath.Join(extDir, ".agents", "skills", "escape-skill", "SKILL.md"))
 
 	w, _ := openTestWith(t, func(cfg *config.Config) {
 		cfg.Tools.WorkspaceDir = primary
@@ -286,12 +302,48 @@ func TestExternalLoadersSymlinkAndBlockedPathsConfinement(t *testing.T) {
 	for _, r := range w.Rules() {
 		ruleNames = append(ruleNames, r.Name)
 		assert.NotContains(t, r.Text, "OUTSIDE_SECRET")
+		assert.NotContains(t, r.Text, "NESTED_GIT_SECRET")
 	}
 	assert.Contains(t, ruleNames, "good-rule")
 	assert.Contains(t, ruleNames, "nested/sub-rule")
 	assert.NotContains(t, ruleNames, ".git/hooks")
+	assert.NotContains(t, ruleNames, "subgit/hooks")
 	assert.NotContains(t, ruleNames, "blocked-rule")
 	assert.NotContains(t, ruleNames, "escape-rule")
+
+	var docContents, docPaths []string
+	for _, d := range w.memory.Docs {
+		docContents = append(docContents, d.Content)
+		docPaths = append(docPaths, d.Path)
+	}
+	assert.Contains(t, strings.Join(docContents, "\n"), "Safe mem")
+	assert.NotContains(t, strings.Join(docContents, "\n"), "GIT_CONFIG_LEAK")
+	assert.NotContains(t, strings.Join(docContents, "\n"), "MEM_GIT_LEAK")
+	assert.NotContains(t, strings.Join(docPaths, "\n"), ".git")
+
+	_, okAgent := w.Agents().Get("good-agent")
+	assert.True(t, okAgent)
+	_, okBlockedAgent := w.Agents().Get("blocked-agent")
+	assert.False(t, okBlockedAgent)
+	_, okEscapeAgent := w.Agents().Get("escape-agent")
+	assert.False(t, okEscapeAgent)
+
+	extAgentFiles, err := agents.ListFilesConfined(extDir, filepath.Join(extDir, ".agents", "agents"), w.IsPathBlocked, func(string) bool { return false })
+	require.NoError(t, err)
+	var listedAgentNames []string
+	for _, f := range extAgentFiles {
+		if f.Spec != nil {
+			listedAgentNames = append(listedAgentNames, f.Spec.Name)
+		}
+	}
+	assert.Equal(t, []string{"good-agent"}, listedAgentNames)
+
+	_, okSkill := w.Skills().Get("good-skill")
+	assert.True(t, okSkill)
+	_, okBlockedSkill := w.Skills().Get("blocked-skill")
+	assert.False(t, okBlockedSkill)
+	_, okEscapeSkill := w.Skills().Get("escape-skill")
+	assert.False(t, okEscapeSkill)
 
 	var cmdNames []string
 	for _, c := range w.ListCommands() {
@@ -300,6 +352,7 @@ func TestExternalLoadersSymlinkAndBlockedPathsConfinement(t *testing.T) {
 	assert.Contains(t, cmdNames, "good-cmd")
 	assert.Contains(t, cmdNames, "ns:sub-cmd")
 	assert.NotContains(t, cmdNames, "bad!name")
+	assert.NotContains(t, cmdNames, "broken-cmd")
 	assert.NotContains(t, cmdNames, "blocked-cmd")
 	assert.NotContains(t, cmdNames, "escape-cmd")
 

@@ -17,7 +17,6 @@ package engine
 import (
 	"maps"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"github.com/retail-cortex/blitz/pkg/config"
@@ -74,7 +73,7 @@ func (w *Workspace) contextExternalDirs() []config.ExternalDirState {
 }
 
 func externalSkillOrigins(states []config.ExternalDirState) []skills.ExternalOrigin {
-	var out []skills.ExternalOrigin
+	out := make([]skills.ExternalOrigin, 0, len(states))
 	for _, st := range states {
 		if st.FilesOnly || strings.TrimSpace(st.Dir) == "" {
 			continue
@@ -86,6 +85,49 @@ func externalSkillOrigins(states []config.ExternalDirState) []skills.ExternalOri
 		out = append(out, skills.ExternalOrigin{Dir: st.Dir, Mode: mode})
 	}
 	return out
+}
+
+func blockedFromToolsWorkspace(ws *tools.Workspace) func(string) bool {
+	if ws == nil {
+		return nil
+	}
+	return func(p string) bool {
+		_, blocked := ws.KeptFromModel(p)
+		return blocked
+	}
+}
+
+func externalRootDirs(states []config.ExternalDirState) []string {
+	var roots []string
+	for _, st := range states {
+		if !st.FilesOnly && strings.TrimSpace(st.Dir) != "" {
+			roots = append(roots, st.Dir)
+		}
+	}
+	return roots
+}
+
+// IsPathBlocked reports whether abs matches sandbox blocked_paths or hidden_paths.
+func (w *Workspace) IsPathBlocked(abs string) bool {
+	if w.tools == nil || w.tools.Workspace() == nil {
+		return false
+	}
+	_, blocked := w.tools.Workspace().KeptFromModel(abs)
+	return blocked
+}
+
+func configureExternalSkillProvider(cfg *config.Config, sk *skills.Provider, states []config.ExternalDirState) {
+	if sk == nil {
+		return
+	}
+	if ws, err := tools.OpenWorkspaceForConfig(cfg); err == nil && ws != nil {
+		defer ws.Close()
+		sk.SetBlocked(blockedFromToolsWorkspace(ws))
+	}
+	sk.SetExternalOrigins(externalSkillOrigins(states))
+	if cfg.Skills.Enabled {
+		_ = sk.DiscoverExternal(skillSearchDirs(cfg, cfg.Skills.Paths, nil, states))
+	}
 }
 
 // agentSearchDirs orders agent discovery directories so later entries win:
@@ -344,10 +386,6 @@ func pathUnderRoot(root, cand string) bool {
 	if root == "" || cand == "" {
 		return false
 	}
-	a, b := filepath.Clean(root), filepath.Clean(cand)
-	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-		a, b = strings.ToLower(a), strings.ToLower(b)
-	}
-	r, err := filepath.Rel(a, b)
-	return err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator)) && !filepath.IsAbs(r)
+	_, ok := config.RelWithinRoot(root, cand)
+	return ok
 }

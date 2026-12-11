@@ -97,7 +97,10 @@ func (w *Workspace) projectTrusted() bool {
 	case "", api.TrustNone, api.TrustTrusted:
 		return true
 	}
-	return w.project.Loaded && w.project.State != api.TrustTrusted
+	w.cfgMu.RLock()
+	loaded, openState := w.project.Loaded, w.project.State
+	w.cfgMu.RUnlock()
+	return loaded && openState != api.TrustTrusted
 }
 
 // repoCodeKey is what the code trust store keeps the decision under: one

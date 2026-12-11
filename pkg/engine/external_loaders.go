@@ -95,7 +95,7 @@ func walkWithToolsWorkspace(ws *tools.Workspace, extDir, subSlash string, recurs
 		}
 		for _, e := range entries {
 			name := e.Name()
-			if name == ".git" {
+			if tools.IsGitPathComponent(name) {
 				continue
 			}
 			childRel := path.Join(curDir, name)

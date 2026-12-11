@@ -248,24 +248,28 @@ func allowsToolWithMCP(mcpMgr *MCPManager, patterns []string, toolName string) b
 
 func matchMCPPattern(pattern, toolName string, hasMCP bool, server, origTool string) bool {
 	if strings.EqualFold(pattern, "mcp__*") || strings.EqualFold(pattern, "mcp__") {
-		return hasMCP || strings.HasPrefix(toolName, "mcp__")
+		return hasMCP || strings.HasPrefix(strings.ToLower(toolName), "mcp__")
 	}
 	rest := pattern[len("mcp__"):]
 	if strings.HasSuffix(rest, "__*") {
 		srvPat := strings.TrimSuffix(rest, "__*")
 		if srvPat == "" {
-			return hasMCP || strings.HasPrefix(toolName, "mcp__")
+			return hasMCP || strings.HasPrefix(strings.ToLower(toolName), "mcp__")
 		}
 		if hasMCP {
 			return strings.EqualFold(server, srvPat)
 		}
-		return strings.HasPrefix(toolName, "mcp__"+srvPat+"__")
+		return strings.HasPrefix(strings.ToLower(toolName), "mcp__"+strings.ToLower(srvPat)+"__")
 	}
 	if srvPat, toolPat, ok := strings.Cut(rest, "__"); ok && srvPat != "" && toolPat != "" {
 		if hasMCP {
 			return strings.EqualFold(server, srvPat) && origTool == toolPat
 		}
-		return toolName == pattern
+		if !strings.HasPrefix(strings.ToLower(toolName), "mcp__") {
+			return false
+		}
+		tSrv, tTool, ok := strings.Cut(toolName[len("mcp__"):], "__")
+		return ok && strings.EqualFold(tSrv, srvPat) && tTool == toolPat
 	}
 	return false
 }

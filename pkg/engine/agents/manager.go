@@ -52,7 +52,9 @@ type Registry struct {
 	reload sync.Mutex
 	// hide, set before the first load, skips a file's agent (its folder,
 	// its name): a global agent switched off in this workspace (STU-15).
-	hide func(dir, name string) bool
+	hide          func(dir, name string) bool
+	confinedRoots []string
+	blocked       func(string) bool
 }
 
 // Hide makes loading skip the agents f picks (by folder and name): the
@@ -117,8 +119,8 @@ func (r *Registry) LoadExternalAgents(dirs ...string) error {
 	for _, dir := range dirs {
 		r.dirs = append(r.dirs, config.ExpandHome(dir))
 	}
-	r.stamp = stamp(r.dirs)
-	return errors.Join(r.load(r.agents, dirs)...)
+	r.stamp = stamp(r.dirs, r.confinedRoots, r.blocked)
+	return errors.Join(r.load(r.agents, dirs, r.confinedRoots, r.blocked)...)
 }
 
 // SetExternalDirs replaces the external agent search directories in exact
@@ -140,9 +142,11 @@ func (r *Registry) SetExternalDirs(dirs ...string) error {
 			agents[name] = spec
 		}
 	}
+	roots := append([]string(nil), r.confinedRoots...)
+	blocked := r.blocked
 	r.mu.RUnlock()
-	now := stamp(expanded)
-	errs := r.load(agents, expanded)
+	now := stamp(expanded, roots, blocked)
+	errs := r.load(agents, expanded, roots, blocked)
 	r.mu.Lock()
 	r.dirs, r.agents, r.stamp = expanded, agents, now
 	r.mu.Unlock()
@@ -157,8 +161,10 @@ func (r *Registry) Refresh() (bool, error) {
 	defer r.reload.Unlock()
 	r.mu.RLock()
 	dirs, was := r.dirs, r.stamp
+	roots := append([]string(nil), r.confinedRoots...)
+	blocked := r.blocked
 	r.mu.RUnlock()
-	now := stamp(dirs)
+	now := stamp(dirs, roots, blocked)
 	if now == was {
 		return false, nil
 	}
@@ -170,7 +176,7 @@ func (r *Registry) Refresh() (bool, error) {
 		}
 	}
 	r.mu.RUnlock()
-	errs := r.load(agents, dirs)
+	errs := r.load(agents, dirs, roots, blocked)
 	r.mu.Lock()
 	r.agents, r.stamp = agents, now
 	r.mu.Unlock()
@@ -240,42 +246,31 @@ func (r *Registry) IsBuiltin(name string) bool { return r.builtin[name] }
 // load adds the agents in dirs to into (later directories win, but not
 // over a locked folder's), returning what couldn't be loaded. r.builtin
 // and r.locked are fixed once loading starts.
-func (r *Registry) load(into map[string]*AgentSpec, dirs []string) []error {
+func (r *Registry) load(into map[string]*AgentSpec, dirs, roots []string, blocked func(string) bool) []error {
 	var errs []error
 	for _, dir := range dirs {
 		dir = config.ExpandHome(dir)
-		if _, err := os.Stat(dir); os.IsNotExist(err) {
-			continue
-		}
 		seen := map[string]string{} // this folder's names, by file
-
-		// The callback never fails, so neither does the walk.
-		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".md") {
-				return nil
+		addSpec := func(path string, data []byte, readErr error) {
+			if readErr != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", path, readErr))
+				return
 			}
-
-			data, err := os.ReadFile(path)
-			if err != nil {
-				errs = append(errs, fmt.Errorf("%s: %w", path, err))
-				return nil
-			}
-
 			spec, err := ParseMarkdownSpec(data)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("%s: %w", path, err))
-				return nil
+				return
 			}
 			if r.builtin[spec.Name] {
 				errs = append(errs, fmt.Errorf("%s: agent name %q is reserved by a built-in agent", path, spec.Name))
-				return nil
+				return
 			}
 			if r.hide != nil && r.hide(dir, spec.Name) {
-				return nil
+				return
 			}
 			if prev := into[spec.Name]; prev != nil && r.isLocked(prev.Path) && !r.isLocked(path) {
 				errs = append(errs, fmt.Errorf("%s: agent name %q is the organization's locked agent's (%s)", path, spec.Name, prev.Path))
-				return nil
+				return
 			}
 			if other, ok := seen[spec.Name]; ok {
 				errs = append(errs, fmt.Errorf("%s: agent name %q is also defined in %s; this file is used", path, spec.Name, other))
@@ -283,6 +278,24 @@ func (r *Registry) load(into map[string]*AgentSpec, dirs []string) []error {
 			seen[spec.Name] = path
 			spec.Path = path
 			into[spec.Name] = spec
+		}
+
+		if ownerRoot, ownerReal, subRel, ok := matchConfinedRoot(roots, dir); ok {
+			_ = walkConfinedAgentFiles(ownerRoot, ownerReal, subRel, blocked, true, func(path string, _ fs.FileInfo, data []byte, readErr error) {
+				addSpec(path, data, readErr)
+			})
+			continue
+		}
+		if _, err := os.Stat(dir); os.IsNotExist(err) {
+			continue
+		}
+		// The callback never fails, so neither does the walk.
+		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".md") {
+				return nil
+			}
+			data, readErr := os.ReadFile(path)
+			addSpec(path, data, readErr)
 			return nil
 		})
 	}
@@ -291,9 +304,15 @@ func (r *Registry) load(into map[string]*AgentSpec, dirs []string) []error {
 
 // stamp sums up the agent files in dirs (their paths, sizes and times), so
 // a change to any of them changes it.
-func stamp(dirs []string) string {
+func stamp(dirs, roots []string, blocked func(string) bool) string {
 	h := sha256.New()
 	for _, dir := range dirs {
+		if ownerRoot, ownerReal, subRel, ok := matchConfinedRoot(roots, dir); ok {
+			_ = walkConfinedAgentFiles(ownerRoot, ownerReal, subRel, blocked, false, func(path string, info fs.FileInfo, _ []byte, _ error) {
+				fmt.Fprintf(h, "%s\x00%d\x00%d\n", path, info.Size(), info.ModTime().UnixNano())
+			})
+			continue
+		}
 		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".md") {
 				return nil

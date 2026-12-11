@@ -63,7 +63,7 @@ func (w *Workspace) commandDirs() []commandDir {
 		}
 	}
 	out = append(out, commandDir{dir: config.ExpandHome("~/.blitz/commands"), source: "user"})
-	for _, d := range w.cfg.PluginCommandDirs { // plugins' before the project's, which win
+	for _, d := range w.settings().PluginCommandDirs { // plugins' before the project's, which win
 		out = append(out, commandDir{dir: d.Dir, source: "plugin " + d.Plugin})
 	}
 	for _, d := range []string{".blitz/commands", ".claude/commands", ".agents/workflows"} {

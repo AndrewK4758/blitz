@@ -175,5 +175,16 @@ func TestWorkspaceExternalEdgeCases(t *testing.T) {
 			_, err = ws.StatInRoot(extDir, filepath.ToSlash(filepath.Join("git-link", "config")))
 			require.Error(t, err)
 		}
+		require.NoError(t, os.MkdirAll(filepath.Join(extDir, "sub", ".git"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(extDir, "sub", ".git", "hooks.md"), []byte("secret"), 0o644))
+		_, err = ws.StatInRoot(extDir, filepath.ToSlash(filepath.Join("sub", ".git", "hooks.md")))
+		require.ErrorIs(t, err, ErrGitDir)
+		require.NoError(t, os.MkdirAll(filepath.Join(extDir, ".agents", "rules"), 0o755))
+		if os.Symlink(filepath.Join("..", "..", "sub", ".git"), filepath.Join(extDir, ".agents", "rules", "subgit")) == nil {
+			_, err = ws.StatInRoot(extDir, filepath.ToSlash(filepath.Join(".agents", "rules", "subgit", "hooks.md")))
+			require.ErrorIs(t, err, ErrGitDir)
+			_, err = ws.ReadDirInRoot(extDir, filepath.ToSlash(filepath.Join(".agents", "rules", "subgit")))
+			require.ErrorIs(t, err, ErrGitDir)
+		}
 	}
 }

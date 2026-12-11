@@ -126,6 +126,9 @@ func (w *Workspace) syncSkillTrustLocked(cfgCopy *config.Config, states []config
 	w.cfgMu.Lock()
 	proj.Loaded = w.project.Loaded
 	proj.Ignored = slices.Clone(w.project.Ignored)
+	if w.project.Loaded && w.project.State == api.TrustTrusted && proj.State != api.TrustTrusted {
+		proj.State = api.TrustTrusted
+	}
 	w.project = proj
 	w.cfg.Skills.Policy.UntrustedRoots = slices.Clone(untrusted)
 	livePolicy := w.cfg.Skills.Policy
@@ -214,13 +217,16 @@ func (w *Workspace) ReloadExternalContext(ctx context.Context) (needsReopen bool
 	w.cfgMu.Unlock()
 
 	states := w.externalDirStatesFrom(&cfgCopy, ws)
+	blockedFn := blockedFromToolsWorkspace(ws)
 	if w.skills != nil {
+		w.skills.SetBlocked(blockedFn)
 		w.skills.SetExternalOrigins(externalSkillOrigins(states))
 		if cfgCopy.Skills.Enabled {
 			_ = w.skills.SetDirs(skillSearchDirs(&cfgCopy, w.baseSkillPaths, w.pluginSkillDirs, states))
 		}
 	}
 	if w.agents != nil {
+		w.agents.SetExternalConfinement(externalRootDirs(states), blockedFn)
 		_ = w.agents.SetExternalDirs(agentSearchDirs(&cfgCopy, states)...)
 	}
 

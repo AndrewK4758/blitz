@@ -57,9 +57,11 @@ type Provider struct {
 	lockedBy map[string]string
 	// versions are each agent's own versions of its skills, by folder
 	// (SetVersions), and byDir each such folder's skill, loaded once.
-	versions func(agent string) map[string]string
-	byDir    map[string]*Skill
-	origins  []ExternalOrigin
+	versions   func(agent string) map[string]string
+	byDir      map[string]*Skill
+	origins    []ExternalOrigin
+	rawOrigins []string
+	blocked    func(string) bool
 }
 
 // NewProvider initializes the skills provider with embedded built-in skills.
@@ -166,7 +168,7 @@ func (p *Provider) DiscoverExternal(dirs []string) error {
 		}
 	}
 	err := p.discover(dirs)
-	p.stamps = stamps(p.dirs)
+	p.stamps = p.stampsLocked(p.dirs)
 	return err
 }
 
@@ -176,14 +178,17 @@ func (p *Provider) SetExternalOrigins(origins []ExternalOrigin) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	out := make([]ExternalOrigin, 0, len(origins))
+	raw := make([]string, 0, len(origins))
 	for _, o := range origins {
-		dir := config.ExpandHome(o.Dir)
+		dir := filepath.Clean(config.ExpandHome(o.Dir))
+		raw = append(raw, dir)
 		if real, err := filepath.EvalSymlinks(dir); err == nil {
 			dir = real
 		}
 		out = append(out, ExternalOrigin{Dir: filepath.Clean(dir), Mode: o.Mode})
 	}
 	p.origins = out
+	p.rawOrigins = raw
 	for name, s := range p.skills {
 		if s.hostDir == "" {
 			continue
@@ -222,7 +227,7 @@ func (p *Provider) SetDirs(dirs []string) error {
 			p.dirs = append(p.dirs, d)
 		}
 	}
-	return p.rediscover(stamps(p.dirs))
+	return p.rediscover(p.stampsLocked(p.dirs))
 }
 
 func matchExternalOrigin(origins []ExternalOrigin, hostDir string) (string, string) {
@@ -252,18 +257,6 @@ func withinOriginRoot(root, cand string) bool {
 	}
 	rel, err := filepath.Rel(root, cand)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
-}
-
-// stamps are what each folder holds, as discover reads it: every SKILL.md's
-// path, size and time, and its folder's time (a resource added or removed
-// beside it). Nothing else in a skill is looked at, so a skill holding an
-// environment doesn't slow the look. A missing folder stamps as "".
-func stamps(dirs []string) map[string]string {
-	out := make(map[string]string, len(dirs))
-	for _, d := range dirs {
-		out[d] = folderStamp(config.ExpandHome(d))
-	}
-	return out
 }
 
 // heavyDirs are folders a skill may keep an environment or a repository
@@ -319,14 +312,14 @@ func (p *Provider) Refresh() bool {
 		p.mu.RUnlock()
 		return false
 	}
-	same := maps.Equal(stamps(p.dirs), p.stamps)
+	same := maps.Equal(p.stampsLocked(p.dirs), p.stamps)
 	p.mu.RUnlock()
 	if same {
 		return false
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	now := stamps(p.dirs)
+	now := p.stampsLocked(p.dirs)
 	if maps.Equal(now, p.stamps) {
 		return false // another look did it
 	}
@@ -339,7 +332,7 @@ func (p *Provider) Refresh() bool {
 func (p *Provider) Reload() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.rediscover(stamps(p.dirs))
+	return p.rediscover(p.stampsLocked(p.dirs))
 }
 
 // rediscover drops the external skills and searches the folders again,
@@ -390,14 +383,53 @@ func (p *Provider) External() int {
 // discover adds the skills in dirs; p.mu is held.
 func (p *Provider) discover(dirs []string) error {
 	var errs []error
+	addSkill := func(path string, data []byte, locked bool) {
+		skill, err := ParseSkillMD(data, path)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", path, err))
+			return
+		}
+		if p.builtin[skill.Name] {
+			errs = append(errs, fmt.Errorf("%s: skill name %q is reserved by a built-in skill", path, skill.Name))
+			return
+		}
+		if skill.Name == "" {
+			return
+		}
+		if by, ok := p.lockedBy[skill.Name]; ok && !locked {
+			errs = append(errs, fmt.Errorf("%s: skill %q is locked by your organization (%s); this one isn't used", path, skill.Name, by))
+			return
+		}
+		if old := p.skills[skill.Name]; old != nil && locked && p.lockedBy[skill.Name] == "" {
+			errs = append(errs, fmt.Errorf("%s: skill %q is locked by your organization; %s isn't used", old.Path, skill.Name, path))
+		}
+		if locked {
+			p.lockedBy[skill.Name] = path
+		}
+		// Its resources, references and scripts, from its folder.
+		skillDir := filepath.Dir(path)
+		skill.fsys, skill.root, skill.hostDir = os.DirFS(skillDir), ".", skillDir
+		skill.OriginRoot, skill.Mode = matchExternalOrigin(p.origins, skillDir)
+		skill.scanBundle()
+		p.skills[skill.Name] = skill
+	}
+
 	for _, dir := range dirs {
 		expandedDir := config.ExpandHome(dir)
+		locked := p.locked[dir] || p.locked[expandedDir]
+		if extRoot, extReal, subRel, ok := p.matchOriginLocked(expandedDir); ok {
+			if err := walkConfinedSkillFiles(extRoot, extReal, subRel, p.blocked, true, func(path string, _ fs.FileInfo, data []byte) {
+				addSkill(path, data, locked)
+			}); err != nil {
+				errs = append(errs, err)
+			}
+			continue
+		}
 
 		if _, err := os.Stat(expandedDir); os.IsNotExist(err) {
 			continue
 		}
 
-		locked := p.locked[dir] || p.locked[expandedDir]
 		// Reported rather than skipped silently: a typo in the front
 		// matter, or a folder that can't be read, shouldn't make a skill
 		// vanish without a word.
@@ -407,34 +439,7 @@ func (p *Provider) discover(dirs []string) error {
 				errs = append(errs, err)
 				return
 			}
-			skill, err := ParseSkillMD(data, path)
-			if err != nil {
-				errs = append(errs, fmt.Errorf("%s: %w", path, err))
-				return
-			}
-			if p.builtin[skill.Name] {
-				errs = append(errs, fmt.Errorf("%s: skill name %q is reserved by a built-in skill", path, skill.Name))
-				return
-			}
-			if skill.Name == "" {
-				return
-			}
-			if by, ok := p.lockedBy[skill.Name]; ok && !locked {
-				errs = append(errs, fmt.Errorf("%s: skill %q is locked by your organization (%s); this one isn't used", path, skill.Name, by))
-				return
-			}
-			if old := p.skills[skill.Name]; old != nil && locked && p.lockedBy[skill.Name] == "" {
-				errs = append(errs, fmt.Errorf("%s: skill %q is locked by your organization; %s isn't used", old.Path, skill.Name, path))
-			}
-			if locked {
-				p.lockedBy[skill.Name] = path
-			}
-			// Its resources, references and scripts, from its folder.
-			skillDir := filepath.Dir(path)
-			skill.fsys, skill.root, skill.hostDir = os.DirFS(skillDir), ".", skillDir
-			skill.OriginRoot, skill.Mode = matchExternalOrigin(p.origins, skillDir)
-			skill.scanBundle()
-			p.skills[skill.Name] = skill
+			addSkill(path, data, locked)
 		}); err != nil {
 			errs = append(errs, err)
 		}

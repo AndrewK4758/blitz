@@ -35,7 +35,7 @@ import (
 func (l *loader) loadExternal(extDirs []config.ExternalDirState, primaryRoot string, globalEnd, primaryEnd int) {
 	type docSpan struct{ start, end int }
 	var spans []docSpan
-	primaryReal := evalSymlinksOrClean(primaryRoot)
+	primaryReal := config.EvalPathOrClean(primaryRoot)
 
 	for _, ext := range extDirs {
 		if ext.FilesOnly || strings.TrimSpace(ext.Dir) == "" {
@@ -47,7 +47,7 @@ func (l *loader) loadExternal(extDirs []config.ExternalDirState, primaryRoot str
 		}
 		start := len(l.out.Docs)
 		origin := filepath.Clean(ext.Dir)
-		extReal := evalSymlinksOrClean(ext.Dir)
+		extReal := config.EvalPathOrClean(ext.Dir)
 		mode := config.ModeReadOnly
 		if ext.Writable {
 			mode = config.ModeReadWrite
@@ -83,7 +83,7 @@ func (l *loader) loadExternal(extDirs []config.ExternalDirState, primaryRoot str
 
 func (l *loader) readInRoot(root *os.Root, extDir, extReal, rel string) (text, absPath, real string, ok bool) {
 	relSlash := path.Clean(filepath.ToSlash(strings.TrimSpace(rel)))
-	if relSlash == "." || relSlash == ".." || strings.HasPrefix(relSlash, "../") || strings.HasPrefix(relSlash, "/") {
+	if relSlash == "." || relSlash == ".." || strings.HasPrefix(relSlash, "../") || strings.HasPrefix(relSlash, "/") || config.HasGitPathComponent(relSlash) {
 		return "", "", "", false
 	}
 	relOS := filepath.FromSlash(relSlash)
@@ -93,7 +93,10 @@ func (l *loader) readInRoot(root *os.Root, extDir, extReal, rel string) (text, a
 	}
 	absPath = filepath.Join(extDir, relOS)
 	real, err = filepath.EvalSymlinks(absPath)
-	if err != nil || !isWithinRoot(extReal, real) || l.seen[real] {
+	if err != nil || l.seen[real] {
+		return "", "", "", false
+	}
+	if realRel, ok := config.RelWithinRoot(extReal, real); !ok || config.HasGitPathComponent(filepath.ToSlash(realRel)) {
 		return "", "", "", false
 	}
 	if l.blocked != nil && (l.blocked(absPath) || l.blocked(real)) {
@@ -150,10 +153,10 @@ func resolveImportInRoot(imp, curDirSlash, extDir, extReal string) (string, bool
 	var candSlash string
 	if filepath.IsAbs(imp) {
 		real, err := filepath.EvalSymlinks(imp)
-		if err != nil || !isWithinRoot(extReal, real) {
+		if err != nil {
 			return "", false
 		}
-		r, ok := relWithin(extReal, real)
+		r, ok := config.RelWithinRoot(extReal, real)
 		if !ok || r == "." {
 			return "", false
 		}
@@ -165,7 +168,7 @@ func resolveImportInRoot(imp, curDirSlash, extDir, extReal string) (string, bool
 		return "", false
 	}
 	real, err := filepath.EvalSymlinks(filepath.Join(extDir, filepath.FromSlash(candSlash)))
-	if err != nil || !isWithinRoot(extReal, real) {
+	if _, ok := config.RelWithinRoot(extReal, real); err != nil || !ok {
 		return "", false
 	}
 	return candSlash, true
@@ -181,6 +184,9 @@ func (l *loader) rulesInRoot(root *os.Root, origin, extReal, primaryReal string,
 	_ = fs.WalkDir(rootFS, rdSlash, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
+		}
+		if d.IsDir() && strings.EqualFold(d.Name(), ".git") {
+			return fs.SkipDir
 		}
 		if (d.Type().IsRegular() || d.Type()&fs.ModeSymlink != 0) && strings.HasSuffix(strings.ToLower(d.Name()), ".md") {
 			files = append(files, p)
@@ -259,7 +265,13 @@ func stampExternal(h hash.Hash, cfg config.MemoryConfig, extDirs []config.Extern
 				continue
 			}
 			_ = fs.WalkDir(rootFS, rdSlash, func(p string, d fs.DirEntry, err error) error {
-				if err == nil && !d.IsDir() && strings.HasSuffix(strings.ToLower(d.Name()), ".md") {
+				if err != nil {
+					return nil
+				}
+				if d.IsDir() && strings.EqualFold(d.Name(), ".git") {
+					return fs.SkipDir
+				}
+				if !d.IsDir() && strings.HasSuffix(strings.ToLower(d.Name()), ".md") {
 					statRoot(p)
 				}
 				return nil
@@ -270,7 +282,7 @@ func stampExternal(h hash.Hash, cfg config.MemoryConfig, extDirs []config.Extern
 }
 
 func matchRuleRoot(root, abs string, res []*regexp.Regexp) bool {
-	rel, ok := relWithin(root, abs)
+	rel, ok := config.RelWithinRoot(root, abs)
 	if !ok {
 		return false
 	}
@@ -283,40 +295,9 @@ func matchRuleRoot(root, abs string, res []*regexp.Regexp) bool {
 	return false
 }
 
-func relWithin(root, abs string) (string, bool) {
-	cleanRoot := filepath.Clean(root)
-	cleanAbs := filepath.Clean(abs)
-	a, b := cleanRoot, cleanAbs
-	if isFoldCaseOS() {
-		a, b = strings.ToLower(cleanRoot), strings.ToLower(cleanAbs)
-	}
-	sep := string(filepath.Separator)
-	rel, err := filepath.Rel(a, b)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+sep) || filepath.IsAbs(rel) {
-		return "", false
-	}
-	if isFoldCaseOS() && rel != "." && len(a) == len(cleanRoot) && len(b) == len(cleanAbs) && len(cleanAbs) >= len(rel) {
-		return cleanAbs[len(cleanAbs)-len(rel):], true
-	}
-	return rel, true
-}
-
-func isWithinRoot(rootReal, targetReal string) bool {
-	_, ok := relWithin(rootReal, targetReal)
-	return ok
-}
-
-func evalSymlinksOrClean(dir string) string {
-	clean := filepath.Clean(dir)
-	if real, err := filepath.EvalSymlinks(clean); err == nil {
-		return real
-	}
-	return clean
-}
-
 func uniqueNonEmpty(vals ...string) []string {
 	var out []string
-	fold := isFoldCaseOS()
+	fold := runtime.GOOS == "windows" || runtime.GOOS == "darwin"
 	for _, v := range vals {
 		if v == "" || slices.ContainsFunc(out, func(cur string) bool {
 			return cur == v || (fold && strings.EqualFold(cur, v))
@@ -326,8 +307,4 @@ func uniqueNonEmpty(vals ...string) []string {
 		out = append(out, v)
 	}
 	return out
-}
-
-func isFoldCaseOS() bool {
-	return runtime.GOOS == "windows" || runtime.GOOS == "darwin"
 }

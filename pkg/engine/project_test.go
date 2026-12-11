@@ -26,6 +26,7 @@ import (
 	"github.com/retail-cortex/blitz/pkg/api"
 	"github.com/retail-cortex/blitz/pkg/config"
 	"github.com/retail-cortex/blitz/pkg/engine/runtime"
+	"github.com/retail-cortex/blitz/pkg/engine/skills"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -318,4 +319,59 @@ func TestReloadExternalContextProjectTrustAndOrder(t *testing.T) {
 	require.NoError(t, w.TrustProject(ps.Hash, true))
 	assert.Equal(t, api.TrustTrusted, w.ProjectSettings().State)
 	assert.True(t, w.Engine().ProjectTrusted())
+}
+
+func TestForgetProjectTrustRevokesLiveEngineAndExternalSkillTrust(t *testing.T) {
+	base := evalTempRoot(t)
+	home := filepath.Join(base, "home")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("MODENV_PREFIX", "")
+	primary := filepath.Join(base, "primary")
+	extDir := filepath.Join(base, "ext-forget")
+	require.NoError(t, os.MkdirAll(primary, 0o755))
+	require.NoError(t, os.MkdirAll(extDir, 0o755))
+
+	writeTestFile(t, primary, ".blitz/settings.toml", "reasoning_effort = \"low\"\n")
+	writeTestFile(t, extDir, ".agents/skills/ext-tool/SKILL.md", "---\nname: ext-tool\ndescription: ext tool\n---\nBody\n")
+	writeTestFile(t, extDir, ".agents/skills/ext-tool/scripts/run.sh", "#!/bin/sh\necho hi\n")
+	writeTestFile(t, extDir, ".agents/agents/loose.md", "---\nname: loose\ndescription: loose\npermission_mode: allow\n---\nPrompt\n")
+
+	cfgDir := filepath.Join(home, ".blitz")
+	_, _, err := config.AddExternalDirWithContext(cfgDir, primary, extDir, config.ModeReadOnly, true)
+	require.NoError(t, err)
+
+	// Pre-trust project before opening so project skills + engine trust start active.
+	openCfg, err := config.LoadWorkspace(cfgDir, primary)
+	require.NoError(t, err)
+	openCfg.Tools.WorkspaceDir = primary
+	rev, err := ReviewProject(openCfg)
+	require.NoError(t, err)
+	require.ErrorIs(t, TrustProject(openCfg, "stale-hash", true), api.ErrProjectChanged)
+	require.NoError(t, TrustProject(openCfg, rev.Hash, true))
+
+	w, _ := openWorkspaceInDir(t, home, primary, nil, Options{})
+	assert.True(t, w.engine.ProjectTrusted())
+	assert.True(t, w.LanguageTrusted())
+
+	// Even with skill reviewed individually, forgetting project trust must revoke
+	// live Engine.ProjectTrusted(), LanguageTrusted(), and block external scripts.
+	require.NoError(t, w.ForgetProjectTrust())
+	assert.Equal(t, api.TrustNew, w.ProjectSettings().State)
+	assert.False(t, w.engine.ProjectTrusted())
+	assert.False(t, w.LanguageTrusted())
+
+	sk, ok := w.Skills().Get("ext-tool")
+	require.True(t, ok)
+	eval := skills.Evaluate(sk, w.cfg.Skills.Policy)
+	assert.NotEmpty(t, eval.Blocked, "external script skill must be blocked once project trust is forgotten")
+
+	missingCfg := &config.Config{Dir: cfgDir, Tools: config.ToolsConfig{WorkspaceDir: filepath.Join(base, "missing-ws")}}
+	missingRev, err := ReviewProject(missingCfg)
+	require.NoError(t, err)
+	assert.Equal(t, api.TrustNone, missingRev.State)
+	w.cfgMu.Lock()
+	w.cfg.Tools.WorkspaceDir = filepath.Join(base, "missing-ws")
+	w.cfgMu.Unlock()
+	assert.Error(t, w.ForgetProjectTrust())
 }

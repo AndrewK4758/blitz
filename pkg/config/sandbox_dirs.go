@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -534,4 +535,45 @@ func normalizeExternalDirStates(in []ExternalDirState) []ExternalDirState {
 // system-instruction XML when any external root is configured.
 func FormatExternalDirsInstructions(dirs []ExternalDirState) string {
 	return FormatExternalDirsSummary(dirs, nil)
+}
+
+// HasGitPathComponent reports whether any slash-delimited component of relSlash
+// is a .git control directory (case-insensitively).
+func HasGitPathComponent(relSlash string) bool {
+	for _, seg := range strings.Split(path.Clean(filepath.ToSlash(relSlash)), "/") {
+		if strings.EqualFold(seg, ".git") {
+			return true
+		}
+	}
+	return false
+}
+
+// EvalPathOrClean returns the symlink-resolved cleaned form of p, falling back
+// to filepath.Clean(p) when resolution fails.
+func EvalPathOrClean(p string) string {
+	clean := filepath.Clean(p)
+	if real, err := filepath.EvalSymlinks(clean); err == nil {
+		return filepath.Clean(real)
+	}
+	return clean
+}
+
+// RelWithinRoot reports whether abs sits inside or equals root and returns its
+// relative path preserving suffix case on case-folding OSes.
+func RelWithinRoot(root, abs string) (string, bool) {
+	cleanRoot, cleanAbs := filepath.Clean(root), filepath.Clean(abs)
+	a, b := cleanRoot, cleanAbs
+	fold := runtime.GOOS == "windows" || runtime.GOOS == "darwin"
+	if fold {
+		a, b = strings.ToLower(cleanRoot), strings.ToLower(cleanAbs)
+	}
+	sep := string(filepath.Separator)
+	rel, err := filepath.Rel(a, b)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+sep) || filepath.IsAbs(rel) {
+		return "", false
+	}
+	if fold && rel != "." && len(a) == len(cleanRoot) && len(b) == len(cleanAbs) && len(cleanAbs) >= len(rel) {
+		return cleanAbs[len(cleanAbs)-len(rel):], true
+	}
+	return rel, true
 }
