@@ -173,6 +173,7 @@ go_test(
     name = "runtime_test",
     size = "small",
     srcs = [
+        "agentrun_test.go",
         "anthropic_test.go",
         "antigravity_test.go",
         "apilog_test.go",

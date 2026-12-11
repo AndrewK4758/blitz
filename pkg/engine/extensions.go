@@ -49,7 +49,7 @@ func (w *Workspace) skillInfo(s *skills.Skill) api.SkillInfo {
 	for _, t := range s.ToolRequirements {
 		info.Tools = append(info.Tools, api.SkillTool{Name: t.Name, Scopes: t.Scopes, Why: t.Description})
 	}
-	ev := skills.Evaluate(s, w.cfg.Skills.Policy)
+	ev := skills.Evaluate(s, w.settings().Skills.Policy)
 	info.Hash, info.Network, info.Env, info.Withheld, info.Blocked = ev.Hash, ev.Network, ev.Env, ev.Withheld, ev.Blocked
 	info.NeedsReview = ev.NeedsReview
 	if len(s.Scripts) > 0 {
@@ -153,7 +153,7 @@ func (w *Workspace) neededEnvs(envs *tools.PyEnvs) map[string]bool {
 		return needed
 	}
 	for _, s := range w.skills.List() {
-		ev := skills.Evaluate(s, w.cfg.Skills.Policy)
+		ev := skills.Evaluate(s, w.settings().Skills.Policy)
 		for i, sc := range s.Scripts {
 			if ev.Scripts[i].Allowed && len(sc.Dependencies) > 0 {
 				needed[envs.Key(python, sc.Dependencies)] = true

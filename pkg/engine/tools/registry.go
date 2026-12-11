@@ -116,9 +116,11 @@ type Registry struct {
 	profiles     func() BrowserProfiles
 	agentBrowser AgentBrowserHost
 
-	warnMu      sync.RWMutex
-	warnFn      func(string)
-	warnedTools sync.Map // toolName -> true; deduplicates unknown-tool warnings
+	warnMu        sync.RWMutex
+	warnFn        func(string)
+	warnedTools   sync.Map // toolName -> true; deduplicates unknown-tool warnings
+	skillPolicyMu sync.RWMutex
+	skillPolicy   config.SkillPolicy
 }
 
 // BrowserProfile is the browser profile a workspace browses with (BP-03):
@@ -565,10 +567,13 @@ func NewRegistryWithOptions(cfg *config.Config, agentReg *agents.Registry, skill
 		}
 		entries = append(entries, entry{[]string{"run_skill_script"}, func() (tool.Tool, error) { return NewRunSkillScriptTool(r.skillScripts) }})
 	}
+	r.skillPolicy = cfg.Skills.Policy
 	if skillProv != nil {
 		entries = append(entries,
 			entry{[]string{"list_or_search_skills"}, func() (tool.Tool, error) { return NewListSkillsTool(skillProv) }},
-			entry{[]string{"activate_skill"}, func() (tool.Tool, error) { return NewActivateSkillTool(skillProv, &cfg.Skills.Policy, r.rules) }},
+			entry{[]string{"activate_skill"}, func() (tool.Tool, error) {
+				return newActivateSkillToolWithPolicy(skillProv, r.currentSkillPolicy, r.rules)
+			}},
 			entry{[]string{"read_skill_file"}, func() (tool.Tool, error) { return NewReadSkillFileTool(skillProv) }},
 		)
 	}
@@ -906,3 +911,23 @@ func (r *Registry) GetAllTools() []tool.Tool {
 
 // SkillScripts runs skills' scripts; nil when skills are disabled.
 func (r *Registry) SkillScripts() *SkillScripts { return r.skillScripts }
+
+// SetSkillPolicy updates the live SkillPolicy for both run_skill_script and activate_skill.
+func (r *Registry) SetSkillPolicy(policy config.SkillPolicy) {
+	if r == nil {
+		return
+	}
+	cp := cloneSkillPolicy(policy)
+	r.skillPolicyMu.Lock()
+	r.skillPolicy = cp
+	r.skillPolicyMu.Unlock()
+	if r.skillScripts != nil {
+		r.skillScripts.SetPolicy(cp)
+	}
+}
+
+func (r *Registry) currentSkillPolicy() config.SkillPolicy {
+	r.skillPolicyMu.RLock()
+	defer r.skillPolicyMu.RUnlock()
+	return r.skillPolicy
+}

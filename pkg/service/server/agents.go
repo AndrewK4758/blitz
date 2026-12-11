@@ -33,6 +33,32 @@ import (
 // (RefreshAgents); the one asked about is refreshed at once.
 
 func (h workspaceService) ListAgentFiles(ctx context.Context, r req[pb.ListAgentFilesRequest]) (*connect.Response[pb.ListAgentFilesResponse], error) {
+	if r.Msg.Scope == pb.AgentScope_AGENT_SCOPE_EXTERNAL {
+		if r.Msg.Workspace == "" {
+			return nil, invalid(errors.New("workspace is required"))
+		}
+		w, err := h.s.workspace(ctx, r.Msg.Workspace)
+		if err != nil {
+			return nil, err
+		}
+		out := &pb.ListAgentFilesResponse{}
+		for _, ext := range w.ExternalAgentDirs() {
+			files, err := agents.ListFiles(ext.Dir, isBuiltinAgent)
+			if err != nil {
+				return nil, err
+			}
+			if out.Dir == "" {
+				out.Dir = ext.Dir
+			}
+			for _, f := range files {
+				m := agentFileMsg(f)
+				m.SourceRoot = ext.OriginRoot
+				m.ReadOnly = ext.ReadOnly
+				out.Files = append(out.Files, m)
+			}
+		}
+		return ok(out)
+	}
 	dir, w, err := h.agentsDir(ctx, r.Msg.Workspace, r.Msg.Scope)
 	if err != nil {
 		return nil, err
@@ -71,6 +97,9 @@ func (h workspaceService) SetAgentEnabled(ctx context.Context, r req[pb.SetAgent
 }
 
 func (h workspaceService) SaveAgentFile(ctx context.Context, r req[pb.SaveAgentFileRequest]) (*connect.Response[pb.SaveAgentFileResponse], error) {
+	if r.Msg.Scope == pb.AgentScope_AGENT_SCOPE_EXTERNAL {
+		return nil, apiError(connect.CodeFailedPrecondition, "READ_ONLY", errors.New("external agent files are read-only"))
+	}
 	dir, w, err := h.agentsDir(ctx, r.Msg.Workspace, r.Msg.Scope)
 	if err != nil {
 		return nil, err
@@ -94,6 +123,9 @@ func (h workspaceService) SaveAgentFile(ctx context.Context, r req[pb.SaveAgentF
 }
 
 func (h workspaceService) DeleteAgentFile(ctx context.Context, r req[pb.DeleteAgentFileRequest]) (*connect.Response[pb.DeleteAgentFileResponse], error) {
+	if r.Msg.Scope == pb.AgentScope_AGENT_SCOPE_EXTERNAL {
+		return nil, apiError(connect.CodeFailedPrecondition, "READ_ONLY", errors.New("external agent files are read-only"))
+	}
 	dir, w, err := h.agentsDir(ctx, r.Msg.Workspace, r.Msg.Scope)
 	if err != nil {
 		return nil, err

@@ -85,4 +85,18 @@ func TestExternalDirsClientHelpersAndRemote(t *testing.T) {
 	assert.Equal(t, pb.ExternalDirMode_EXTERNAL_DIR_MODE_UNSPECIFIED, externalDirModeToPB(config.ExternalDirMode("bogus")))
 	assert.Equal(t, config.ScopeGlobal, externalDirScopeFromPB(pb.ExternalDirScope_EXTERNAL_DIR_SCOPE_GLOBAL))
 	assert.Equal(t, config.ScopeCLI, externalDirScopeFromPB(pb.ExternalDirScope_EXTERNAL_DIR_SCOPE_CLI))
+
+	// IncludeContext flags and option updates round-trip through client helpers.
+	extCtx := t.TempDir()
+	ctxAdded, err := AddExternalDirHTTPWithContext(ctx, http.DefaultClient, baseURL, ws, extCtx, config.ModeReadOnly, false)
+	require.NoError(t, err)
+	require.Len(t, ctxAdded.Dirs, 1)
+	assert.False(t, ctxAdded.Dirs[0].IncludeContext)
+
+	enableCtx := true
+	ctxUpdated, err := UpdateExternalDirHTTPWithOptions(ctx, http.DefaultClient, baseURL, ws, extCtx, "", &enableCtx)
+	require.NoError(t, err)
+	require.Len(t, ctxUpdated.Dirs, 1)
+	assert.Equal(t, config.ModeReadOnly, ctxUpdated.Dirs[0].Mode)
+	assert.True(t, ctxUpdated.Dirs[0].IncludeContext)
 }

@@ -120,6 +120,11 @@ func (h configService) TrustSkillScripts(_ context.Context, r req[pb.TrustSkillS
 	if err := h.skillTrust().Trust(r.Msg.Dir, hash); err != nil {
 		return nil, err
 	}
+	if h.s != nil {
+		for _, w := range h.s.openWorkspacesForScope("") {
+			w.RefreshSkillPolicy()
+		}
+	}
 	return ok(&pb.TrustSkillScriptsResponse{})
 }
 

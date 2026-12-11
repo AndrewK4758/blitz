@@ -184,6 +184,11 @@ func NewActivateSkillTool(provider *skills.Provider, policy *config.SkillPolicy,
 		p := config.DefaultConfig().Skills.Policy
 		policy = &p
 	}
+	fixed := *policy
+	return newActivateSkillToolWithPolicy(provider, func() config.SkillPolicy { return fixed }, rules)
+}
+
+func newActivateSkillToolWithPolicy(provider *skills.Provider, readPolicy func() config.SkillPolicy, rules *PermissionRules) (tool.Tool, error) {
 	return functiontool.New(
 		functiontool.Config{
 			Name:        "activate_skill",
@@ -193,8 +198,11 @@ func NewActivateSkillTool(provider *skills.Provider, policy *config.SkillPolicy,
 			if provider == nil {
 				return ActivateSkillOutput{Error: "skills provider not initialized"}, nil
 			}
-
-			return activate(provider, *policy, rules, input.SkillName, callerAgent(ctx), map[string]bool{}), nil
+			pol := config.DefaultConfig().Skills.Policy
+			if readPolicy != nil {
+				pol = readPolicy()
+			}
+			return activate(provider, pol, rules, input.SkillName, callerAgent(ctx), map[string]bool{}), nil
 		},
 	)
 }

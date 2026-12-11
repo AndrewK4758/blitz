@@ -177,6 +177,22 @@ func (e *Engine) Watch(ctx context.Context, sessions []string) <-chan api.Sessio
 	return out
 }
 
+// HasActiveTasks reports whether any background task is currently running or
+// waiting on user input.
+func (e *Engine) HasActiveTasks() bool {
+	if e == nil || e.tasks == nil {
+		return false
+	}
+	e.tasks.mu.Lock()
+	defer e.tasks.mu.Unlock()
+	for _, t := range e.tasks.tasks {
+		if t.info.State == api.TaskRunning || t.info.State == api.TaskWaiting {
+			return true
+		}
+	}
+	return false
+}
+
 // PendingRequests are the requests of sessions' tasks (nil: every
 // session's) waiting for an answer, oldest first.
 func (e *Engine) PendingRequests(sessions []string) []api.TaskRequest {

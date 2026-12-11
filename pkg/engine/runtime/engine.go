@@ -240,7 +240,7 @@ type Engine struct {
 	// set as the agents are built (under mu).
 	compactAt int
 	// projectTrusted means the project's agents may loosen the mode.
-	projectTrusted bool
+	projectTrusted atomic.Bool
 	// reviewModel reviews actions in the auto mode (nil: e.llm).
 	reviewModel model.LLM
 	agentReg    *agents.Registry
@@ -353,6 +353,19 @@ func (e *Engine) forgetCacheState(sessionID string) {
 	e.cacheStateMu.Lock()
 	delete(e.cacheState, sessionID)
 	e.cacheStateMu.Unlock()
+}
+
+// SetProjectTrusted updates whether workspace and external agents may run
+// with looser permission modes than the workspace's active mode.
+func (e *Engine) SetProjectTrusted(trusted bool) {
+	if e != nil {
+		e.projectTrusted.Store(trusted)
+	}
+}
+
+// ProjectTrusted reports whether project and external agents may loosen permission modes.
+func (e *Engine) ProjectTrusted() bool {
+	return e != nil && e.projectTrusted.Load()
 }
 
 // EventHandler receives events (text tokens, function calls, function responses) from the runner.

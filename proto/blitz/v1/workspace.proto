@@ -789,6 +789,9 @@ message ExternalDir {
   ExternalDirMode mode = 2;
   ExternalDirScope scope = 3;
   bool active = 4;
+  // Whether context assets (skills, agents, commands, rules, memory, specs)
+  // are automatically discovered from this external root.
+  optional bool include_context = 5;
 }
 
 // Request message for WorkspaceService.ListExternalDirs.
@@ -808,6 +811,8 @@ message AddExternalDirRequest {
   string workspace = 1;
   string path = 2;
   ExternalDirMode mode = 3;
+  // Defaults to true when unset; set false to add as files-only.
+  optional bool include_context = 4;
 }
 
 // Response message for WorkspaceService.AddExternalDir.
@@ -822,6 +827,8 @@ message UpdateExternalDirRequest {
   string workspace = 1;
   string path = 2;
   ExternalDirMode mode = 3;
+  // When set, toggles automatic context discovery for this external directory.
+  optional bool include_context = 4;
 }
 
 // Response message for WorkspaceService.UpdateExternalDir.
@@ -940,6 +947,8 @@ enum AgentScope {
   AGENT_SCOPE_WORKSPACE = 1;
   // The user's ~/.blitz/agents, for every workspace.
   AGENT_SCOPE_USER = 2;
+  // Context-enabled external workspace directories' .agents/agents (read-only).
+  AGENT_SCOPE_EXTERNAL = 3;
 }
 
 // AgentDefinition is an agent's file: its frontmatter and its prompt.
@@ -983,6 +992,10 @@ message AgentFile {
   // A global agent switched off in the workspace ListAgentFiles named
   // (STU-15): it isn't loaded there.
   bool off_here = 4;
+  // Mounted external root this agent comes from ("" for workspace/user agents).
+  string source_root = 5;
+  // True for external agents, which cannot be edited or deleted via Studio.
+  bool read_only = 6;
 }
 
 // Request message for WorkspaceService.ListAgentFiles.
@@ -1240,6 +1253,10 @@ message Command {
   string argument_hint = 3;
   // project, user, bundled or skill.
   string source = 4;
+  // Mounted external root this command came from ("" when not external).
+  string origin_root = 5;
+  // True when discovered from a read-only external directory.
+  bool read_only = 6;
 }
 
 // Request message for WorkspaceService.ListCommands.
@@ -1381,6 +1398,10 @@ message SkillInfo {
   repeated string triggers = 26;
   // How many scenarios (scenarios/*.md) it carries.
   int32 scenarios = 27;
+  // Mounted external root this skill came from ("" when not external).
+  string origin_root = 28;
+  // True when discovered from a read-only external directory.
+  bool read_only = 29;
 }
 
 // SkillTool is a tool a skill needs.
@@ -2905,6 +2926,12 @@ message SpecSummary {
   bool next = 16;
   // The dependencies not done it waits for.
   repeated int32 blocked_by = 17;
+  // Mounted external root this spec came from ("" for primary workspace specs).
+  string source_root = 18;
+  // True when read-only (all external specs are read-only).
+  bool read_only = 19;
+  // True when discovered from a context-enabled external directory.
+  bool external = 20;
 }
 
 // Response message for WorkspaceService.ListSpecs.

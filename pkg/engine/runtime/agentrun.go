@@ -18,9 +18,11 @@ import (
 	"context"
 	"log/slog"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/retail-cortex/blitz/pkg/api"
+	"github.com/retail-cortex/blitz/pkg/config"
 	"github.com/retail-cortex/blitz/pkg/engine/agents"
 	"github.com/retail-cortex/blitz/pkg/engine/tools"
 )
@@ -64,16 +66,53 @@ func (e *Engine) agentRun(ctx context.Context, spec *agents.AgentSpec) context.C
 	return ctx
 }
 
-// mayLoosen reports whether spec may run in a looser mode than the
-// workspace's: it isn't the project's, or the project is trusted.
+// mayLoosen reports whether spec may run in a looser mode than the workspace's:
+// built-ins, user agents, org agents, and plugins may always loosen; workspace
+// and external agents require e.projectTrusted. Fails closed on symlinks or errors.
 func (e *Engine) mayLoosen(spec *agents.AgentSpec) bool {
-	if spec.Path == "" || e.projectTrusted {
+	if spec == nil {
+		return false
+	}
+	if spec.Path == "" || e.projectTrusted.Load() {
 		return true
 	}
-	ws := e.cfg.Tools.WorkspaceDir
-	if ws == "" {
-		return true
+	specReal, err := filepath.EvalSymlinks(spec.Path)
+	if err != nil {
+		return false
 	}
-	rel, err := filepath.Rel(ws, spec.Path)
-	return err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	allowedDirs := []string{config.ExpandHome(config.UserAgentsDir)}
+	if e.cfg != nil {
+		if d := e.cfg.Org.ItemDir(config.OrgRequired, "agents"); d != "" {
+			allowedDirs = append(allowedDirs, d)
+		}
+		if d := e.cfg.Org.ItemDir(config.OrgAvailable, "agents"); d != "" {
+			allowedDirs = append(allowedDirs, d)
+		}
+		if e.cfg.Org.PolicyDir != "" {
+			allowedDirs = append(allowedDirs, filepath.Join(e.cfg.Org.PolicyDir, "agents"))
+		}
+		allowedDirs = append(allowedDirs, e.cfg.PluginAgentDirs...)
+	}
+	for _, dir := range allowedDirs {
+		if dir == "" {
+			continue
+		}
+		dirReal, err := filepath.EvalSymlinks(config.ExpandHome(dir))
+		if err != nil {
+			continue
+		}
+		if withinCanonicalAgentDir(dirReal, specReal) {
+			return true
+		}
+	}
+	return false
+}
+
+func withinCanonicalAgentDir(rootReal, fileReal string) bool {
+	r, f := filepath.Clean(rootReal), filepath.Clean(fileReal)
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		r, f = strings.ToLower(r), strings.ToLower(f)
+	}
+	rel, err := filepath.Rel(r, f)
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }

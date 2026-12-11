@@ -59,6 +59,7 @@ func (h workspaceService) ListSpecs(ctx context.Context, r req[pb.ListSpecsReque
 			Items: int32(s.Items), Errors: int32(s.Errors), Warnings: int32(s.Warnings), OpenQuestions: int32(s.OpenQuestions),
 			Approved: s.Approved, Traced: int32(s.Traced), Implemented: int32(s.Implemented), Changed: int32(s.Changed),
 			Done: s.Done, Next: s.Next, BlockedBy: ints32(s.BlockedBy),
+			SourceRoot: s.SourceRoot, ReadOnly: s.ReadOnly, External: s.External,
 		})
 	}
 	return ok(out)

@@ -218,6 +218,8 @@ type turn struct {
 // its active one (a worker run has its own). extra are further engine
 // options for a non-aside turn (a worker's agent and model).
 func (w *Workspace) run(ctx context.Context, sessionID string, t turn, on func(api.Event), st *session.Storage, extra ...runtime.ExecOption) (api.TurnResult, error) {
+	w.activeOps.Add(1)
+	defer w.activeOps.Add(-1)
 	// What's audited in the turn, its rules and guardrails as much as its
 	// tools, records its session.
 	ctx = audit.WithSession(ctx, sessionID)

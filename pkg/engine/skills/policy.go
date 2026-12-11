@@ -94,7 +94,11 @@ func Evaluate(s *Skill, p config.SkillPolicy) Evaluation {
 		block("content can't be hashed: %v", err)
 	}
 	if root := untrustedRoot(s, p.UntrustedRoots); root != "" {
-		block("it's the project's (%s), whose settings aren't trusted: blitz trust", root)
+		if s.OriginRoot != "" {
+			block("it's in external directory (%s), whose scripts aren't trusted yet: blitz trust or review skill scripts", root)
+		} else {
+			block("it's the project's (%s), whose settings aren't trusted: blitz trust", root)
+		}
 	}
 	if len(s.Scripts) > 0 && s.hostDir != "" && p.Reviewed != nil && !p.Reviewed(s.hostDir, ev.Hash) {
 		ev.NeedsReview = true // built-in skills are Blitz's own
@@ -281,8 +285,28 @@ func untrustedRoot(s *Skill, roots []string) string {
 	if dir == "" {
 		return ""
 	}
+	dirClean := filepath.Clean(dir)
+	dirReal := dirClean
+	if real, err := filepath.EvalSymlinks(dirClean); err == nil {
+		dirReal = real
+	}
+	fold := goos == "windows" || goos == "darwin"
+	relUnder := func(root, cand string) bool {
+		r, c := filepath.Clean(root), filepath.Clean(cand)
+		if fold {
+			r, c = strings.ToLower(r), strings.ToLower(c)
+		}
+		rel, err := filepath.Rel(r, c)
+		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+	}
 	for _, r := range roots {
-		if rel, err := filepath.Rel(r, dir); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		if r == "" {
+			continue
+		}
+		if relUnder(r, dirClean) || relUnder(r, dirReal) {
+			return r
+		}
+		if rReal, err := filepath.EvalSymlinks(r); err == nil && (relUnder(rReal, dirClean) || relUnder(rReal, dirReal)) {
 			return r
 		}
 	}

@@ -52,6 +52,7 @@ const (
 // changes with the file tools (so diffs, approvals and /undo still work).
 type SkillScripts struct {
 	provider *skills.Provider
+	policyMu sync.RWMutex
 	policy   config.SkillPolicy
 	ws       *Workspace
 	hooks    *Hooks
@@ -69,6 +70,32 @@ type SkillScripts struct {
 // NewSkillScripts sets up script runs for the skills of provider.
 func NewSkillScripts(provider *skills.Provider, policy config.SkillPolicy, ws *Workspace, hooks *Hooks, envs *PyEnvs, boxCfg ScriptBoxConfig) *SkillScripts {
 	return &SkillScripts{provider: provider, policy: policy, ws: ws, hooks: hooks, envs: envs, nodes: NewNodeEnvs("", policy.Packages.NPM), boxCfg: boxCfg}
+}
+
+// SetPolicy replaces the active SkillPolicy safely while scripts execute.
+func (s *SkillScripts) SetPolicy(policy config.SkillPolicy) {
+	if s == nil {
+		return
+	}
+	cp := cloneSkillPolicy(policy)
+	s.policyMu.Lock()
+	s.policy = cp
+	s.policyMu.Unlock()
+}
+
+func cloneSkillPolicy(p config.SkillPolicy) config.SkillPolicy {
+	p.NetworkAllow = slices.Clone(p.NetworkAllow)
+	p.EnvPassthrough = slices.Clone(p.EnvPassthrough)
+	p.TrustedHashes = slices.Clone(p.TrustedHashes)
+	p.DenyTools = slices.Clone(p.DenyTools)
+	p.UntrustedRoots = slices.Clone(p.UntrustedRoots)
+	return p
+}
+
+func (s *SkillScripts) currentPolicy() config.SkillPolicy {
+	s.policyMu.RLock()
+	defer s.policyMu.RUnlock()
+	return s.policy
 }
 
 // Box returns the script sandbox, set up on first use (a gVisor test run
@@ -140,7 +167,7 @@ func (s *SkillScripts) Run(ctx context.Context, in RunSkillScriptInput) (out Run
 		return fail("skill %q has no script %q", in.Skill, in.Script)
 	}
 	sc := skill.Scripts[idx]
-	ev := skills.Evaluate(skill, s.policy)
+	ev := skills.Evaluate(skill, s.currentPolicy())
 	verdict := ev.Scripts[idx]
 	if !verdict.Allowed {
 		return fail("skills.policy doesn't allow this script: %s", strings.Join(verdict.Reasons, "; "))

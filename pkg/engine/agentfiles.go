@@ -25,7 +25,6 @@ import (
 	"github.com/retail-cortex/blitz/pkg/config"
 	"github.com/retail-cortex/blitz/pkg/engine/agents"
 	"github.com/retail-cortex/blitz/pkg/engine/memory"
-	"github.com/retail-cortex/blitz/pkg/i18n"
 )
 
 // ProjectAgentsDir is the folder of the workspace's own agents.
@@ -90,26 +89,7 @@ func (w *Workspace) refreshAgents(ctx context.Context) error {
 	if !changed {
 		return loadErr
 	}
-	refs := agentModelRefs(w.settings(), w.agents, func(string) {})
-	for agent, ref := range refs {
-		if w.agentRefs[agent] == ref {
-			continue
-		}
-		m, err := w.newModel(ctx, w.settings(), ref)
-		if err == nil {
-			err = w.engine.PinModel(ctx, agent, m)
-		}
-		if err != nil {
-			w.warn(i18n.T("pin.load_failed", "agent", agent, "model", ref, "error", ModelErrorSummary(err, w.settings())))
-			delete(refs, agent) // tried again on the next change
-		}
-	}
-	for agent := range w.agentRefs {
-		if _, ok := refs[agent]; !ok {
-			_ = w.engine.Unpin(ctx, agent) // back to the configured model
-		}
-	}
-	w.agentRefs = refs
+	w.syncAgentModelPinsLocked(ctx)
 	if err := w.engine.Rebuild(ctx); err != nil {
 		w.warn(err.Error())
 	}
@@ -123,6 +103,8 @@ func (w *Workspace) refreshAgents(ctx context.Context) error {
 // times with what was loaded. Nothing is rebuilt when nothing changed, so
 // the prompt the model caches stays as it was.
 func (w *Workspace) refreshAgentFiles(ctx context.Context) {
+	w.contextReloadMu.Lock()
+	defer w.contextReloadMu.Unlock()
 	w.RefreshAgents(ctx)
 	skills := w.cfg.Skills.Enabled && w.skills.Refresh()
 	w.memoryMu.Lock()
@@ -147,6 +129,8 @@ func (w *Workspace) refreshAgentFiles(ctx context.Context) {
 // and says what it loaded and what didn't load. MCP servers and the
 // project's settings aren't reloaded: opening the workspace again does.
 func (w *Workspace) Reload(ctx context.Context) (api.ReloadResult, error) {
+	w.contextReloadMu.Lock()
+	defer w.contextReloadMu.Unlock()
 	var out api.ReloadResult
 	w.agents.Invalidate()
 	if err := w.refreshAgents(ctx); err != nil {
@@ -167,6 +151,7 @@ func (w *Workspace) Reload(ctx context.Context) (api.ReloadResult, error) {
 	if err != nil {
 		return out, err
 	}
+	w.RefreshSkillPolicy()
 	out.Agents, out.Files = w.agents.External(), files
 	if w.cfg.Skills.Enabled {
 		out.Skills = w.skills.External()

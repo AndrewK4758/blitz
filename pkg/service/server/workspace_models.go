@@ -205,7 +205,7 @@ func (h workspaceService) ListCommands(ctx context.Context, r req[pb.ListCommand
 	}
 	res := &pb.ListCommandsResponse{}
 	for _, c := range w.ListCommands() {
-		res.Commands = append(res.Commands, &pb.Command{Name: c.Name, Description: c.Description, ArgumentHint: c.ArgumentHint, Source: c.Source})
+		res.Commands = append(res.Commands, &pb.Command{Name: c.Name, Description: c.Description, ArgumentHint: c.ArgumentHint, Source: c.Source, OriginRoot: c.OriginRoot, ReadOnly: c.ReadOnly})
 	}
 	return ok(res)
 }

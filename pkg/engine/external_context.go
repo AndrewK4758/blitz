@@ -355,10 +355,11 @@ func pathUnderRoot(root, cand string) bool {
 	if root == "" || cand == "" {
 		return false
 	}
-	r, err := filepath.Rel(filepath.Clean(root), filepath.Clean(cand))
-	if err != nil && (runtime.GOOS == "windows" || runtime.GOOS == "darwin") {
-		r, err = filepath.Rel(strings.ToLower(filepath.Clean(root)), strings.ToLower(filepath.Clean(cand)))
+	a, b := filepath.Clean(root), filepath.Clean(cand)
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		a, b = strings.ToLower(a), strings.ToLower(b)
 	}
+	r, err := filepath.Rel(a, b)
 	return err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator)) && !filepath.IsAbs(r)
 }
 

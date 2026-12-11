@@ -71,7 +71,11 @@ func externalDirsCommand(g *globalFlags) *cobra.Command {
 				fmt.Fprintln(out, i18n.T("config.external_dirs.none"))
 			} else {
 				for _, d := range res.Dirs {
-					fmt.Fprintf(out, "  %-4s  %-9s  %s\n", d.Mode, d.Scope, d.Path)
+					ctxLabel := "context"
+					if !d.IncludeContext {
+						ctxLabel = "files-only"
+					}
+					fmt.Fprintf(out, "  %-4s  %-9s  %-10s  %s\n", d.Mode, d.Scope, ctxLabel, d.Path)
 				}
 			}
 			if res.NeedsReopen {
@@ -86,6 +90,7 @@ func externalDirsCommand(g *globalFlags) *cobra.Command {
 	listCmd.Flags().BoolVar(&asJSON, "json", false, "Print JSON")
 
 	var addMode string
+	var filesOnly bool
 	addCmd := &cobra.Command{
 		Use:   "add <path>",
 		Short: "Add an external directory to the workspace's settings",
@@ -99,15 +104,21 @@ func externalDirsCommand(g *globalFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			res, err := addExternalDirAction(cmd.Context(), g, ws, args[0], mode)
+			includeContext := !filesOnly
+			res, err := addExternalDirAction(cmd.Context(), g, ws, args[0], mode, includeContext)
 			if err != nil {
 				return err
 			}
-			printExternalDirMutation(cmd, res, i18n.T("config.external_dirs.added", "path", args[0], "mode", string(mode)))
+			msgKey := "config.external_dirs.added"
+			if filesOnly {
+				msgKey = "config.external_dirs.added_files_only"
+			}
+			printExternalDirMutation(cmd, res, i18n.T(msgKey, "path", args[0], "mode", string(mode)))
 			return nil
 		},
 	}
 	addCmd.Flags().StringVar(&addMode, "mode", string(config.ModeReadOnly), "Access mode (ro or rw)")
+	addCmd.Flags().BoolVar(&filesOnly, "files-only", false, "Mount for file access only without automatic context discovery")
 
 	setModeCmd := &cobra.Command{
 		Use:   "set-mode <path> <ro|rw>",
@@ -122,11 +133,37 @@ func externalDirsCommand(g *globalFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			res, err := updateExternalDirAction(cmd.Context(), g, ws, args[0], mode)
+			res, err := updateExternalDirAction(cmd.Context(), g, ws, args[0], mode, nil)
 			if err != nil {
 				return err
 			}
 			printExternalDirMutation(cmd, res, i18n.T("config.external_dirs.mode_updated", "path", args[0], "mode", string(mode)))
+			return nil
+		},
+	}
+
+	setContextCmd := &cobra.Command{
+		Use:   "set-context <path> <true|false>",
+		Short: "Enable or disable automatic context discovery for an external directory",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			inc, err := parseExternalDirContextFlag(args[1])
+			if err != nil {
+				return withCode(exitUsage, err)
+			}
+			ws, err := workspaceDir(g)
+			if err != nil {
+				return err
+			}
+			res, err := updateExternalDirAction(cmd.Context(), g, ws, args[0], "", &inc)
+			if err != nil {
+				return err
+			}
+			state := i18n.T("config.external_dirs.state_context")
+			if !inc {
+				state = i18n.T("config.external_dirs.state_files_only")
+			}
+			printExternalDirMutation(cmd, res, i18n.T("config.external_dirs.context_updated", "path", args[0], "state", state))
 			return nil
 		},
 	}
@@ -149,8 +186,19 @@ func externalDirsCommand(g *globalFlags) *cobra.Command {
 		},
 	}
 
-	cmd.AddCommand(listCmd, addCmd, setModeCmd, removeCmd)
+	cmd.AddCommand(listCmd, addCmd, setModeCmd, setContextCmd, removeCmd)
 	return cmd
+}
+
+func parseExternalDirContextFlag(raw string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	default:
+		return false, errors.New(i18n.T("config.external_dirs.bad_context", "value", raw))
+	}
 }
 
 func parseExternalDirMode(raw string) (config.ExternalDirMode, error) {
@@ -189,15 +237,15 @@ func listExternalDirsAction(ctx context.Context, g *globalFlags, ws string) (cli
 	return client.ExternalDirsList{Dirs: externalDirsFromConfig(entries)}, nil
 }
 
-func addExternalDirAction(ctx context.Context, g *globalFlags, ws, target string, mode config.ExternalDirMode) (client.ExternalDirMutation, error) {
+func addExternalDirAction(ctx context.Context, g *globalFlags, ws, target string, mode config.ExternalDirMode, includeContext bool) (client.ExternalDirMutation, error) {
 	if sock, ok := externalDirsSocket(g); ok {
-		res, err := client.AddExternalDir(ctx, sock, ws, target, mode)
+		res, err := client.AddExternalDirWithContext(ctx, sock, ws, target, mode, includeContext)
 		if err != nil {
 			return client.ExternalDirMutation{}, errors.New(errorText(err, false))
 		}
 		return res, nil
 	}
-	if _, _, err := config.AddExternalDir(g.config, ws, target, mode); err != nil {
+	if _, _, err := config.AddExternalDirWithContext(g.config, ws, target, mode, includeContext); err != nil {
 		return client.ExternalDirMutation{}, err
 	}
 	entries, err := config.EffectiveExternalDirs(g.config, ws)
@@ -207,15 +255,15 @@ func addExternalDirAction(ctx context.Context, g *globalFlags, ws, target string
 	return client.ExternalDirMutation{Dirs: externalDirsFromConfig(entries)}, nil
 }
 
-func updateExternalDirAction(ctx context.Context, g *globalFlags, ws, target string, mode config.ExternalDirMode) (client.ExternalDirMutation, error) {
+func updateExternalDirAction(ctx context.Context, g *globalFlags, ws, target string, mode config.ExternalDirMode, includeContext *bool) (client.ExternalDirMutation, error) {
 	if sock, ok := externalDirsSocket(g); ok {
-		res, err := client.UpdateExternalDir(ctx, sock, ws, target, mode)
+		res, err := client.UpdateExternalDirWithOptions(ctx, sock, ws, target, mode, includeContext)
 		if err != nil {
 			return client.ExternalDirMutation{}, errors.New(errorText(err, false))
 		}
 		return res, nil
 	}
-	if _, _, err := config.UpdateExternalDir(g.config, ws, target, mode); err != nil {
+	if _, _, err := config.UpdateExternalDirWithOptions(g.config, ws, target, config.ExternalDirUpdate{Mode: mode, IncludeContext: includeContext}); err != nil {
 		return client.ExternalDirMutation{}, err
 	}
 	entries, err := config.EffectiveExternalDirs(g.config, ws)
@@ -247,9 +295,10 @@ func externalDirsFromConfig(entries []config.ExternalDirEntry) []client.External
 	out := make([]client.ExternalDir, 0, len(entries))
 	for _, e := range entries {
 		out = append(out, client.ExternalDir{
-			Path:  e.Path,
-			Mode:  e.Mode,
-			Scope: e.Scope,
+			Path:           e.Path,
+			Mode:           e.Mode,
+			Scope:          e.Scope,
+			IncludeContext: e.IncludeContext,
 		})
 	}
 	return out

@@ -182,9 +182,26 @@ func (w *Workspace) reloadRules() {
 	if err := w.ReloadPermissions(cfg); err != nil {
 		w.warn("reloading the permission rules: " + err.Error())
 	}
+	if !filesOnlyKeysEqual(w.Dir(), w.settings().Sandbox.FilesOnlyPaths, cfg.Sandbox.FilesOnlyPaths) {
+		_, _ = w.ReloadExternalContext(context.Background())
+	}
 	w.ReloadSearch(cfg)
 	w.ReloadPersonality(context.Background(), cfg)
 	if err := w.tools.ReloadLSP(cfg); err != nil {
 		w.warnOnce("reloading the language servers: " + err.Error())
 	}
+}
+
+func filesOnlyKeysEqual(wsDir string, a, b []string) bool {
+	canon := func(in []string) []string {
+		out := make([]string, 0, len(in))
+		for _, p := range in {
+			if k := config.CanonicalSandboxKey(wsDir, p); k != "" {
+				out = append(out, k)
+			}
+		}
+		slices.Sort(out)
+		return slices.Compact(out)
+	}
+	return slices.Equal(canon(a), canon(b))
 }

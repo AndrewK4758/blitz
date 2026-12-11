@@ -22,7 +22,9 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -119,6 +121,9 @@ type Workspace struct {
 	plugins         []plugins.Loaded
 	baseSkillPaths  []string
 	pluginSkillDirs []string
+	contextReloadMu sync.Mutex
+	activeOps       atomic.Int32
+	forRunTrust     bool
 	noticeMu     sync.Mutex
 	notices      map[string][]string // background processes' notices waiting, by session
 	styleMu      sync.Mutex
@@ -468,14 +473,17 @@ func Open(ctx context.Context, cfg *config.Config, o Options) (*Workspace, error
 		}
 	}
 	w.agentRefs = agentModelRefs(cfg, w.agents, o.Warn)
-	for agent, ref := range w.agentRefs {
+	var failedPins []pinFailure
+	for _, agent := range slices.Sorted(maps.Keys(w.agentRefs)) {
+		ref := w.agentRefs[agent]
 		m, err := w.newModel(ctx, cfg, ref)
 		if err != nil {
-			o.Warn(i18n.T("pin.load_failed", "agent", agent, "model", ref, "error", ModelErrorSummary(err, cfg)))
+			failedPins = append(failedPins, pinFailure{agent: agent, modelRef: ref, errSummary: ModelErrorSummary(err, cfg)})
 			continue
 		}
 		opts = append(opts, runtime.WithAgentModel(agent, m))
 	}
+	warnPinLoadFailures(o.Warn, failedPins)
 	w.engine, err = runtime.NewEngine(ctx, cfg, w.agents, w.skills, w.tools, llm, append(opts,
 		runtime.WithInstructions(w.instructions()),
 		runtime.WithPersonality(w.personalityAtOpen(cfg, o.Warn)),
@@ -484,7 +492,7 @@ func Open(ctx context.Context, cfg *config.Config, o Options) (*Workspace, error
 		runtime.WithUsageStore(w.storage),
 		runtime.WithNotice(o.Warn),
 		runtime.WithTaskDone(w.taskEnded),
-		runtime.WithProjectTrusted(w.project.Loaded),
+		runtime.WithProjectTrusted(w.project.Loaded || w.forRunTrust),
 		runtime.WithSecrets(w.expandSecrets),
 		runtime.WithGuard(guard{w}), // guardrails at every step (spec_041_gates)
 		runtime.WithTierBuilder(func(ctx context.Context, ref string) (model.LLM, error) {

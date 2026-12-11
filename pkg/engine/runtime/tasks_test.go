@@ -305,12 +305,15 @@ func TestAgentRunDefaults(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
 			sub := NewMockLLM("sub", c.replies...)
 			f := newEngineWith(t, fixtureOpts{
 				cfg:  func(cfg *config.Config) { cfg.Blitz.AutoApprove, cfg.Blitz.PermissionMode = false, "default" },
 				opts: []Option{WithAgentModel("worker", sub)},
 			})
-			dir := t.TempDir()
+			dir := config.ExpandHome(config.UserAgentsDir)
 			if c.inside {
 				dir = filepath.Join(f.cfg.Tools.WorkspaceDir, "agents")
 			}

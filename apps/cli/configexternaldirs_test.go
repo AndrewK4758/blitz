@@ -45,15 +45,38 @@ func TestCLIExternalDirsOffline(t *testing.T) {
 	assert.Contains(t, out, extA)
 	assert.Contains(t, out, "ro")
 
-	out, err = runBlitz(t, "-c", cfgDir, "-d", ws, "config", "external-dirs", "add", "--mode", "rw", extB)
+	out, err = runBlitz(t, "-c", cfgDir, "-d", ws, "config", "external-dirs", "add", "--mode", "rw", "--files-only", extB)
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "rw")
+	assert.Contains(t, out, "files-only")
 
 	out, err = runBlitz(t, "-c", cfgDir, "-d", ws, "config", "external-dirs", "list", "--json")
 	require.NoError(t, err, out)
 	var listed client.ExternalDirsList
 	require.NoError(t, json.Unmarshal([]byte(out), &listed))
 	require.Len(t, listed.Dirs, 2)
+	byPath := map[string]client.ExternalDir{}
+	for _, d := range listed.Dirs {
+		byPath[d.Path] = d
+	}
+	assert.True(t, byPath[config.CanonicalSandboxPath(ws, extA)].IncludeContext)
+	assert.False(t, byPath[config.CanonicalSandboxPath(ws, extB)].IncludeContext)
+
+	out, err = runBlitz(t, "-c", cfgDir, "-d", ws, "config", "external-dirs", "set-context", extB, "true")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "context")
+
+	out, err = runBlitz(t, "-c", cfgDir, "-d", ws, "config", "external-dirs", "set-context", extB, "false")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "files-only")
+
+	out, err = runBlitz(t, "-c", cfgDir, "-d", ws, "config", "external-dirs", "list")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "files-only")
+
+	_, err = runBlitz(t, "-c", cfgDir, "-d", ws, "config", "external-dirs", "set-context", extA, "maybe")
+	require.Error(t, err)
+	assert.Equal(t, exitUsage, exitCodeFor(err))
 
 	out, err = runBlitz(t, "-c", cfgDir, "-d", ws, "config", "external-dirs", "set-mode", extA, "rw")
 	require.NoError(t, err, out)
@@ -134,9 +157,14 @@ func TestCLIExternalDirsOnlineService(t *testing.T) {
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "closed so the next turn")
 
+	out, err = runBlitz(t, "-d", ws, "config", "external-dirs", "set-context", ext, "false")
+	require.NoError(t, err, out)
+	assert.NotContains(t, out, "closed so the next turn")
+
 	out, err = runBlitz(t, "-d", ws, "config", "external-dirs", "list")
 	require.NoError(t, err, out)
 	assert.Contains(t, out, config.CanonicalSandboxPath(ws, ext))
+	assert.Contains(t, out, "files-only")
 
 	out, err = runBlitz(t, "-d", ws, "config", "external-dirs", "remove", ext)
 	require.NoError(t, err, out)
