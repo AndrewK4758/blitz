@@ -43,6 +43,7 @@ import { publishStatus } from "./status";
 import { message } from "./errors";
 import { t } from "./i18n";
 import { Icon, IconButton, useSnackbar } from "@blitz/webui";
+import { forgetSkills } from "./skillMention";
 import { includeAll } from "./includeAll";
 import { relayEnds, runRelay } from "./agentBrowserRelay";
 import { agentBrowser } from "./desktop";
@@ -288,6 +289,7 @@ export function Workspace({
     if (touched || tick) void editorRef.current.check();
   }, [touched, tick]);
   useOnConfigChanged(dir, () => {
+    forgetSkills(dir);
     void refreshExternalRoots();
     void editorRef.current.refreshMeta();
     setTouched((n) => n + 1);

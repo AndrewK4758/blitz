@@ -5684,6 +5684,18 @@
     "desktop.extdirs.remove_pending": "Remove pending entry",
     "desktop.extdirs.configured_title": "Configured directories",
     "desktop.extdirs.reload_workspace": "Reload workspace",
-    "desktop.extdirs.reloaded": "Workspace reloaded with updated external directories."
+    "desktop.extdirs.reloaded": "Workspace reloaded with updated external directories.",
+    "desktop.extdirs.context.on": "Context included",
+    "desktop.extdirs.context.files_only": "Files only",
+    "desktop.extdirs.context_label": "Include context (skills, agents, commands, rules, specs)",
+    "desktop.extdirs.context_toggle": "Toggle automatic context discovery",
+    "desktop.extdirs.context_on_saved": "Enabled automatic context discovery for external directory.",
+    "desktop.extdirs.context_off_saved": "Switched external directory to files-only mode.",
+    "desktop.extdirs.external_readonly": "Read-only from external directory ({root}). Edit in the external directory itself.",
+    "desktop.extdirs.origin": "External: {root}",
+    "desktop.extdirs.read_only_badge": "Read-only",
+    "desktop.agents.external_title": "External agents",
+    "desktop.agents.external_hint": "Read-only agents discovered from context-enabled external directories.",
+    "desktop.skills.external_title": "External skills"
   }
 }

@@ -17,7 +17,9 @@
 import { timestampFromDate } from "@bufbuild/protobuf/wkt";
 import { Code, ConnectError, type ServiceImpl } from "@connectrpc/connect";
 import { ErrorInfoSchema } from "../gen/blitz/v1/turn_pb";
-import { ExternalDirMode, ExternalDirScope, WorkspaceService, type ExternalDir } from "../gen/blitz/v1/workspace_pb";
+import { applyFakeExternalDirUpdate, type FakeExternalDirEntry } from "./fakeExternalContext";
+import { ExternalDirMode, ExternalDirScope, WorkspaceService } from "../gen/blitz/v1/workspace_pb";
+export type { FakeExternalDirEntry } from "./fakeExternalContext";
 import { normalizeSlash, type ExternalRootInfo } from "../files/roots";
 import { personalityCheck, sessionSetting, setModelSetting, type ModelSettings } from "./fakeChecks";
 import { fakeAccepted, fakeModeNote, fakeModelInfo, fakeModelSettings, fakePersonality, fakePersonalityOf, searchSettingsOf } from "./fakeConfigData";
@@ -32,9 +34,6 @@ import { fakeWorkspaceStudioHandlers } from "./fakeWorkspaceStudio";
 // The days the fake service has a log for (DeleteLogDay removes them).
 let fakeLogDays = ["2026-09-28", "2026-09-27"];
 
-/** Entry stored per workspace for fake external directory configuration. */
-export type FakeExternalDirEntry = Pick<ExternalDir, "path" | "mode" | "scope" | "active">;
-
 /** Options configuring a fake WorkspaceService instance. */
 export interface FakeWorkspaceServiceOptions {
   externalDirs?: Map<string, FakeExternalDirEntry[]>;
@@ -43,7 +42,7 @@ export interface FakeWorkspaceServiceOptions {
 function ensureExternalDirs(externalDirs: Map<string, FakeExternalDirEntry[]>, workspace: string): FakeExternalDirEntry[] {
   let list = externalDirs.get(workspace);
   if (!list) {
-    list = [{ path: "/opt/shared-docs", mode: ExternalDirMode.READ_ONLY, scope: ExternalDirScope.GLOBAL, active: true }];
+    list = [{ path: "/opt/shared-docs", mode: ExternalDirMode.READ_ONLY, scope: ExternalDirScope.GLOBAL, active: true, includeContext: true }];
     externalDirs.set(workspace, list);
   }
   return list;
@@ -68,7 +67,7 @@ export function fakeWorkspaceService(options: FakeWorkspaceServiceOptions = {}):
     ...fakePicturesAndSpecsHandlers(),
     getSandbox: () => ({ summary: ["Shell commands: sandboxed (sandbox-exec)", "Network: allowed for listed hosts", "Writable: the workspace and the temp folder"], warnings: [] }),
     listExternalDirs: ({ workspace }) => ({ dirs: extDirsFor(workspace), needsReopen: false, sandboxWarnings: [] }),
-    addExternalDir: ({ workspace, path, mode }) => {
+    addExternalDir: ({ workspace, path, mode, includeContext }) => {
       const clean = path.trim();
       const slash = clean.replace(/\\/g, "/");
       const trimmedSlash = slash.replace(/\/+$/, "");
@@ -80,18 +79,14 @@ export function fakeWorkspaceService(options: FakeWorkspaceServiceOptions = {}):
       if (list.some((d) => d.path === clean)) {
         throw new ConnectError("external directory already exists", Code.AlreadyExists);
       }
-      const next = [...list, { path: clean, mode: mode || ExternalDirMode.READ_ONLY, scope: ExternalDirScope.WORKSPACE, active: true }];
+      const next = [...list, { path: clean, mode: mode || ExternalDirMode.READ_ONLY, scope: ExternalDirScope.WORKSPACE, active: true, includeContext: includeContext ?? true }];
       externalDirs.set(workspace, next);
       return { dirs: next, reopened: true, needsReopen: false };
     },
-    updateExternalDir: ({ workspace, path, mode }) => {
-      const list = extDirsFor(workspace);
-      const found = list.find((d) => d.path === path);
-      if (!found) throw new ConnectError("external directory not found", Code.NotFound);
-      if (found.scope === ExternalDirScope.GLOBAL) throw new ConnectError("global entry is read-only", Code.FailedPrecondition);
-      const next = list.map((d) => (d.path === path ? { ...d, mode } : d));
-      externalDirs.set(workspace, next);
-      return { dirs: next, reopened: true, needsReopen: false };
+    updateExternalDir: ({ workspace, path, mode, includeContext }) => {
+      const updated = applyFakeExternalDirUpdate(extDirsFor(workspace), path, mode, includeContext);
+      externalDirs.set(workspace, updated.dirs);
+      return updated;
     },
     removeExternalDir: ({ workspace, path }) => {
       const list = extDirsFor(workspace);

@@ -14,7 +14,9 @@
  * limitations under the License.
  */
 
+import { ExternalOriginBadge } from "../ExternalDirContextToggle";
 import { GradeBadge } from "./GradeBadge";
+import { useOnConfigChanged } from "../workspaceSettings";
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -87,6 +89,7 @@ export function SkillsPane({ workspace, onDirty }: { workspace: string; onDirty?
   const [deleting, setDeleting] = useState(false);
   const [adding, setAdding] = useState(false);
   const [reviewing, setReviewing] = useState(false);
+  const [extReview, setExtReview] = useState<SkillInfo | null>(null);
   const [tools, setTools] = useState<string[]>([]);
   const [agents, setAgents] = useState<string[]>([]);
   // A trigger phrase being typed, added on Enter or leaving the field.
@@ -114,8 +117,12 @@ export function SkillsPane({ workspace, onDirty }: { workspace: string; onDirty?
       (e) => snack(message(e), { error: true }),
     );
   }, [workspace, refresh]);
+  useOnConfigChanged(workspace, () => {
+    void refresh();
+  });
 
   const own = all.filter((s) => s.project);
+  const extSkills = all.filter((s) => !s.project && s.originRoot);
   const dirty = open !== null && (!sameSkillForm(form, base) || filesDirty);
   useEffect(() => onDirty?.(dirty), [dirty, onDirty]);
 
@@ -219,7 +226,7 @@ export function SkillsPane({ workspace, onDirty }: { workspace: string; onDirty?
             <Icon path={mdiAlertCircleOutline} size="sm" /> {error}
           </div>
         )}
-        {own.length === 0 && !error && (
+        {own.length === 0 && extSkills.length === 0 && !error && (
           <p className="muted t-body-sm">{t("desktop.skills.none")}</p>
         )}
         <div className="list">
@@ -239,6 +246,45 @@ export function SkillsPane({ workspace, onDirty }: { workspace: string; onDirty?
             );
           })}
         </div>
+        {extSkills.length > 0 && (
+          <section className="stack" style={{ gap: 4, marginTop: 12 }}>
+            <span className="t-title-sm">{t("desktop.skills.external_title")}</span>
+            <div className="list">
+              {extSkills.map((s) => {
+                const k = kindOf(s);
+                const canReview = s.scripts.length > 0 && (s.needsReview || s.blocked.length > 0);
+                return (
+                  <div key={`${s.originRoot}:${s.name}`} className="list-item static-item" title={s.dir || s.originRoot}>
+                    <Icon path={s.blocked.length > 0 && s.scripts.length > 0 ? mdiAlertCircleOutline : s.needsReview ? mdiShieldAlertOutline : kindIcons[k]} className={s.blocked.length > 0 && s.scripts.length > 0 ? "error-text" : s.needsReview ? "warn-text" : undefined} />
+                    <span className="lines spacer">
+                      <span className="row wrap" style={{ gap: 6 }}>
+                        <span className="ellipsis">{s.name}</span>
+                        <GradeBadge kind="skill" name={s.name} />
+                        <ExternalOriginBadge originRoot={s.originRoot} readOnly={s.readOnly} />
+                      </span>
+                      <small className="ellipsis">{[s.needsReview ? t("desktop.review.pending") : "", t(`desktop.skills.kind.${k}`), s.description].filter(Boolean).join(" · ")}</small>
+                    </span>
+                    {canReview && (
+                      <Button small variant="tonal" onClick={() => setExtReview(s)}>
+                        {t("desktop.review.open")}
+                      </Button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+        {extReview && (
+          <SkillReviewDialog
+            name={extReview.name}
+            review={{ dir: extReview.dir, hash: extReview.hash, scripts: extReview.scripts.map((sc) => ({ name: sc.name, language: sc.language, source: sc.source, deps: sc.deps })) }}
+            onDone={(trusted) => {
+              setExtReview(null);
+              if (trusted) void refresh();
+            }}
+          />
+        )}
       </aside>
       <section className="slide-detail" inert={open === null}>
         {open && (

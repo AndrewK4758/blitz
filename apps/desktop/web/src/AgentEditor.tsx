@@ -14,7 +14,9 @@
  * limitations under the License.
  */
 
+import { ExternalOriginBadge } from "./ExternalDirContextToggle";
 import { GradeBadge } from "./studio/GradeBadge";
+import { useOnConfigChanged } from "./workspaceSettings";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { mdiAlertCircleOutline, mdiArrowLeft, mdiChevronDown, mdiChevronRight, mdiClose, mdiContentSaveOutline, mdiDeleteOutline, mdiFlaskOutline, mdiPlus, mdiRefresh, mdiRobotOutline, mdiUndoVariant } from "@mdi/js";
@@ -81,6 +83,7 @@ export function AgentEditor({
   const snack = useSnackbar();
   const [evals, setEvals] = useState<EvalFile[]>([]);
   const [files, setFiles] = useState<AgentFile[]>([]);
+  const [externalFiles, setExternalFiles] = useState<AgentFile[]>([]);
   const [dir, setDir] = useState("");
   const [error, setError] = useState("");
   const [open, setOpen] = useState<Open>(null);
@@ -106,15 +109,21 @@ export function AgentEditor({
 
   const refresh = useCallback(async () => {
     try {
-      const res = await workspaces.listAgentFiles({ workspace, scope });
+      const [res, extRes] = await Promise.all([
+        workspaces.listAgentFiles({ workspace, scope }),
+        scope === AgentScope.WORKSPACE && workspace
+          ? workspaces.listAgentFiles({ workspace, scope: AgentScope.EXTERNAL }).catch(() => ({ files: [] as AgentFile[] }))
+          : Promise.resolve({ files: [] as AgentFile[] }),
+      ]);
       setFiles(res.files);
+      setExternalFiles(extRes.files);
       if (onEvals && evalsIn) workspaces.listEvals({ workspace: evalsIn }).then((r) => setEvals(r.evals), () => {});
       setDir(res.dir);
       setError("");
       // The open file changed on disk: shown again, unless it has unsaved edits.
       const cur = openRef.current;
       if (cur?.path && !dirtyRef.current) {
-        const f = res.files.find((x) => x.path === cur.path);
+        const f = res.files.find((x) => x.path === cur.path) ?? extRes.files.find((x) => x.path === cur.path);
         if (!f) setOpen(null);
         else if (f.agent) {
           const loaded = formFromAgent(f.agent);
@@ -133,6 +142,9 @@ export function AgentEditor({
     const timer = setInterval(refresh, agentsPollMs);
     return () => clearInterval(timer);
   }, [refresh]);
+  useOnConfigChanged(workspace, () => {
+    void refresh();
+  });
 
   // Every tool an agent can be given, and the models to offer, from the
   // context workspace.
@@ -189,20 +201,21 @@ export function AgentEditor({
       act.current.startNew();
       return;
     }
-    const f = files.find((x) => x.path === intent.id);
+    const f = files.find((x) => x.path === intent.id) ?? externalFiles.find((x) => x.path === intent.id);
     if (!f) return;
     handled.current = intent.n;
-    act.current.show(f, intent.kind === "delete" ? () => setDeleting(true) : undefined);
-  }, [intent, files]);
+    act.current.show(f, intent.kind === "delete" && !f.readOnly ? () => setDeleting(true) : undefined);
+  }, [intent, files, externalFiles]);
 
-  const file = open?.path ? files.find((f) => f.path === open.path) : undefined;
+  const file = open?.path ? (files.find((f) => f.path === open.path) ?? externalFiles.find((f) => f.path === open.path)) : undefined;
+  const readOnly = Boolean(file?.readOnly);
   // The agent the open file defines (a rename replaces it).
   const previous = file?.agent?.name ?? "";
   const invalid = invalidFields(form);
   const set = <K extends keyof AgentForm>(k: K, v: AgentForm[K]) => setForm((x) => ({ ...x, [k]: v }));
 
   const save = async () => {
-    if (busy || invalid.length) return;
+    if (readOnly || busy || invalid.length) return;
     setBusy(true);
     setProblems([]);
     try {
@@ -243,29 +256,35 @@ export function AgentEditor({
     }
   };
 
-  const where = agentPath(dir, form.name);
+  const where = file?.readOnly ? file.path : agentPath(dir, form.name);
   // Where it's saved, Delete, Revert or Cancel, and Save, below the form.
   const actions = (path: string) => (
     <>
       <span className="t-body-sm muted spacer ellipsis agent-where" title={where}>
         {where && t("desktop.agents.where", { path: where })}
       </span>
-      {previous && (
-        <Button danger icon={mdiDeleteOutline} onClick={() => setDeleting(true)}>
-          {t("desktop.agents.delete")}
-        </Button>
+      {readOnly ? (
+        <Button onClick={() => (slide ? close() : setOpen(null))}>{t("desktop.close")}</Button>
+      ) : (
+        <>
+          {previous && (
+            <Button danger icon={mdiDeleteOutline} onClick={() => setDeleting(true)}>
+              {t("desktop.agents.delete")}
+            </Button>
+          )}
+          {dirty && path !== "" && (
+            <Button icon={mdiUndoVariant} onClick={() => setForm(base)}>
+              {t("desktop.agents.revert")}
+            </Button>
+          )}
+          {(path === "" || slide) && (
+            <Button onClick={() => (slide ? close() : setOpen(null))}>{t("desktop.cancel")}</Button>
+          )}
+          <Button variant="filled" icon={mdiContentSaveOutline} disabled={busy || invalid.length > 0 || (!dirty && path !== "")} onClick={() => void save()}>
+            {t("desktop.agents.save")}
+          </Button>
+        </>
       )}
-      {dirty && path !== "" && (
-        <Button icon={mdiUndoVariant} onClick={() => setForm(base)}>
-          {t("desktop.agents.revert")}
-        </Button>
-      )}
-      {(path === "" || slide) && (
-        <Button onClick={() => (slide ? close() : setOpen(null))}>{t("desktop.cancel")}</Button>
-      )}
-      <Button variant="filled" icon={mdiContentSaveOutline} disabled={busy || invalid.length > 0 || (!dirty && path !== "")} onClick={() => void save()}>
-        {t("desktop.agents.save")}
-      </Button>
     </>
   );
   const fieldError = (k: AgentField) => (invalid.includes(k) && (k !== "name" || form.name) && (k !== "description" || form.description || form.name) ? t(`desktop.agents.invalid.${k}`) : undefined);
@@ -336,6 +355,33 @@ export function AgentEditor({
             );
           })}
         </div>
+        {externalFiles.length > 0 && (
+          <section className="stack external-agents" style={{ gap: 4, marginTop: 12 }}>
+            <span className="t-title-sm">{t("desktop.agents.external_title")}</span>
+            <span className="t-body-sm muted">{t("desktop.agents.external_hint")}</span>
+            <div className="list">
+              {externalFiles.map((f) => {
+                const name = fileName(f.path, f.agent?.name);
+                const agent = f.agent?.name;
+                return (
+                  <div key={f.path} className={`list-item agent-row ${open?.path === f.path ? "active" : ""} ${f.problem ? "has-problem" : ""}`}>
+                    <button type="button" className="row-open" title={f.problem || f.path} onClick={() => show(f)}>
+                      <Icon path={f.problem ? mdiAlertCircleOutline : mdiRobotOutline} className={f.problem ? "error-text" : undefined} />
+                      <span className="lines">
+                        <span className="row wrap" style={{ gap: 6 }}>
+                          <span className="ellipsis">{f.agent?.displayName || name}</span>
+                          {agent && <GradeBadge kind="agent" name={agent} />}
+                          <ExternalOriginBadge originRoot={f.sourceRoot} readOnly />
+                        </span>
+                        <small className={`ellipsis ${f.problem ? "error-text" : ""}`}>{f.problem ? t("desktop.agents.broken") : f.agent?.description}</small>
+                      </span>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
         {listFooter}
       </aside>
       )}
@@ -391,6 +437,12 @@ export function AgentEditor({
                 <Icon path={mdiAlertCircleOutline} size="sm" /> {file.problem}
               </div>
             )}
+            {readOnly && (
+              <div className="card notice row small-card">
+                <Icon path={mdiAlertCircleOutline} size="sm" /> {t("desktop.extdirs.external_readonly", { root: file?.sourceRoot || "" })}
+              </div>
+            )}
+            <fieldset disabled={readOnly} className="stack" style={{ gap: 12, border: 0, padding: 0, margin: 0, minWidth: 0 }}>
             <div className="pair">
               <Field label={t("desktop.agents.display_name")}>
                 {(id) => (
@@ -416,7 +468,8 @@ export function AgentEditor({
               onValue={(v) => set("prompt", v)}
               dir={workspace || context}
               workspace={scope === AgentScope.WORKSPACE ? workspace : ""}
-              tools={<DraftButton workspace={workspace || context} kind="agent" name={form.displayName || form.name} description={form.description} current={form.prompt} onUse={(text) => set("prompt", text)} disabled={!(workspace || context)} />}
+              disabled={readOnly}
+              tools={!readOnly && <DraftButton workspace={workspace || context} kind="agent" name={form.displayName || form.name} description={form.description} current={form.prompt} onUse={(text) => set("prompt", text)} disabled={!(workspace || context)} />}
             />
             <label className="row agent-switch">
               <Switch checked={form.background} label={t("desktop.agents.background")} onChange={(v) => set("background", v)} />
@@ -515,6 +568,7 @@ export function AgentEditor({
               </div>
               <ToolPicker offered={tools} chosen={form.tools} onChange={(v) => set("tools", v)} />
             </Advanced>
+            </fieldset>
             {form.tools.length === 0 && (
               <div className="card warn row small-card" role="note">
                 <Icon path={mdiAlertCircleOutline} size="sm" /> {t("desktop.agents.no_tools")}

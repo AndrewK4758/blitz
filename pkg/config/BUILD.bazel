@@ -42,6 +42,7 @@ go_library(
         "sandbox_dirs.go",
         "sandbox_dirs_context.go",
         "sandbox_dirs_edit.go",
+        "sandbox_dirs_toml.go",
         "secretfields.go",
         "settingsstamp.go",
         "tiers.go",

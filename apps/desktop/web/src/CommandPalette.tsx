@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   mdiBookOpenPageVariantOutline,
   mdiAutoFix,
@@ -43,6 +43,8 @@ import { files, sessions, workspaces } from "./api";
 import { allCommands, listedCommands, paletteResults, shortcutLabel, searchesFiles, terminalShortcut, type CommandSpec, type PaletteItem } from "./commands";
 import { hideTerminals, showTerminals, termDrawer } from "./terminal/drawer";
 import { compose, findInFile, loadSession, openDocs, openFile, openTerminal, openWeb, searchWorkspace, showView, startSetup, talk } from "./events";
+import { forgetSkills } from "./skillMention";
+import { useOnConfigChanged } from "./workspaceSettings";
 import { endConversation, useConversation } from "./voice/voice";
 import { useVoiceSetup } from "./voice/useVoice";
 import { voiceShortcut } from "./voice/VoiceControls";
@@ -94,18 +96,29 @@ export function CommandPalette({ onClose, onOpenWorkspace, onSettings }: { onClo
   const box = useRef<HTMLDivElement>(null);
   useModal(box, onClose);
 
-  useEffect(() => {
-    input.current?.focus();
+  const loadCustomCommands = useCallback(() => {
     if (!dir) return;
     workspaces
       .listCommands({ workspace: dir })
       .then((r) => setCustom(listedCommands(r.commands)))
       .catch(() => {});
+  }, [dir]);
+
+  useEffect(() => {
+    input.current?.focus();
+    if (!dir) return;
+    loadCustomCommands();
     sessions
       .listSessions({ workspace: dir })
       .then((r) => setChats(r.sessions.slice(0, 30).map((s) => ({ id: s.id, title: chatTitle(s), detail: tn("desktop.messages", s.messageCount) }))))
       .catch(() => {});
-  }, [dir]);
+  }, [dir, loadCustomCommands]);
+
+  useOnConfigChanged(dir ?? "", () => {
+    if (!dir) return;
+    forgetSkills(dir);
+    loadCustomCommands();
+  });
 
   // The workspace's files for what's typed, once typing pauses.
   const { query: fileQuery, line, column } = splitLine(query);

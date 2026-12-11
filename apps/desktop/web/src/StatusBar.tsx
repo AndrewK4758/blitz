@@ -65,6 +65,7 @@ import { FlowRunsItem } from "./FlowRunAlerts";
 import { showTasks, useTasks } from "./humanTasks";
 import { message, reason } from "./errors";
 import { configChanged, configChangedEvent, type ConfigChangedDetail, filesTouchedEvent, openTerminal, showPending, showView } from "./events";
+import { forgetSkills } from "./skillMention";
 import type { AgentInfo, GetGitStatusResponse, WorkspaceProcess } from "./gen/blitz/v1/workspace_pb";
 import type { GetOrgSyncResponse } from "./gen/blitz/v1/config_pb";
 import { t, tn } from "./i18n";
@@ -583,11 +584,14 @@ function WorkspaceItems({ dir, onWorkspaceSettings }: { dir: string; onWorkspace
   // The agent working on the conversation: /agent's list, switched from
   // the next turn on (SetAgent), the history kept.
   const [agents, setAgents] = useState<AgentInfo[]>([]);
-  const loadAgents = () =>
-    workspaces.listAgents({ workspace: dir }).then(
-      (r) => setAgents(r.agents),
-      () => {},
-    );
+  const loadAgents = useCallback(
+    () =>
+      workspaces.listAgents({ workspace: dir }).then(
+        (r) => setAgents(r.agents),
+        () => {},
+      ),
+    [dir],
+  );
   const setAgent = async (name: string, shown: string) => {
     try {
       const r = await workspaces.setAgent({ workspace: dir, name });
@@ -611,15 +615,22 @@ function WorkspaceItems({ dir, onWorkspaceSettings }: { dir: string; onWorkspace
       ),
     [dir],
   );
-  useEffect(() => void loadPersonalities(), [loadPersonalities, s]);
+  useEffect(() => {
+    void loadPersonalities();
+    void loadAgents();
+  }, [loadPersonalities, loadAgents, s]);
   useEffect(() => {
     const on = (e: Event) => {
       const d = (e as CustomEvent<ConfigChangedDetail>).detail;
-      if (!d.dir || d.dir === dir) void loadPersonalities();
+      if (!d.dir || d.dir === dir) {
+        forgetSkills(dir);
+        void loadPersonalities();
+        void loadAgents();
+      }
     };
     window.addEventListener(configChangedEvent, on);
     return () => window.removeEventListener(configChangedEvent, on);
-  }, [dir, loadPersonalities]);
+  }, [dir, loadPersonalities, loadAgents]);
   const personality = personalities.find((p) => p.workspaceChoice);
   const setPersonality = async (p: Personality) => {
     try {

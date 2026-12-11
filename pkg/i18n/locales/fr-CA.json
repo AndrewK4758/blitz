@@ -5684,6 +5684,18 @@
     "desktop.extdirs.remove_pending": "Retirer l'entrée en attente",
     "desktop.extdirs.configured_title": "Répertoires configurés",
     "desktop.extdirs.reload_workspace": "Recharger l'espace de travail",
-    "desktop.extdirs.reloaded": "Espace de travail rechargé avec les répertoires externes mis à jour."
+    "desktop.extdirs.reloaded": "Espace de travail rechargé avec les répertoires externes mis à jour.",
+    "desktop.extdirs.context.on": "Contexte inclus",
+    "desktop.extdirs.context.files_only": "Fichiers seulement",
+    "desktop.extdirs.context_label": "Inclure le contexte (compétences, agents, commandes, règles, spécifications)",
+    "desktop.extdirs.context_toggle": "Activer ou désactiver la découverte automatique du contexte",
+    "desktop.extdirs.context_on_saved": "Découverte automatique du contexte activée pour le répertoire externe.",
+    "desktop.extdirs.context_off_saved": "Répertoire externe basculé en mode fichiers seulement.",
+    "desktop.extdirs.external_readonly": "Lecture seule depuis un répertoire externe ({root}). Modifiez dans le répertoire externe.",
+    "desktop.extdirs.origin": "Externe : {root}",
+    "desktop.extdirs.read_only_badge": "Lecture seule",
+    "desktop.agents.external_title": "Agents externes",
+    "desktop.agents.external_hint": "Agents en lecture seule détectés dans les répertoires externes avec contexte activé.",
+    "desktop.skills.external_title": "Compétences externes"
   }
 }

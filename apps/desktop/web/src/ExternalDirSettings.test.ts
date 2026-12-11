@@ -31,6 +31,7 @@ import {
   removePendingExternalDir,
   resolveBrowseStartPath,
   stageExternalDir,
+  updatePendingExternalDirContext,
   updatePendingExternalDirMode,
 } from "./ExternalDirSettings";
 import { ExternalDirMode, ExternalDirScope } from "./gen/blitz/v1/workspace_pb";
@@ -67,9 +68,18 @@ describe("ExternalDirSettings helpers", () => {
     expect(list).toEqual([]);
 
     list = stageExternalDir(list, ` ${extData} `, ExternalDirMode.READ_ONLY);
-    list = stageExternalDir(list, sshPath, ExternalDirMode.READ_WRITE);
+    list = stageExternalDir(list, sshPath, ExternalDirMode.READ_WRITE, false);
     expect(list).toHaveLength(2);
+    expect(list[0].includeContext).toBe(true);
+    expect(list[1].includeContext).toBe(false);
     expect(hasSubmittableExternalDirs(list)).toBe(true);
+
+    list = updatePendingExternalDirContext(list, sshPath, true);
+    expect(list[1].includeContext).toBe(true);
+
+    list = markPendingExternalDirError(list, sshPath, "blocked");
+    list = updatePendingExternalDirContext(list, sshPath, false);
+    expect(list[1]).toMatchObject({ includeContext: false, status: "pending", error: "" });
 
     expect(collectAddedExternalDirPaths([{ path: extShared }], [{ path: extShared }, { path: extData }], extData)).toEqual([extData]);
     expect(collectAddedExternalDirPaths([{ path: extShared }], [{ path: extShared }], ` ${extData} `)).toEqual([extData]);

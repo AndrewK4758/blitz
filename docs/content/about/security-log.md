@@ -9,6 +9,7 @@ The threat model is in [sandboxing and trust](../architecture/security.md): abov
 
 | ID | Severity | Status | What |
 |---|---|---|---|
+| [SEC-2026-09](#sec-2026-09) | High | Fixed 2026-12-11 | Symlinks in user agent folders or untrusted external directories could loosen agent permission_mode or bypass script skill review |
 | [SEC-2026-08](#sec-2026-08) | High | Fixed 2026-10-01 | The sweep of stale ADC copies followed a link planted from the sandbox |
 | [SEC-2026-07](#sec-2026-07) | Medium | Fixed 2026-10-01 | On a stock Ubuntu 24.04, Linux's sandbox was off and commands ran unsandboxed |
 | [SEC-2026-06](#sec-2026-06) | Medium | Fixed 2026-10-01 | Commands the model ran could read Blitz's own sign-ins |
@@ -19,6 +20,14 @@ The threat model is in [sandboxing and trust](../architecture/security.md): abov
 | [SEC-2026-01](#sec-2026-01) | Low | Fixed 2026-09-30 | Undo snapshots checked a symlink's size, not its target's |
 
 ## Fixed
+
+### SEC-2026-09
+
+**Symlinks in user agent folders or untrusted external directories could loosen agent permission_mode or bypass script skill review.** High. Fixed in `runtime/agentrun.go`, `engine/project.go`, and `engine/external_reload.go` (2026-12-11). Verified by `TestPermissionModeFailClosedForExternalAndSymlinkAgents`, `TestExternalSkillScriptBlockedWithoutProjectConfigAndTrustsLive`, and `TestExternalContextLiveReloadExternalAgentsSkillsSpecsAndTrust`.
+
+Sub-agent permission checking (`Engine.mayLoosen`) previously allowed any agent whose file path resolved outside `WorkspaceDir` to loosen `permission_mode`. An untrusted agent inside a mounted external directory or a symlink inside `~/.blitz/agents` pointing outside trusted directories could therefore bypass project trust checks. Additionally, `loadProject` returned early when `cfg.Project == nil`, leaving script-bearing skills without untrusted root enforcement, and tool script evaluation captured `SkillPolicy` once at registration instead of refreshing when skill trust changed.
+
+`mayLoosen` now resolves paths through `filepath.EvalSymlinks` with case-folding on macOS and Windows and restricts looser modes (when project trust is unset) to an explicit fail-closed allowlist of canonical user (`~/.blitz/agents`), organization policy, and plugin agent directories. `skillUntrustedRoots` enforces unreviewed primary and external script skill roots even when `cfg.Project == nil`, and `Registry.SetSkillPolicy` pushes live `SkillPolicy` updates into both `activate_skill` and `run_skill_script`.
 
 ### SEC-2026-08
 

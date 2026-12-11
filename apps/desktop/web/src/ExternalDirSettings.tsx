@@ -21,6 +21,7 @@ import { Button, Icon, IconButton, useSnackbar } from "@blitz/webui";
 import { workspaces } from "./api";
 import { chooseWorkspace } from "./desktop";
 import { message } from "./errors";
+import { ExternalDirContextBadge, ExternalDirContextToggle } from "./ExternalDirContextToggle";
 import { configChanged, filesTouched } from "./events";
 import { ExternalDirMode, ExternalDirScope, type ExternalDir } from "./gen/blitz/v1/workspace_pb";
 import { t } from "./i18n";
@@ -56,24 +57,30 @@ export interface PendingExternalDir {
   id: string;
   path: string;
   mode: ExternalDirMode;
+  includeContext: boolean;
   status: PendingExternalDirStatus;
   error: string;
 }
 
 /** Stages rawPath under mode into the pending list, updating existing entries on duplicate path. */
-export function stageExternalDir(list: PendingExternalDir[], rawPath: string, mode: ExternalDirMode): PendingExternalDir[] {
+export function stageExternalDir(list: PendingExternalDir[], rawPath: string, mode: ExternalDirMode, includeContext = true): PendingExternalDir[] {
   const clean = rawPath.trim();
   if (!clean) return list;
   const idx = list.findIndex((item) => item.path === clean);
   if (idx >= 0) {
-    return list.map((item, i) => (i === idx ? { ...item, mode, status: "pending", error: "" } : item));
+    return list.map((item, i) => (i === idx ? { ...item, mode, includeContext, status: "pending", error: "" } : item));
   }
-  return [...list, { id: clean, path: clean, mode, status: "pending", error: "" }];
+  return [...list, { id: clean, path: clean, mode, includeContext, status: "pending", error: "" }];
 }
 
 /** Updates the access mode on a staged entry and resets any prior submission error to pending. */
 export function updatePendingExternalDirMode(list: PendingExternalDir[], id: string, mode: ExternalDirMode): PendingExternalDir[] {
   return list.map((item) => (item.id === id ? { ...item, mode, status: "pending", error: "" } : item));
+}
+
+/** Updates whether a staged entry participates in automatic context discovery. */
+export function updatePendingExternalDirContext(list: PendingExternalDir[], id: string, includeContext: boolean): PendingExternalDir[] {
+  return list.map((item) => (item.id === id ? { ...item, includeContext, status: "pending", error: "" } : item));
 }
 
 /** Removes a staged entry from the pending list by id. */
@@ -148,6 +155,7 @@ export function ExternalDirSettings({ dir }: { dir: string }) {
   const [unimplemented, setUnimplemented] = useState(false);
   const [newPath, setNewPath] = useState("");
   const [newMode, setNewMode] = useState<ExternalDirMode>(ExternalDirMode.READ_ONLY);
+  const [newIncludeContext, setNewIncludeContext] = useState(true);
   const [staged, setStaged] = useState<PendingExternalDir[]>([]);
   const [recentlyAdded, setRecentlyAdded] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -189,8 +197,10 @@ export function ExternalDirSettings({ dir }: { dir: string }) {
       const res = await fn();
       setDirs(res.dirs);
       setNeedsReopen(res.needsReopen);
-      configChanged({ dir });
-      snack(t(res.reopened ? "desktop.extdirs.reopened" : okKey));
+      if (!res.needsReopen) {
+        configChanged({ dir });
+      }
+      snack(t(res.reopened ? "desktop.extdirs.reopened" : res.needsReopen ? "desktop.extdirs.needs_reopen" : okKey));
     } catch (e) {
       setError(message(e));
     } finally {
@@ -202,7 +212,7 @@ export function ExternalDirSettings({ dir }: { dir: string }) {
     const trimmed = newPath.trim();
     if (!trimmed) return;
     setError("");
-    setStaged((prev) => stageExternalDir(prev, trimmed, newMode));
+    setStaged((prev) => stageExternalDir(prev, trimmed, newMode, newIncludeContext));
     setNewPath("");
   };
 
@@ -210,7 +220,7 @@ export function ExternalDirSettings({ dir }: { dir: string }) {
     const chosen = await chooseWorkspace(resolveBrowseStartPath(dir, newPath));
     if (!chosen) return;
     setError("");
-    setStaged((prev) => stageExternalDir(prev, chosen, newMode));
+    setStaged((prev) => stageExternalDir(prev, chosen, newMode, newIncludeContext));
     setNewPath("");
   };
 
@@ -220,17 +230,19 @@ export function ExternalDirSettings({ dir }: { dir: string }) {
     setError("");
     let anySucceeded = false;
     let anyReopened = false;
+    let lastNeedsReopen = false;
     let currentDirs = dirs;
     try {
       for (const item of [...staged]) {
         try {
-          const res = await workspaces.addExternalDir({ workspace: dir, path: item.path, mode: item.mode });
+          const res = await workspaces.addExternalDir({ workspace: dir, path: item.path, mode: item.mode, includeContext: item.includeContext });
           const added = collectAddedExternalDirPaths(currentDirs, res.dirs, item.path);
           currentDirs = res.dirs;
           setStaged((prev) => removePendingExternalDir(prev, item.id));
           setRecentlyAdded((prev) => Array.from(new Set([...prev, ...added])));
           setDirs(res.dirs);
           setNeedsReopen(res.needsReopen);
+          lastNeedsReopen = res.needsReopen;
           anySucceeded = true;
           if (res.reopened) anyReopened = true;
         } catch (e) {
@@ -238,8 +250,10 @@ export function ExternalDirSettings({ dir }: { dir: string }) {
         }
       }
       if (anySucceeded) {
-        configChanged({ dir });
-        snack(t(anyReopened ? "desktop.extdirs.reopened" : "desktop.extdirs.added"));
+        if (!lastNeedsReopen) {
+          configChanged({ dir });
+        }
+        snack(t(anyReopened ? "desktop.extdirs.reopened" : lastNeedsReopen ? "desktop.extdirs.needs_reopen" : "desktop.extdirs.added"));
       }
     } finally {
       setBusy(false);
@@ -315,13 +329,26 @@ export function ExternalDirSettings({ dir }: { dir: string }) {
                   {!d.active && <span className="chip small static muted">{t("desktop.extdirs.pending")}</span>}
                   {mutable ? (
                     <>
+                      <ExternalDirContextToggle
+                        includeContext={d.includeContext ?? true}
+                        disabled={busy}
+                        onToggle={(next) =>
+                          void runMutation(
+                            () => workspaces.updateExternalDir({ workspace: dir, path: d.path, mode: ExternalDirMode.UNSPECIFIED, includeContext: next }),
+                            next ? "desktop.extdirs.context_on_saved" : "desktop.extdirs.context_off_saved",
+                          )
+                        }
+                      />
                       <IconButton icon={mdiSwapHorizontal} label={t("desktop.extdirs.toggle_mode")} small disabled={busy} onClick={() => void runMutation(() => workspaces.updateExternalDir({ workspace: dir, path: d.path, mode: nextMode }), "desktop.extdirs.updated")} />
                       <IconButton icon={mdiDeleteOutline} label={t("desktop.extdirs.remove")} small disabled={busy} onClick={() => void runMutation(() => workspaces.removeExternalDir({ workspace: dir, path: d.path }), "desktop.extdirs.removed")} />
                     </>
                   ) : (
-                    <span title={lockTitle} className="muted row" style={{ paddingInline: 6 }}>
-                      <Icon path={mdiLockOutline} size="sm" />
-                    </span>
+                    <>
+                      <ExternalDirContextBadge includeContext={d.includeContext ?? true} />
+                      <span title={lockTitle} className="muted row" style={{ paddingInline: 6 }}>
+                        <Icon path={mdiLockOutline} size="sm" />
+                      </span>
+                    </>
                   )}
                 </div>
               );
@@ -349,6 +376,7 @@ export function ExternalDirSettings({ dir }: { dir: string }) {
           />
           <Button small variant="outlined" icon={mdiFolderOpenOutline} disabled={busy} onClick={() => void browse()}>{t("desktop.extdirs.browse")}</Button>
           <ModeSelect value={newMode} disabled={busy} onChange={setNewMode} />
+          <ExternalDirContextToggle includeContext={newIncludeContext} disabled={busy} onToggle={setNewIncludeContext} />
           <Button small variant="tonal" icon={mdiPlus} disabled={busy || !newPath.trim()} onClick={stageTyped}>{t("desktop.extdirs.stage")}</Button>
         </div>
 
@@ -371,6 +399,7 @@ export function ExternalDirSettings({ dir }: { dir: string }) {
                       </span>
                       <code className="ellipsis" title={item.path}>{item.path}</code>
                       <ModeSelect className="extdirs-row-mode" value={item.mode} disabled={busy} onChange={(m) => setStaged((prev) => updatePendingExternalDirMode(prev, item.id, m))} />
+                      <ExternalDirContextToggle includeContext={item.includeContext} disabled={busy} onToggle={(next) => setStaged((prev) => updatePendingExternalDirContext(prev, item.id, next))} />
                       <IconButton icon={mdiClose} label={t("desktop.extdirs.remove_pending")} small disabled={busy} onClick={() => setStaged((prev) => removePendingExternalDir(prev, item.id))} />
                     </div>
                     {isError && item.error && <p className="t-body-sm error-text extdirs-row-error">{item.error}</p>}

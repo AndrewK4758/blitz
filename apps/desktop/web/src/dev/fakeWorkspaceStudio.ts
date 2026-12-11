@@ -471,6 +471,9 @@ export function fakeWorkspaceStudioHandlers(): StudioMethods {
       return {};
     },
     listAgentFiles: ({ workspace, scope }) => {
+      if (scope === AgentScope.EXTERNAL) {
+        return { dir: "", files: [] };
+      }
       const dir = agentFolder(workspace, scope);
       const off = workspace && scope === AgentScope.USER ? (fakeAgentsOff.get(workspace) ?? new Set<string>()) : new Set<string>();
       const files = [...fakeAgentFiles.get(dir)!.values()].map((f) => ({ ...f, offHere: off.has(f.agent?.name ?? "") }));
@@ -483,7 +486,10 @@ export function fakeWorkspaceStudioHandlers(): StudioMethods {
       fakeAgentsOff.set(workspace, off);
       return {};
     },
-    saveAgentFile: ({ workspace, scope, previousName, agent }) => saveAgent(workspace, scope, previousName, agent!),
+    saveAgentFile: ({ workspace, scope, previousName, agent }) => {
+      if (scope === AgentScope.EXTERNAL) throw new ConnectError("external agent files are read-only", Code.FailedPrecondition);
+      return saveAgent(workspace, scope, previousName, agent!);
+    },
     listTools: ({ workspace, all }) => {
       const mine = ["list_files", "glob", "read_file", "view_image", "grep", "create_file", "edit", "replace_in_file", "delete_snippet", "run_shell_command", "manage_background_process", "ask_user_question", "invoke_agent", "list_agents", "todo_write"];
       const more = ["web_fetch", "web_search", "notebook_edit", "browser_navigate", "browser_screenshot", "lsp_definition", "lsp_references"];
@@ -493,6 +499,7 @@ export function fakeWorkspaceStudioHandlers(): StudioMethods {
       };
     },
     deleteAgentFile: ({ workspace, scope, name, path: byPath }) => {
+      if (scope === AgentScope.EXTERNAL) throw new ConnectError("external agent files are read-only", Code.FailedPrecondition);
       const files = fakeAgentFiles.get(agentFolder(workspace, scope))!;
       const path = byPath ? (files.has(byPath) ? byPath : undefined) : [...files].find(([, f]) => f.agent?.name === name)?.[0];
       if (!path) throw new ConnectError(`no agent ${name || byPath}`, Code.NotFound);

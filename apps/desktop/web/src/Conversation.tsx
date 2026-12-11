@@ -41,6 +41,8 @@ import { useConversationVoice } from "./conversation/useConversationVoice";
 import { useSessionOps } from "./conversation/useSessionOps";
 import { isUnavailable, message, reason } from "./errors";
 import { configChangedEvent, openSettings, takePendingLoad, type ConfigChangedDetail } from "./events";
+import { forgetSkills } from "./skillMention";
+import { useOnConfigChanged } from "./workspaceSettings";
 import { dragType, treeDrag } from "./files/tree";
 import type { SessionInfo } from "./gen/blitz/v1/session_pb";
 import { Decision, type Task, type Usage } from "./gen/blitz/v1/turn_pb";
@@ -135,12 +137,19 @@ export function Conversation({
   const [error, setError] = useState("");
   const [draft, setDraft] = useState("");
   const [customCommands, setCustomCommands] = useState<CommandSpec[]>([]);
-  useEffect(() => {
+  const loadCommands = useCallback(() => {
     workspaces
       .listCommands({ workspace: dir })
       .then((r) => setCustomCommands(listedCommands(r.commands)))
       .catch(() => {});
   }, [dir]);
+  useEffect(() => {
+    loadCommands();
+  }, [loadCommands]);
+  useOnConfigChanged(dir, () => {
+    forgetSkills(dir);
+    loadCommands();
+  });
   const commands = useMemo(() => allCommands(customCommands), [customCommands]);
   const [dragging, setDragging] = useState(false);
   const [deleting, setDeleting] = useState<SessionInfo[] | null>(null);

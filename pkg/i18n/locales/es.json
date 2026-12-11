@@ -5684,6 +5684,18 @@
     "desktop.extdirs.remove_pending": "Quitar entrada pendiente",
     "desktop.extdirs.configured_title": "Directorios configurados",
     "desktop.extdirs.reload_workspace": "Recargar espacio de trabajo",
-    "desktop.extdirs.reloaded": "Espacio de trabajo recargado con los directorios externos actualizados."
+    "desktop.extdirs.reloaded": "Espacio de trabajo recargado con los directorios externos actualizados.",
+    "desktop.extdirs.context.on": "Contexto incluido",
+    "desktop.extdirs.context.files_only": "Solo archivos",
+    "desktop.extdirs.context_label": "Incluir contexto (habilidades, agentes, comandos, reglas, especificaciones)",
+    "desktop.extdirs.context_toggle": "Alternar descubrimiento automático de contexto",
+    "desktop.extdirs.context_on_saved": "Se activó el descubrimiento automático de contexto para el directorio externo.",
+    "desktop.extdirs.context_off_saved": "El directorio externo cambió a modo solo archivos.",
+    "desktop.extdirs.external_readonly": "Solo lectura desde directorio externo ({root}). Edítalo en el directorio externo.",
+    "desktop.extdirs.origin": "Externo: {root}",
+    "desktop.extdirs.read_only_badge": "Solo lectura",
+    "desktop.agents.external_title": "Agentes externos",
+    "desktop.agents.external_hint": "Agentes de solo lectura detectados en directorios externos con contexto habilitado.",
+    "desktop.skills.external_title": "Habilidades externas"
   }
 }

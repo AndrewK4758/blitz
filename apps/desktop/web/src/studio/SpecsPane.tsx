@@ -23,6 +23,8 @@ import { message, reason } from "../errors";
 import type { ImpactSpecResponse, PlanSpecResponse, SpecFinding, SpecRequirement, SpecSummary } from "../gen/blitz/v1/workspace_pb";
 import { copyText } from "../clipboard";
 import { compose, showView } from "../events";
+import { ExternalOriginBadge } from "../ExternalDirContextToggle";
+import { useOnConfigChanged } from "../workspaceSettings";
 import { t, tn } from "../i18n";
 import { cost } from "../workflowRuns";
 import { ComposeDialog } from "./ComposeDialog";
@@ -97,6 +99,9 @@ export function SpecsPane({ workspace, onDirty, onLeave }: { workspace: string; 
     }
   }, [workspace]);
   useEffect(() => void refresh(), [refresh]);
+  useOnConfigChanged(workspace, () => {
+    void refresh();
+  });
 
   const dirty = open !== null && text !== open.base;
   useEffect(() => onDirty?.(dirty), [dirty, onDirty]);
@@ -201,7 +206,7 @@ export function SpecsPane({ workspace, onDirty, onLeave }: { workspace: string; 
     });
 
   const save = async () => {
-    if (!open || busy) return;
+    if (!open || busy || open.spec.readOnly || open.spec.external) return;
     setBusy(true);
     setProblem("");
     try {
@@ -317,6 +322,7 @@ export function SpecsPane({ workspace, onDirty, onLeave }: { workspace: string; 
   };
 
   const isIndex = open?.spec.file === specsIndex;
+  const isExternalRO = Boolean(open?.spec.readOnly || open?.spec.external);
   return (
     <div className={`slide-pane specs-pane ${open ? "is-open" : ""}`}>
       <aside className="slide-list" inert={open !== null}>
@@ -348,7 +354,10 @@ export function SpecsPane({ workspace, onDirty, onLeave }: { workspace: string; 
             <button key={s.path} className="list-item" title={s.path} onClick={() => void show(s)}>
               <Icon path={s.file === specsIndex ? mdiFormatListNumbered : mdiFileDocumentOutline} />
               <span className="lines spacer">
-                <span className="ellipsis">{specLabel(s)}</span>
+                <span className="row wrap" style={{ gap: 6 }}>
+                  <span className="ellipsis">{specLabel(s)}</span>
+                  {(s.external || s.readOnly) && <ExternalOriginBadge originRoot={s.sourceRoot} readOnly={s.readOnly} />}
+                </span>
                 <small className="ellipsis">{[s.file, s.status, s.items ? tn("desktop.specs.items", s.items) : "", s.approved && s.items ? t("desktop.specs.traced_of", { traced: s.traced, count: s.items }) : ""].filter(Boolean).join(" · ")}</small>
               </span>
               {s.next ? (
@@ -392,6 +401,12 @@ export function SpecsPane({ workspace, onDirty, onLeave }: { workspace: string; 
               {dirty && <span className="t-body-sm muted">{t("desktop.agents.unsaved")}</span>}
             </div>
             <div className="worker agent-form">
+              {isExternalRO && (
+                <div className="card notice row small-card" style={{ gap: 8 }}>
+                  <Icon path={mdiInformationOutline} size="sm" />
+                  <span className="t-body-sm">{t("desktop.extdirs.external_readonly", { root: open.spec.sourceRoot || "" })}</span>
+                </div>
+              )}
               <MarkdownField
                 key={open.spec.path}
                 label={open.spec.file}
@@ -401,9 +416,10 @@ export function SpecsPane({ workspace, onDirty, onLeave }: { workspace: string; 
                 dir={workspace}
                 path={open.spec.path}
                 workspace={workspace}
+                disabled={isExternalRO}
                 rows={18}
                 height={440}
-                onSave={() => void save()}
+                onSave={isExternalRO ? undefined : () => void save()}
                 tools={
                   <>
                     {!isIndex && (
@@ -411,12 +427,12 @@ export function SpecsPane({ workspace, onDirty, onLeave }: { workspace: string; 
                         {judging ? t("desktop.specs.judging") : t("desktop.specs.judge")}
                       </Button>
                     )}
-                    {!isIndex && (
+                    {!isIndex && !isExternalRO && (
                       <Button small icon={mdiAutoFix} title={t("desktop.specs.refine_hint")} onClick={() => setRefining(true)}>
                         {t("desktop.specs.refine")}
                       </Button>
                     )}
-                    <DraftButton workspace={workspace} kind="spec" name={open.spec.file.replace(/\.md$/i, "")} description={open.spec.title} current={text} onUse={setText} />
+                    {!isExternalRO && <DraftButton workspace={workspace} kind="spec" name={open.spec.file.replace(/\.md$/i, "")} description={open.spec.title} current={text} onUse={setText} />}
                   </>
                 }
               />
@@ -450,22 +466,26 @@ export function SpecsPane({ workspace, onDirty, onLeave }: { workspace: string; 
                   <div className="row wrap" style={{ gap: 8 }}>
                     <span className="t-title-sm spacer">{t("desktop.specs.requirements")}</span>
                     {tracing === "approve" || tracing === "verify" || tracing === "judge" ? <Icon path={mdiLoading} spin size="sm" /> : null}
-                    <Button small icon={mdiCheckDecagramOutline} disabled={dirty || !!tracing} title={dirty ? t("desktop.specs.save_first") : t("desktop.specs.approve_hint")} onClick={() => void approve(false)}>
-                      {t("desktop.specs.approve")}
-                    </Button>
-                    <Button small icon={mdiMagnifyScan} disabled={dirty || !!tracing} title={dirty ? t("desktop.specs.save_first") : t("desktop.specs.verify_hint")} onClick={() => void verify(false, false)}>
-                      {t("desktop.specs.verify")}
-                    </Button>
-                    <Button small icon={mdiRobotOutline} disabled={dirty || !!tracing} title={dirty ? t("desktop.specs.save_first") : t("desktop.specs.judge_verify_hint")} onClick={() => void verify(true, false)}>
-                      {t("desktop.specs.judge_verify")}
-                    </Button>
-                    <Button small icon={mdiHammerWrench} disabled={dirty || !!tracing} title={dirty ? t("desktop.specs.save_first") : t("desktop.specs.implement_hint")} onClick={() => void showPlan()}>
-                      {t("desktop.specs.implement")}
-                    </Button>
-                    {reqs.some((r) => r.change) && !impact && (
-                      <Button small icon={mdiAlertCircleOutline} disabled={dirty || impactBusy} onClick={() => void scanImpact(false, false)}>
-                        {t("desktop.specs.scan_impact")}
-                      </Button>
+                    {!isExternalRO && (
+                      <>
+                        <Button small icon={mdiCheckDecagramOutline} disabled={dirty || !!tracing} title={dirty ? t("desktop.specs.save_first") : t("desktop.specs.approve_hint")} onClick={() => void approve(false)}>
+                          {t("desktop.specs.approve")}
+                        </Button>
+                        <Button small icon={mdiMagnifyScan} disabled={dirty || !!tracing} title={dirty ? t("desktop.specs.save_first") : t("desktop.specs.verify_hint")} onClick={() => void verify(false, false)}>
+                          {t("desktop.specs.verify")}
+                        </Button>
+                        <Button small icon={mdiRobotOutline} disabled={dirty || !!tracing} title={dirty ? t("desktop.specs.save_first") : t("desktop.specs.judge_verify_hint")} onClick={() => void verify(true, false)}>
+                          {t("desktop.specs.judge_verify")}
+                        </Button>
+                        <Button small icon={mdiHammerWrench} disabled={dirty || !!tracing} title={dirty ? t("desktop.specs.save_first") : t("desktop.specs.implement_hint")} onClick={() => void showPlan()}>
+                          {t("desktop.specs.implement")}
+                        </Button>
+                        {reqs.some((r) => r.change) && !impact && (
+                          <Button small icon={mdiAlertCircleOutline} disabled={dirty || impactBusy} onClick={() => void scanImpact(false, false)}>
+                            {t("desktop.specs.scan_impact")}
+                          </Button>
+                        )}
+                      </>
                     )}
                   </div>
                   <RequirementTable requirements={reqs} />
@@ -476,18 +496,22 @@ export function SpecsPane({ workspace, onDirty, onLeave }: { workspace: string; 
               <span className="t-body-sm muted spacer ellipsis" title={open.spec.path}>
                 {t("desktop.agents.where", { path: open.spec.path })}
               </span>
-              <Button danger icon={mdiDeleteOutline} onClick={() => setDeleting(true)}>
-                {t("desktop.specs.delete")}
-              </Button>
-              {dirty && (
+              {!isExternalRO && (
+                <Button danger icon={mdiDeleteOutline} onClick={() => setDeleting(true)}>
+                  {t("desktop.specs.delete")}
+                </Button>
+              )}
+              {!isExternalRO && dirty && (
                 <Button icon={mdiUndoVariant} onClick={() => setText(open.base)}>
                   {t("desktop.agents.revert")}
                 </Button>
               )}
               <Button onClick={close}>{t("desktop.close")}</Button>
-              <Button variant="filled" icon={mdiContentSaveOutline} disabled={busy || !dirty} onClick={() => void save()}>
-                {t("desktop.specs.save")}
-              </Button>
+              {!isExternalRO && (
+                <Button variant="filled" icon={mdiContentSaveOutline} disabled={busy || !dirty} onClick={() => void save()}>
+                  {t("desktop.specs.save")}
+                </Button>
+              )}
             </div>
           </>
         )}

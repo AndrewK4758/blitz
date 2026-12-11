@@ -786,7 +786,7 @@ function Refine({ workspace, results }: { workspace: string; results: EvalResult
   useEffect(() => {
     if (!names.length) return;
     let live = true;
-    void Promise.all([AgentScope.WORKSPACE, AgentScope.USER].map((scope) => workspaces.listAgentFiles({ workspace, scope }).then((r) => r.files.map((file) => ({ file, scope })), (e) => (snack(message(e), { error: true }), []))))
+    void Promise.all([AgentScope.WORKSPACE, AgentScope.USER].map((scope) => workspaces.listAgentFiles({ workspace, scope }).then((r) => r.files.filter((f) => !f.readOnly && scope !== AgentScope.EXTERNAL).map((file) => ({ file, scope })), (e) => (snack(message(e), { error: true }), []))))
       .then((all) => live && setFiles(all.flat().filter((f) => f.file.agent && names.includes(f.file.agent.name))));
     return () => {
       live = false;
