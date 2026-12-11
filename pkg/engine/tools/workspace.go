@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/retail-cortex/blitz/pkg/config"
 	"github.com/retail-cortex/blitz/pkg/ostrash"
@@ -49,12 +50,13 @@ var (
 
 // WorkspaceOptions configures the file sandbox.
 type WorkspaceOptions struct {
-	Dir           string   // the workspace (read-write); defaults to "."
-	AllowedPaths  []string // additional read-write roots
-	ReadOnlyPaths []string // additional read-only roots
-	BlockedPaths  []string // glob patterns never readable or writable
-	HiddenPaths   []string // glob patterns the file tools never read (they may write them)
-	MaxFileSize   int64
+	Dir            string   // the workspace (read-write); defaults to "."
+	AllowedPaths   []string // additional read-write roots
+	ReadOnlyPaths  []string // additional read-only roots
+	FilesOnlyPaths []string // external roots opted out of automatic context import
+	BlockedPaths   []string // glob patterns never readable or writable
+	HiddenPaths    []string // glob patterns the file tools never read (they may write them)
+	MaxFileSize    int64
 	// ReadOnly, when set, makes the workspace itself read-only and says
 	// why (a Viewer's clone of an organization workspace, spec_053 EN-60).
 	ReadOnly string
@@ -69,6 +71,7 @@ type WorkspaceOptions struct {
 // patterns are refused even inside a root. Each root is an os.Root, which
 // rejects ".." traversal and symlinks leaving the root at the OS level.
 type Workspace struct {
+	rootMu      sync.RWMutex
 	roots       []*fsRoot // roots[0] is the workspace
 	readOnly    string    // why the workspace is read-only ("" when it isn't)
 	blocked     *PathMatcher
@@ -81,9 +84,10 @@ type Workspace struct {
 }
 
 type fsRoot struct {
-	dir      string // absolute, symlink-resolved
-	root     *os.Root
-	writable bool
+	dir       string // absolute, symlink-resolved
+	root      *os.Root
+	writable  bool
+	filesOnly bool
 }
 
 // location is a resolved path: a root plus a clean path relative to it.
@@ -123,6 +127,7 @@ func OpenWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 	}
 	// Additional roots are relative to the workspace.
 	base := w.roots[0].dir
+	filesOnlyKeys := filesOnlyKeyMap(base, opts.FilesOnlyPaths)
 	roSeen := map[string]bool{}
 	roCanon := make([]string, 0, len(opts.ReadOnlyPaths))
 	for _, d := range opts.ReadOnlyPaths {
@@ -131,10 +136,7 @@ func OpenWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 			w.Close()
 			return nil, fmt.Errorf("sandbox root %q: %w", d, err)
 		}
-		key := real
-		if caseInsensitiveFS {
-			key = strings.ToLower(key)
-		}
+		key := canonicalRootKey(real)
 		if roSeen[key] {
 			continue
 		}
@@ -147,10 +149,7 @@ func OpenWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 			w.Close()
 			return nil, fmt.Errorf("sandbox root %q: %w", d, err)
 		}
-		key := real
-		if caseInsensitiveFS {
-			key = strings.ToLower(key)
-		}
+		key := canonicalRootKey(real)
 		// Explicit read-only entries win over read-write on overlap.
 		if roSeen[key] {
 			continue
@@ -159,12 +158,14 @@ func OpenWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 			w.Close()
 			return nil, err
 		}
+		w.roots[len(w.roots)-1].filesOnly = filesOnlyKeys[key]
 	}
 	for _, real := range roCanon {
 		if err := add(real, false); err != nil {
 			w.Close()
 			return nil, err
 		}
+		w.roots[len(w.roots)-1].filesOnly = filesOnlyKeys[canonicalRootKey(real)]
 	}
 
 	blocked, err := NewPathMatcher(opts.BlockedPaths, w.RootDirs())
@@ -211,19 +212,22 @@ func (w *Workspace) WritableDirs() []string {
 
 // ExternalRoot describes an additional root mounted beside the primary workspace.
 type ExternalRoot struct {
-	Dir      string
-	Writable bool
+	Dir       string
+	Writable  bool
+	FilesOnly bool
 }
 
 // ExternalRoots returns the configured external roots (excluding the primary
-// workspace at roots[0]) in mount order along with their writable mode.
+// workspace at roots[0]) in mount order along with their writable and context modes.
 func (w *Workspace) ExternalRoots() []ExternalRoot {
 	if w == nil || len(w.roots) <= 1 {
 		return nil
 	}
+	w.rootMu.RLock()
+	defer w.rootMu.RUnlock()
 	out := make([]ExternalRoot, 0, len(w.roots)-1)
 	for _, r := range w.roots[1:] {
-		out = append(out, ExternalRoot{Dir: r.dir, Writable: r.writable})
+		out = append(out, ExternalRoot{Dir: r.dir, Writable: r.writable, FilesOnly: r.filesOnly})
 	}
 	return out
 }

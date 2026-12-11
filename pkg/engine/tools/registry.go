@@ -230,6 +230,7 @@ type RegistryOption func(*registryOptions)
 
 type registryOptions struct {
 	sharedProcesses *ProcessManager
+	workspace       *Workspace
 }
 
 // WithSharedProcesses shares pm with the constructed Registry (e.g. for an
@@ -238,6 +239,14 @@ type registryOptions struct {
 func WithSharedProcesses(pm *ProcessManager) RegistryOption {
 	return func(o *registryOptions) {
 		o.sharedProcesses = pm
+	}
+}
+
+// WithWorkspace supplies a pre-opened sandbox Workspace whose ownership
+// transfers to Registry (closed on construction error or Registry.Close).
+func WithWorkspace(ws *Workspace) RegistryOption {
+	return func(o *registryOptions) {
+		o.workspace = ws
 	}
 }
 
@@ -257,39 +266,30 @@ func NewRegistryWithOptions(cfg *config.Config, agentReg *agents.Registry, skill
 		}
 	}
 	sb := cfg.Sandbox
-	rules, err := NewPermissionRules(cfg.Permissions, "config")
+	ws := o.workspace
+	rules, err := buildPermissionRules(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("[permissions]: %w", err)
-	}
-	if err := rules.addProject(cfg.ProjectPermissions); err != nil {
-		return nil, fmt.Errorf("the project's [permissions]: %w", err)
-	}
-	// deny read(...) rules are blocked paths: the file tools and the OS
-	// sandbox hide them from then on.
-	blocked := append(slices.Clone(sb.BlockedPaths), rules.Patterns(RuleRead, EffectDeny)...)
-	// Blitz's own settings, wherever they were read from: the defaults
-	// name ~/.blitz, and MODENV_PREFIX or --config puts them elsewhere
-	// (security review enterprise#4).
-	blocked = append(blocked, settingsBlocked(cfg.Dir)...)
-	// The ant command's sign-in (~/.config/anthropic) is Blitz's own when
-	// Claude signs in with it, and only then readable by what the model runs.
-	if !cfg.LLM.Anthropic.UsesOAuth() {
-		if dir, _ := cfg.LLM.Anthropic.OAuthProfile(); dir != "" {
-			blocked = append(blocked, dir)
+		if ws != nil {
+			ws.Close()
 		}
+		return nil, err
 	}
-	ws, err := OpenWorkspace(WorkspaceOptions{
-		Dir:           cfg.Tools.WorkspaceDir,
-		AllowedPaths:  sb.AllowedPaths,
-		ReadOnlyPaths: sb.ReadOnlyPaths,
-		BlockedPaths:  blocked,
-		HiddenPaths:   sb.HiddenPaths,
-		MaxFileSize:   cfg.Tools.MaxFileSizeBytes,
-		ReadOnly:      cfg.Tools.ReadOnly,
-		SystemTrash:   cfg.Tools.SystemTrash(),
-	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to open workspace: %w", err)
+	blocked := blockedPatternsFromConfig(cfg, rules)
+	if ws == nil {
+		ws, err = OpenWorkspace(WorkspaceOptions{
+			Dir:            cfg.Tools.WorkspaceDir,
+			AllowedPaths:   sb.AllowedPaths,
+			ReadOnlyPaths:  sb.ReadOnlyPaths,
+			FilesOnlyPaths: sb.FilesOnlyPaths,
+			BlockedPaths:   blocked,
+			HiddenPaths:    sb.HiddenPaths,
+			MaxFileSize:    cfg.Tools.MaxFileSizeBytes,
+			ReadOnly:       cfg.Tools.ReadOnly,
+			SystemTrash:    cfg.Tools.SystemTrash(),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("failed to open workspace: %w", err)
+		}
 	}
 	rules.SetWorkspace(ws.Dir())
 

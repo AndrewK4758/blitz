@@ -109,6 +109,7 @@ go_library(
         "web.go",
         "websearch.go",
         "workspace.go",
+        "workspace_external.go",
     ],
     importpath = "github.com/retail-cortex/blitz/pkg/engine/tools",
     visibility = [
@@ -303,6 +304,7 @@ go_test(
         "websearch_cov_test.go",
         "websearch_test.go",
         "workspace_cov_test.go",
+        "workspace_external_test.go",
         "workspace_test.go",
     ],
     embed = [":tools"],
