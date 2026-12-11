@@ -111,3 +111,69 @@ func TestWithWorkspaceClosedOnRegistryError(t *testing.T) {
 	_, sErr := ws.StatInRoot(extDir, ".")
 	require.Error(t, sErr)
 }
+
+func TestWorkspaceExternalEdgeCases(t *testing.T) {
+	_, err := OpenWorkspaceForConfig(nil)
+	require.Error(t, err)
+
+	badCfg := config.DefaultConfig()
+	badCfg.Tools.WorkspaceDir = t.TempDir()
+	badCfg.Permissions = config.PermissionsConfig{Allow: []string{"invalid("}}
+	_, err = OpenWorkspaceForConfig(badCfg)
+	require.Error(t, err)
+
+	wsDir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	extDir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	otherDir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+
+	require.NoError(t, os.MkdirAll(filepath.Join(extDir, "nested"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(extDir, "big.txt"), []byte("1234567890"), 0o644))
+
+	cfg := config.DefaultConfig()
+	cfg.Tools.WorkspaceDir = wsDir
+	wsPlain, err := OpenWorkspaceForConfig(cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = wsPlain.Close() })
+	assert.Nil(t, wsPlain.ExternalDirStates())
+	wsPlain.SetExternalContextDirs([]string{extDir})
+
+	cfg.Sandbox.ReadOnlyPaths = []string{extDir}
+	ws, err := OpenWorkspaceForConfig(cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ws.Close() })
+
+	entries, err := ws.ReadDirInRoot(extDir, ".")
+	require.NoError(t, err)
+	assert.NotEmpty(t, entries)
+
+	_, err = ws.StatInRoot(otherDir, ".")
+	require.ErrorIs(t, err, ErrOutsideWorkspace)
+	_, err = ws.ReadDirInRoot(extDir, "../outside")
+	require.ErrorIs(t, err, ErrOutsideWorkspace)
+	_, err = ws.ReadDirInRoot(extDir, otherDir)
+	require.ErrorIs(t, err, ErrOutsideWorkspace)
+
+	_, err = ws.ReadFileInRoot(extDir, "nested", 1024)
+	require.Error(t, err)
+	_, err = ws.ReadFileInRoot(extDir, "big.txt", 4)
+	require.Error(t, err)
+
+	// Blank and unresolved-prefix FilesOnlyPaths entries normalize without error.
+	ws.SetExternalContextDirs([]string{" ", filepath.Join(extDir, "uncreated", "leaf")})
+
+	// Symlink inside extDir pointing at primary .git/config is blocked as git internal.
+	require.NoError(t, os.MkdirAll(filepath.Join(wsDir, ".git"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(wsDir, ".git", "config"), []byte("[core]\n"), 0o644))
+	if os.Symlink(filepath.Join(extDir, "nested"), filepath.Join(extDir, "git-trap")) == nil {
+		// Inside same extRoot, symlink targeting .git triggers ErrGitDir.
+		require.NoError(t, os.MkdirAll(filepath.Join(extDir, ".git"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(extDir, ".git", "config"), []byte("[core]\n"), 0o644))
+		if os.Symlink(filepath.Join(extDir, ".git"), filepath.Join(extDir, "git-link")) == nil {
+			_, err = ws.StatInRoot(extDir, filepath.ToSlash(filepath.Join("git-link", "config")))
+			require.Error(t, err)
+		}
+	}
+}

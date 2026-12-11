@@ -153,11 +153,8 @@ func resolveImportInRoot(imp, curDirSlash, extDir, extReal string) (string, bool
 		if err != nil || !isWithinRoot(extReal, real) {
 			return "", false
 		}
-		r, err := filepath.Rel(extReal, real)
-		if err != nil && isFoldCaseOS() {
-			r, err = relFolded(extReal, real)
-		}
-		if err != nil || r == "." || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {
+		r, ok := relWithin(extReal, real)
+		if !ok || r == "." {
 			return "", false
 		}
 		candSlash = filepath.ToSlash(r)
@@ -289,32 +286,19 @@ func matchRuleRoot(root, abs string, res []*regexp.Regexp) bool {
 func relWithin(root, abs string) (string, bool) {
 	cleanRoot := filepath.Clean(root)
 	cleanAbs := filepath.Clean(abs)
+	a, b := cleanRoot, cleanAbs
+	if isFoldCaseOS() {
+		a, b = strings.ToLower(cleanRoot), strings.ToLower(cleanAbs)
+	}
 	sep := string(filepath.Separator)
-	rel, err := filepath.Rel(cleanRoot, cleanAbs)
-	if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+sep) {
-		return rel, true
-	}
-	if !isFoldCaseOS() {
+	rel, err := filepath.Rel(a, b)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+sep) || filepath.IsAbs(rel) {
 		return "", false
 	}
-	folded, err := relFolded(cleanRoot, cleanAbs)
-	if err != nil || folded == ".." || strings.HasPrefix(folded, ".."+sep) {
-		return "", false
+	if isFoldCaseOS() && rel != "." && len(a) == len(cleanRoot) && len(b) == len(cleanAbs) && len(cleanAbs) >= len(rel) {
+		return cleanAbs[len(cleanAbs)-len(rel):], true
 	}
-	if folded == "." {
-		return ".", true
-	}
-	// Recover original relative case by slicing the same number of trailing segments.
-	foldSegs := strings.Split(filepath.ToSlash(folded), "/")
-	absSegs := strings.Split(strings.TrimRight(filepath.ToSlash(cleanAbs), "/"), "/")
-	if len(absSegs) >= len(foldSegs) {
-		return filepath.FromSlash(strings.Join(absSegs[len(absSegs)-len(foldSegs):], "/")), true
-	}
-	return folded, true
-}
-
-func relFolded(root, abs string) (string, error) {
-	return filepath.Rel(strings.ToLower(filepath.Clean(root)), strings.ToLower(filepath.Clean(abs)))
+	return rel, true
 }
 
 func isWithinRoot(rootReal, targetReal string) bool {
@@ -332,24 +316,14 @@ func evalSymlinksOrClean(dir string) string {
 
 func uniqueNonEmpty(vals ...string) []string {
 	var out []string
+	fold := isFoldCaseOS()
 	for _, v := range vals {
-		if v == "" {
+		if v == "" || slices.ContainsFunc(out, func(cur string) bool {
+			return cur == v || (fold && strings.EqualFold(cur, v))
+		}) {
 			continue
 		}
-		dup := false
-		for _, cur := range out {
-			if isFoldCaseOS() && strings.EqualFold(cur, v) {
-				dup = true
-				break
-			}
-			if cur == v {
-				dup = true
-				break
-			}
-		}
-		if !dup {
-			out = append(out, v)
-		}
+		out = append(out, v)
 	}
 	return out
 }

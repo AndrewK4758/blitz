@@ -137,4 +137,10 @@ func TestAllowsToolAliasesWorkflowAndMCP(t *testing.T) {
 	assert.True(t, StaticAllowsTool([]string{"Read"}, "recall_observation"))
 	assert.False(t, StaticAllowsTool([]string{}, "todo"))
 	assert.True(t, StaticAllowsTool([]string{"mcp__srv__*"}, "mcp__srv__ping"))
+
+	assert.Nil(t, ResolveToolAliases(""))
+	assert.False(t, KnownToolName(" "))
+	assert.True(t, reg.AllowsTool([]string{" ", "mcp__*"}, "mcp__raw__tool"))
+	assert.False(t, reg.AllowsTool([]string{"mcp____*"}, "read_file"))
+	assert.True(t, reg.AllowsTool([]string{"mcp____*"}, "gh__get_pr"))
 }

@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
 	"github.com/retail-cortex/blitz/pkg/config"
@@ -529,4 +530,142 @@ func TestExternalContextLiveReloadExternalAgentsSkillsSpecsAndTrust(t *testing.T
 	agRestored, err := w.ListAgentFiles(ctx, connect.NewRequest(&pb.ListAgentFilesRequest{Workspace: ws, Scope: pb.AgentScope_AGENT_SCOPE_EXTERNAL}))
 	require.NoError(t, err)
 	require.Len(t, agRestored.Msg.Files, 1)
+
+	// Validation guards on external agent RPCs.
+	_, err = w.ListAgentFiles(ctx, connect.NewRequest(&pb.ListAgentFilesRequest{Scope: pb.AgentScope_AGENT_SCOPE_EXTERNAL}))
+	require.Error(t, err)
+	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+
+	_, err = w.SaveAgentFile(ctx, connect.NewRequest(&pb.SaveAgentFileRequest{Workspace: ws, Scope: pb.AgentScope_AGENT_SCOPE_WORKSPACE}))
+	require.Error(t, err)
+	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+
+	// Idempotent UpdateExternalDir when persisted & runtime already match keeps workspace open cleanly.
+	idem, err := w.UpdateExternalDir(ctx, connect.NewRequest(&pb.UpdateExternalDirRequest{
+		Workspace:      ws,
+		Path:           extDir,
+		Mode:           pb.ExternalDirMode_EXTERNAL_DIR_MODE_READ_ONLY,
+		IncludeContext: new(true),
+	}))
+	require.NoError(t, err)
+	assert.False(t, idem.Msg.Reopened)
+	assert.Equal(t, openBefore, s.openDirs())
+
+	// SaveAgentFile/ListAgentFiles with ThinkingBudget and error checks.
+	tb := int32(128)
+	savedBudget, err := w.SaveAgentFile(ctx, connect.NewRequest(&pb.SaveAgentFileRequest{
+		Workspace: ws,
+		Scope:     pb.AgentScope_AGENT_SCOPE_WORKSPACE,
+		Agent:     &pb.AgentDefinition{Name: "budget-agent", Description: "d", Prompt: "p", ThinkingBudget: &tb},
+	}))
+	require.NoError(t, err)
+	require.NotNil(t, savedBudget.Msg.File.Agent.ThinkingBudget)
+	assert.Equal(t, int32(128), *savedBudget.Msg.File.Agent.ThinkingBudget)
+
+	_, err = w.ListAgentFiles(ctx, connect.NewRequest(&pb.ListAgentFilesRequest{Workspace: "relative/ws", Scope: pb.AgentScope_AGENT_SCOPE_EXTERNAL}))
+	require.Error(t, err)
+	_, err = w.SetAgentEnabled(ctx, connect.NewRequest(&pb.SetAgentEnabledRequest{Workspace: "relative/ws", Name: "x", Enabled: false}))
+	require.Error(t, err)
+
+	// Marking CLI external dir files-only reflects on ListExternalDirs.
+	cliOnly := t.TempDir()
+	s.cliAddDirs = []string{cliOnly}
+	_, err = cfgCli.SaveConfigFile(ctx, connect.NewRequest(&pb.SaveConfigFileRequest{
+		Workspace: ws,
+		Text:      "[sandbox]\nfiles_only_paths = [" + strconv.Quote(cliOnly) + "]\n",
+	}))
+	require.NoError(t, err)
+	listAfterCLIFO, err := w.ListExternalDirs(ctx, connect.NewRequest(&pb.ListExternalDirsRequest{Workspace: ws}))
+	require.NoError(t, err)
+	var cliItem *pb.ExternalDir
+	for _, d := range listAfterCLIFO.Msg.Dirs {
+		if d.Scope == pb.ExternalDirScope_EXTERNAL_DIR_SCOPE_CLI {
+			cliItem = d
+		}
+	}
+	require.NotNil(t, cliItem)
+	assert.False(t, *cliItem.IncludeContext)
+}
+
+func TestExternalContextBusyReopenAndSaveConfigWarnings(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("MODENV_PREFIX", "")
+
+	ws := t.TempDir()
+	ext := t.TempDir()
+	cfgDir := filepath.Join(home, ".blitz")
+	_, _, err := config.AddExternalDirWithContext(cfgDir, ws, ext, config.ModeReadOnly, true)
+	require.NoError(t, err)
+
+	s := New(func(ctx context.Context, dir string) (*engine.Workspace, error) {
+		cfg, err := config.LoadWorkspace(cfgDir, dir)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Tools.WorkspaceDir = dir
+		cfg.Session.StorageDir = t.TempDir()
+		cfg.Images.Dir = t.TempDir()
+		return engine.Open(ctx, cfg, engine.Options{Model: hangingLLM{}})
+	})
+	srv := httptest.NewServer(s.Handler())
+	t.Cleanup(func() { srv.Close(); s.Close() })
+
+	sessions := pb.NewSessionServiceClient(http.DefaultClient, srv.URL)
+	workspaces := pb.NewWorkspaceServiceClient(http.DefaultClient, srv.URL)
+	cfgCli := pb.NewConfigServiceClient(http.DefaultClient, srv.URL)
+	ctx := context.Background()
+
+	opened, err := sessions.OpenSession(ctx, connect.NewRequest(&pb.OpenSessionRequest{Workspace: ws}))
+	require.NoError(t, err)
+
+	turnCtx, cancelTurn := context.WithCancel(ctx)
+	turnDone := make(chan struct{})
+	go func() {
+		defer close(turnDone)
+		stream, serr := sessions.RunTurn(turnCtx, connect.NewRequest(&pb.RunTurnRequest{
+			Workspace: ws,
+			SessionId: opened.Msg.Session.Id,
+			Turn:      &pb.Turn{Text: "hold busy"},
+		}))
+		if serr == nil {
+			for stream.Receive() {
+			}
+			_ = stream.Close()
+		}
+	}()
+	t.Cleanup(func() { cancelTurn(); <-turnDone })
+
+	require.Eventually(t, func() bool {
+		openW, oerr := s.workspace(ctx, ws)
+		return oerr == nil && openW.ContextBusy()
+	}, 5*time.Second, 20*time.Millisecond)
+
+	// UpdateExternalDir on a busy workspace sets NeedsReopen=true without closing.
+	updBusy, err := workspaces.UpdateExternalDir(ctx, connect.NewRequest(&pb.UpdateExternalDirRequest{
+		Workspace:      ws,
+		Path:           ext,
+		Mode:           pb.ExternalDirMode_EXTERNAL_DIR_MODE_UNSPECIFIED,
+		IncludeContext: new(false),
+	}))
+	require.NoError(t, err)
+	assert.False(t, updBusy.Msg.Reopened)
+	assert.True(t, updBusy.Msg.NeedsReopen)
+
+	// ListExternalDirs surfaces NeedsReopen=true while workspace has diverged mounts/flags.
+	listBusy, err := workspaces.ListExternalDirs(ctx, connect.NewRequest(&pb.ListExternalDirsRequest{Workspace: ws}))
+	require.NoError(t, err)
+	assert.True(t, listBusy.Msg.NeedsReopen)
+
+	// SaveConfigFile toggling files_only_paths while busy reports busyProblems warning.
+	saveBusy, err := cfgCli.SaveConfigFile(ctx, connect.NewRequest(&pb.SaveConfigFileRequest{
+		Workspace: ws,
+		Text:      "[sandbox]\nread_only_paths = [" + strconv.Quote(ext) + "]\n",
+	}))
+	require.NoError(t, err)
+	assert.Contains(t, strings.Join(saveBusy.Msg.Change.Problems, "\n"), "reopening the workspace when idle")
+
+	cancelTurn()
+	<-turnDone
 }

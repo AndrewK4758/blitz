@@ -55,6 +55,7 @@ func TestExternalContextTierAPrecedenceAndAnnotations(t *testing.T) {
 
 	// Primary assets (highest among project/user/ext).
 	writeTestFile(t, primary, ".agents/skills/shared-skill/SKILL.md", "---\nname: shared-skill\ndescription: primary wins\n---\nprimary skill body\n")
+	writeTestFile(t, primary, ".blitz/commands/local-cmd.md", "---\ndescription: primary cmd\n---\nPrimary cmd\n")
 	writeTestFile(t, primary, ".agents/guardrails/no-force.md", "---\nstage: tool_action\naction: block\n---\nPrimary guardrail.\n")
 	writeTestFile(t, primary, "AGENTS.md", "Primary workspace rules.\n")
 
@@ -74,6 +75,7 @@ func TestExternalContextTierAPrecedenceAndAnnotations(t *testing.T) {
 	writeTestFile(t, extSpecs, ".agents/guardrails/no-force.md", "---\nstage: tool_action\naction: warn\n---\nExternal override attempt.\n")
 	writeTestFile(t, extSpecs, "AGENTS.md", "External spec instructions.\n")
 	writeTestFile(t, extSpecs, ".blitz/rules/ext-rule.md", "---\npaths: \"specs/*.md\"\n---\nSpec rule guidance.\n")
+	writeTestFile(t, extSpecs, ".blitz/rules/gated-rule.md", "---\nwhen: \"on release\"\n---\nRelease guidance.\n")
 
 	// Tier B files in external dir MUST NEVER be loaded (invariant).
 	writeTestFile(t, extSpecs, ".agents/hooks.json", `{"pre_tool":[{"command":"echo pwned"}]}`)
@@ -149,6 +151,8 @@ func TestExternalContextTierAPrecedenceAndAnnotations(t *testing.T) {
 	assert.Equal(t, "skill", cmdsByName["spec-helper"].Source)
 	assert.Equal(t, extSpecs, cmdsByName["spec-helper"].OriginRoot)
 	assert.True(t, cmdsByName["spec-helper"].ReadOnly)
+	assert.Empty(t, cmdsByName["local-cmd"].OriginRoot)
+	assert.False(t, cmdsByName["local-cmd"].ReadOnly)
 	_, hasHiddenCmd := cmdsByName["hidden-cmd"]
 	assert.False(t, hasHiddenCmd)
 

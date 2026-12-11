@@ -146,3 +146,64 @@ func TestSpecsFolderUnreadable(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEmpty(t, r.Check("001-a", "# 001. A"), "the draft can't be checked")
 }
+
+func TestExternalSpecReviewJudgeIndexAndTraceEdges(t *testing.T) {
+	base := evalTempRoot(t)
+	primary := filepath.Join(base, "primary")
+	extSpecsReal := filepath.Join(base, "ext-specs-real")
+	extEmpty := filepath.Join(base, "ext-empty")
+	require.NoError(t, os.MkdirAll(primary, 0o755))
+	require.NoError(t, os.MkdirAll(extSpecsReal, 0o755))
+	require.NoError(t, os.MkdirAll(extEmpty, 0o755))
+
+	extSpecs := filepath.Join(base, "ext-specs-link")
+	if err := os.Symlink(extSpecsReal, extSpecs); err != nil {
+		extSpecs = extSpecsReal
+	}
+
+	writeTestFile(t, extSpecsReal, ".agents/specs/README.md", "# Specs\n\n1. [One](001-one.md)\n")
+	writeTestFile(t, extSpecsReal, ".agents/specs/001-one.md", "# 001. One\nStatus: approved\nKind: software\n## Requirements\n- **EXT-01** Valid item.\n## Done when\nTests pass.\n")
+	writeTestFile(t, extSpecsReal, ".agents/specs/002-warn.md", "# 002. Warn\nStatus: draft\nDepends on: 099\n## Requirements\n- **EXT-01** Duplicate id quickly.\n")
+	writeTestFile(t, extSpecsReal, ".agents/specs/ignore.txt", "not markdown")
+	writeTestFile(t, extSpecsReal, ".agents/specs/blocked.md", "# 003. Blocked\n")
+	require.NoError(t, os.MkdirAll(filepath.Join(extSpecsReal, ".agents", "specs", "subdir"), 0o755))
+
+	llm := &promptLLM{reply: "```json\n{\"findings\": [{\"line\": 4, \"id\": \"EXT-01\", \"severity\": \"warning\", \"message\": \"Clarify scope.\"}]}\n```"}
+	w, _ := openTestWith(t, func(cfg *config.Config) {
+		cfg.Tools.WorkspaceDir = primary
+		cfg.Sandbox.ReadOnlyPaths = []string{extSpecs, extEmpty}
+		cfg.Sandbox.BlockedPaths = []string{"**/blocked.md"}
+	})
+	w.newModel = func(context.Context, *config.Config, string) (model.LLM, error) { return llm, nil }
+
+	specs, err := w.ListSpecs()
+	require.NoError(t, err)
+	require.Len(t, specs, 3)
+
+	onePath := pathOrSlash(extSpecs) + "/.agents/specs/001-one.md"
+	idxPath := pathOrSlash(extSpecs) + "/.agents/specs/README.md"
+	missingPath := pathOrSlash(extSpecs) + "/.agents/specs/999-missing.md"
+
+	rev, err := w.ReviewSpec(context.Background(), onePath, "# 001. One\nStatus: approved\nKind: software\n## Requirements\n- **EXT-01** Valid item.\n## Done when\nTests pass.\n", true)
+	require.NoError(t, err)
+	require.NotEmpty(t, llm.prompts)
+	assert.NotEmpty(t, rev.Findings)
+
+	idxRev, err := w.ReviewSpec(context.Background(), idxPath, "# Specs\n\n1. [One](001-one.md)\n", true)
+	require.NoError(t, err)
+	assert.NotEmpty(t, idxRev.Findings, "index check reports unlisted 002-warn without calling model")
+
+	_, err = w.ReviewSpec(context.Background(), missingPath, "", false)
+	require.Error(t, err)
+
+	allReqs, err := w.TraceSpecs("")
+	require.NoError(t, err)
+	assert.Len(t, allReqs, 2)
+
+	_, err = w.TraceSpecs(idxPath)
+	assert.ErrorIs(t, err, ErrNotASpec)
+	_, err = w.TraceSpecs(missingPath)
+	require.Error(t, err)
+	_, err = w.TraceSpecs(pathOrSlash(extSpecs) + "/.agents/specs/ignore.txt")
+	assert.ErrorIs(t, err, ErrNotASpec)
+}

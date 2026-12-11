@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -191,4 +192,77 @@ func TestExternalRulesMatchingAndStamp(t *testing.T) {
 	// Creating a new external rule file must invalidate Stamp via stored externalDirs.
 	write(t, filepath.Join(extDir, ".blitz", "rules", "new-rule.md"), "new external rule")
 	assert.NotEqual(t, s1, Stamp(primary, cfg, loaded))
+}
+
+func TestExternalMemoryImportsRulesAndStampEdges(t *testing.T) {
+	base := evalTempDir(t)
+	outside := filepath.Join(base, "outside.md")
+	write(t, outside, "outside root secret")
+
+	extDir := filepath.Join(base, "ext-edge")
+	write(t, filepath.Join(extDir, "docs", "abs.md"), "absolute in-root import")
+	require.NoError(t, os.MkdirAll(filepath.Join(extDir, "subdir"), 0o755))
+	// Chain d1 -> ... -> d7 exceeds maxImportDepth so d7 is never loaded.
+	for i := 1; i <= 7; i++ {
+		next := ""
+		if i < 7 {
+			next = " @d" + strconv.Itoa(i+1) + ".md"
+		}
+		write(t, filepath.Join(extDir, "d"+strconv.Itoa(i)+".md"), "depth-"+strconv.Itoa(i)+next)
+	}
+	absDoc := filepath.Join(extDir, "docs", "abs.md")
+	// Include duplicate @docs/abs.md to verify deduplication via seen map.
+	write(t, filepath.Join(extDir, "AGENTS.md"), "Load @"+absDoc+" @docs/abs.md @"+outside+" @subdir @missing.md @d1.md")
+
+	longRule := strings.Repeat("rule sentence. ", 4000)
+	write(t, filepath.Join(extDir, ".blitz", "rules", "01-bad-yaml.md"), "---\npaths: [\n---\nbad")
+	write(t, filepath.Join(extDir, ".blitz", "rules", "02-gated.md"), "---\nwhen: \"on build\"\n---\ngated rule")
+	write(t, filepath.Join(extDir, ".blitz", "rules", "03-disabled.md"), "---\nenabled: false\n---\ndisabled rule")
+	write(t, filepath.Join(extDir, ".blitz", "rules", "04-bad-glob.md"), "---\npaths: \"src/*.go\"\n---\n"+longRule)
+	write(t, filepath.Join(extDir, ".blitz", "rules", "05-blocked.md"), "---\npaths: \"src/*.go\"\n---\nblocked secret rule")
+	write(t, filepath.Join(extDir, ".blitz", "rules", "06-empty.md"), "---\npaths: \"src/*.go\"\n---\n   \n")
+
+	primary := filepath.Join(base, "primary")
+	require.NoError(t, os.MkdirAll(primary, 0o755))
+
+	cfg := config.MemoryConfig{
+		Enabled:  true,
+		Files:    []string{"AGENTS.md"},
+		RuleDirs: []string{".blitz/rules", "../escaped"},
+	}
+	missingExt := filepath.Join(base, "does-not-exist")
+	opts := Options{
+		RootPrimary: primary,
+		Blocked: func(abs string) bool {
+			return filepath.Base(abs) == "05-blocked.md"
+		},
+		ExternalDirs: []config.ExternalDirState{
+			{Dir: extDir},
+			{Dir: missingExt},
+		},
+	}
+	loaded := LoadAll(primary, cfg, opts)
+	rendered := Render(loaded.Docs)
+	assert.Contains(t, rendered, "absolute in-root import")
+	assert.Contains(t, rendered, "depth-5")
+	assert.NotContains(t, rendered, "depth-7")
+	assert.NotContains(t, rendered, "outside root secret")
+	assert.NotContains(t, rendered, "gated rule")
+	assert.NotContains(t, rendered, "disabled rule")
+	assert.NotContains(t, rendered, "blocked secret rule")
+	assert.NotEmpty(t, loaded.Problems)
+
+	require.Len(t, loaded.Rules, 1)
+	assert.Contains(t, loaded.Rules[0].Content, "(truncated)")
+	assert.False(t, loaded.Rules[0].Matches(outside))
+	assert.True(t, loaded.Rules[0].Matches(filepath.Join(extDir, "src", "app.go")))
+
+	s := Stamp(primary, cfg, loaded, opts)
+	assert.NotEmpty(t, s)
+
+	// LoadAll with empty primary derives RootPrimary and skips blank/duplicate external roots cleanly.
+	loadedNoPrimary := LoadAll("", config.MemoryConfig{Enabled: true, Files: []string{"AGENTS.md"}}, Options{
+		ExternalDirs: []config.ExternalDirState{{Dir: ""}, {Dir: extDir}, {Dir: extDir}},
+	})
+	assert.NotEmpty(t, loadedNoPrimary.Docs)
 }

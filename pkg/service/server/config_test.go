@@ -578,6 +578,9 @@ func TestConfigServiceAPIProvider(t *testing.T) {
 			{Name: "X-Api-Key", Value: config.TokenPlaceholder},
 			{Name: "X-Tenant", Value: "secret-tenant"},
 		},
+		ModelsHeaders: []*pb.ApiHeader{
+			{Name: "X-Models-Token", Value: "secret-models"},
+		},
 	}
 	_, err := cfg.SetProvider(ctx, connect.NewRequest(&pb.SetProviderRequest{Provider: "api", DefaultModel: "gpt-5", Api: settings}))
 	require.NoError(t, err)
@@ -590,6 +593,7 @@ func TestConfigServiceAPIProvider(t *testing.T) {
 	assert.Equal(t, "https://gateway.example.com", api.BaseUrl)
 	assert.Equal(t, "echo t", api.TokenScript)
 	require.Len(t, api.Headers, 2)
+	require.Len(t, api.ModelsHeaders, 1)
 	assert.Equal(t, config.TokenPlaceholder, api.Headers[0].Value, "the placeholder is shown")
 	assert.Equal(t, "", api.Headers[1].Value)
 	assert.True(t, api.Headers[1].HasValue)
@@ -631,6 +635,14 @@ func TestActivateProviderOverTheAPI(t *testing.T) {
 	assert.Equal(t, []string{"gemini-3.8-flash", "gemini-4-carbon"}, desc.Msg.MenuModels[0].Models)
 	_, err = cfg.SetProvider(ctx, connect.NewRequest(&pb.SetProviderRequest{KeepDefault: true}))
 	assert.Error(t, err, "a sign-in needs its provider")
+
+	// SetReadOnlyDefaults empty resets to inherit and invalid scope errors map to InvalidArgument.
+	_, err = cfg.SetReadOnlyDefaults(ctx, connect.NewRequest(&pb.SetReadOnlyDefaultsRequest{Value: ""}))
+	require.NoError(t, err)
+	_, err = cfg.SetReadOnlyDefaults(ctx, connect.NewRequest(&pb.SetReadOnlyDefaultsRequest{Workspace: "relative/ws", Value: "on"}))
+	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+	_, err = cfg.GetConfigFile(ctx, connect.NewRequest(&pb.GetConfigFileRequest{Workspace: "relative/ws"}))
+	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
 }
 
 // No error is no error; any other is the request's (INVALID_ARGUMENT).

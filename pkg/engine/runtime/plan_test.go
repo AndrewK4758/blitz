@@ -180,4 +180,12 @@ func TestAllowedToolsAliasesWorkflowToolsAndFallback(t *testing.T) {
 	ctx := context.Background()
 	_ = ctx
 	assert.Nil(t, allowedRefusal(st, "view_image", engNoReg.toolReg))
+	assert.False(t, engNoReg.HasActiveTasks())
+
+	// Live engine with real registry resolves unknown MCP patterns via allowedDisplayNames.
+	f := newEngineWith(t, fixtureOpts{})
+	mcpOnly := &runState{}
+	WithAllowedTools([]string{"mcp__unlisted__*"})(mcpOnly)
+	ref := allowedRefusal(mcpOnly, "read_file", f.eng.toolReg)
+	assert.Contains(t, ref["error"], "mcp__unlisted__*")
 }

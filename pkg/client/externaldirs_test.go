@@ -99,4 +99,25 @@ func TestExternalDirsClientHelpersAndRemote(t *testing.T) {
 	require.Len(t, ctxUpdated.Dirs, 1)
 	assert.Equal(t, config.ModeReadOnly, ctxUpdated.Dirs[0].Mode)
 	assert.True(t, ctxUpdated.Dirs[0].IncludeContext)
+
+	// Remote WithContext/WithOptions convenience wrappers and unreachable socket error propagation.
+	rCtxDir := t.TempDir()
+	rAdded, err := r.AddExternalDirWithContext(ctx, rCtxDir, config.ModeReadOnly, false)
+	require.NoError(t, err)
+	assert.NotEmpty(t, rAdded.Dirs)
+	rUpd, err := r.UpdateExternalDirWithOptions(ctx, rCtxDir, config.ModeReadWrite, &enableCtx)
+	require.NoError(t, err)
+	assert.NotEmpty(t, rUpd.Dirs)
+
+	deadSock := filepath.Join(t.TempDir(), "missing.sock")
+	_, err = ListExternalDirs(ctx, deadSock, ws)
+	require.Error(t, err)
+	_, err = AddExternalDir(ctx, deadSock, ws, ext, config.ModeReadOnly)
+	require.Error(t, err)
+	_, err = AddExternalDirWithContext(ctx, deadSock, ws, ext, config.ModeReadOnly, false)
+	require.Error(t, err)
+	_, err = UpdateExternalDir(ctx, deadSock, ws, ext, config.ModeReadWrite)
+	require.Error(t, err)
+	_, err = UpdateExternalDirWithOptions(ctx, deadSock, ws, ext, config.ModeReadWrite, &enableCtx)
+	require.Error(t, err)
 }

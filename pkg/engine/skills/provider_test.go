@@ -528,3 +528,32 @@ func TestExternalOriginsAndSetDirsPreservation(t *testing.T) {
 	_, gone := p.Get("spec-check")
 	assert.False(t, gone)
 }
+
+func TestExternalOriginsUpdatesVersionedByDirSkills(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	extDir := filepath.Join(base, "ext")
+	verDir := filepath.Join(extDir, ".agents", "skills", "ver@1.0.0")
+	require.NoError(t, os.MkdirAll(verDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(verDir, "SKILL.md"), []byte("---\nname: ver\ndescription: versioned\n---\nBody\n"), 0o644))
+
+	p, err := NewProvider()
+	require.NoError(t, err)
+	p.SetExternalOrigins([]ExternalOrigin{{Dir: extDir, Mode: "ro"}})
+	p.SetVersions(func(agent string) map[string]string {
+		if agent == "spec-worker" {
+			return map[string]string{"ver": verDir}
+		}
+		return nil
+	})
+	sRO, ok := p.GetFor("spec-worker", "ver")
+	require.True(t, ok)
+	assert.Equal(t, extDir, sRO.OriginRoot)
+	assert.Equal(t, "ro", sRO.Mode)
+
+	p.SetExternalOrigins([]ExternalOrigin{{Dir: extDir, Mode: "rw"}})
+	assert.Equal(t, "ro", sRO.Mode)
+	sRW, ok := p.GetFor("spec-worker", "ver")
+	require.True(t, ok)
+	assert.Equal(t, "rw", sRW.Mode)
+}

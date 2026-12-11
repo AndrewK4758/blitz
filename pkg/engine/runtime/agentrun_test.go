@@ -102,6 +102,7 @@ func TestPermissionModeFailClosedForExternalAndSymlinkAgents(t *testing.T) {
 		require.NoError(t, os.Remove(filepath.Join(f.cfg.Tools.WorkspaceDir, "made.txt")))
 		f.eng.SetProjectTrusted(false)
 		assert.False(t, f.eng.ProjectTrusted())
+		require.NoError(t, f.eng.Unpin(context.Background(), "ext-agent"))
 		require.NoError(t, f.eng.PinModel(context.Background(), "ext-agent", subFactory()))
 		_, err = f.eng.InvokeSubagent(ctx, "ext-agent", "make a file")
 		require.NoError(t, err)
@@ -146,5 +147,38 @@ func TestPermissionModeFailClosedForExternalAndSymlinkAgents(t *testing.T) {
 				assert.NoError(t, statErr, "trusted %s agent should apply accept-edits", kind)
 			})
 		}
+	})
+
+	t.Run("bypass without sandbox and removed agent fail closed", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+
+		userAgents := config.ExpandHome(config.UserAgentsDir)
+		require.NoError(t, os.MkdirAll(userAgents, 0o755))
+		subFactory := func() model.LLM { return NewMockLLM("sub", createCall, textContent("done")) }
+
+		f := newEngineWith(t, fixtureOpts{
+			cfg: func(cfg *config.Config) {
+				cfg.Blitz.AutoApprove, cfg.Blitz.PermissionMode = false, "default"
+				cfg.Sandbox.Shell = "off"
+			},
+			opts: []Option{
+				WithAgentModel("bypass-user", subFactory()),
+				WithAgentModel("vanished", subFactory()),
+			},
+		})
+		agentFile(t, f.eng, userAgents, "bypass-user", "permission_mode: bypass")
+		agentFile(t, f.eng, f.cfg.Tools.WorkspaceDir, "vanished", "permission_mode: accept-edits")
+		vanishedPath := filepath.Join(f.cfg.Tools.WorkspaceDir, "vanished.md")
+		require.NoError(t, os.Remove(vanishedPath))
+
+		ctx := context.WithValue(context.Background(), runStateKey{}, &runState{sessionID: "s", maxTurns: 10})
+		for _, name := range []string{"bypass-user", "vanished"} {
+			_, err := f.eng.InvokeSubagent(ctx, name, "try create")
+			require.NoError(t, err)
+		}
+		_, statErr := os.Stat(filepath.Join(f.cfg.Tools.WorkspaceDir, "made.txt"))
+		assert.Error(t, statErr, "both fail-closed paths must not loosen permissions")
 	})
 }

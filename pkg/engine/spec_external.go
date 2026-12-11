@@ -27,7 +27,15 @@ import (
 
 	"github.com/retail-cortex/blitz/pkg/api"
 	specdoc "github.com/retail-cortex/blitz/pkg/engine/specs"
+	"github.com/retail-cortex/blitz/pkg/engine/tools"
 )
+
+func (w *Workspace) toolsWorkspace() *tools.Workspace {
+	if w.tools == nil {
+		return nil
+	}
+	return w.tools.Workspace()
+}
 
 type specTarget struct {
 	external bool
@@ -49,8 +57,8 @@ func (w *Workspace) resolveSpecTarget(p string) (specTarget, error) {
 	if dirPart == specdoc.Dir {
 		return specTarget{external: false, file: file}, nil
 	}
-	if w.tools != nil && w.tools.Workspace() != nil {
-		for _, r := range w.tools.Workspace().ExternalContextRoots() {
+	if ws := w.toolsWorkspace(); ws != nil {
+		for _, r := range ws.ExternalContextRoots() {
 			if matchExternalSpecDir(dirPart, r.Dir) {
 				return specTarget{external: true, rootDir: r.Dir, file: file}, nil
 			}
@@ -60,19 +68,17 @@ func (w *Workspace) resolveSpecTarget(p string) (specTarget, error) {
 }
 
 func matchExternalSpecDir(dirPart, rootDir string) bool {
-	if rootDir == "" {
-		return false
-	}
-	candidates := []string{rootDir}
-	if real, err := filepath.EvalSymlinks(rootDir); err == nil && real != rootDir {
-		candidates = append(candidates, real)
-	}
-	for _, c := range candidates {
-		want := path.Join(filepath.ToSlash(filepath.Clean(c)), specdoc.Dir)
-		if dirPart == want {
-			return true
+	dirCands := []string{dirPart}
+	if dirPart != "" && dirPart != "." {
+		if realDir, err := filepath.EvalSymlinks(filepath.FromSlash(dirPart)); err == nil {
+			if realSlash := path.Clean(filepath.ToSlash(realDir)); realSlash != dirPart {
+				dirCands = append(dirCands, realSlash)
+			}
 		}
-		if (runtime.GOOS == "windows" || runtime.GOOS == "darwin") && strings.EqualFold(dirPart, want) {
+	}
+	want := path.Join(filepath.ToSlash(filepath.Clean(rootDir)), specdoc.Dir)
+	for _, dp := range dirCands {
+		if dp == want || ((runtime.GOOS == "windows" || runtime.GOOS == "darwin") && strings.EqualFold(dp, want)) {
 			return true
 		}
 	}
@@ -80,10 +86,10 @@ func matchExternalSpecDir(dirPart, rootDir string) bool {
 }
 
 func (w *Workspace) readExternalRootSpecs(rootDir string, edited map[string]string) ([]specdoc.Spec, map[string]string, bool) {
-	if w.tools == nil || w.tools.Workspace() == nil {
+	ws := w.toolsWorkspace()
+	if ws == nil {
 		return nil, nil, false
 	}
-	ws := w.tools.Workspace()
 	entries, err := ws.ReadDirInRoot(rootDir, filepath.FromSlash(specdoc.Dir))
 	if errors.Is(err, fs.ErrNotExist) || err != nil {
 		if len(edited) == 0 {
@@ -114,11 +120,12 @@ func (w *Workspace) readExternalRootSpecs(rootDir string, edited map[string]stri
 }
 
 func (w *Workspace) listExternalSpecs() []api.SpecSummary {
-	if w.tools == nil || w.tools.Workspace() == nil {
+	ws := w.toolsWorkspace()
+	if ws == nil {
 		return nil
 	}
 	var out []api.SpecSummary
-	for _, r := range w.tools.Workspace().ExternalContextRoots() {
+	for _, r := range ws.ExternalContextRoots() {
 		all, texts, ok := w.readExternalRootSpecs(r.Dir, nil)
 		if !ok || len(all) == 0 {
 			continue
@@ -161,9 +168,6 @@ func (w *Workspace) reviewExternalSpec(ctx context.Context, tgt specTarget, text
 	}
 	all, texts, _ := w.readExternalRootSpecs(tgt.rootDir, map[string]string{tgt.file: text})
 	i := slices.IndexFunc(all, func(s specdoc.Spec) bool { return s.File == tgt.file })
-	if i < 0 {
-		return api.SpecReview{}, fmt.Errorf("%w: %s", ErrNotASpec, tgt.file)
-	}
 	s := all[i]
 	out := api.SpecReview{Findings: specFindings(s, all, texts)}
 	if !judge || strings.EqualFold(tgt.file, specdoc.Index) {
@@ -192,11 +196,12 @@ func (w *Workspace) traceExternalSpec(tgt specTarget) ([]api.SpecRequirement, er
 }
 
 func (w *Workspace) traceAllExternalSpecs() []api.SpecRequirement {
-	if w.tools == nil || w.tools.Workspace() == nil {
+	ws := w.toolsWorkspace()
+	if ws == nil {
 		return nil
 	}
 	var out []api.SpecRequirement
-	for _, r := range w.tools.Workspace().ExternalContextRoots() {
+	for _, r := range ws.ExternalContextRoots() {
 		all, _, ok := w.readExternalRootSpecs(r.Dir, nil)
 		if !ok {
 			continue

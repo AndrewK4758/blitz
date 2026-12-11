@@ -18,7 +18,6 @@ import (
 	"maps"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 
 	"github.com/retail-cortex/blitz/pkg/config"
@@ -31,9 +30,6 @@ func (w *Workspace) externalDirStatesFrom(cfg *config.Config, ws *tools.Workspac
 	var live []config.ExternalDirState
 	if ws != nil {
 		live = ws.ExternalDirStates()
-	}
-	if cfg == nil {
-		return live
 	}
 	entries := config.ResolveExternalContext(cfg)
 	if len(entries) == 0 {
@@ -95,9 +91,6 @@ func externalSkillOrigins(states []config.ExternalDirState) []skills.ExternalOri
 // agentSearchDirs orders agent discovery directories so later entries win:
 // [OrgAvailable, External[N-1..0], User, Plugins, Primary, OrgRequired].
 func agentSearchDirs(cfg *config.Config, states []config.ExternalDirState) []string {
-	if cfg == nil {
-		return nil
-	}
 	var middle []string
 	for i := len(states) - 1; i >= 0; i-- {
 		if !states[i].FilesOnly && states[i].Dir != "" {
@@ -115,9 +108,6 @@ func agentSearchDirs(cfg *config.Config, states []config.ExternalDirState) []str
 // skillSearchDirs orders skill discovery directories so later entries win:
 // [OrgAvailable, External[N-1..0], User, Plugins, Primary, OrgRequired].
 func skillSearchDirs(cfg *config.Config, basePaths, pluginPaths []string, states []config.ExternalDirState) []string {
-	if cfg == nil {
-		return nil
-	}
 	var extDirs, userDirs, primaryDirs []string
 	for i := len(states) - 1; i >= 0; i-- {
 		if states[i].FilesOnly || states[i].Dir == "" {
@@ -180,9 +170,6 @@ func (w *Workspace) memoryOptions() memory.Options {
 }
 
 func (w *Workspace) externalCapabilitiesSummary(states []config.ExternalDirState) map[string]config.ExternalCapabilitiesSummary {
-	if len(states) == 0 {
-		return nil
-	}
 	type extEntry struct {
 		state config.ExternalDirState
 		key   string
@@ -361,9 +348,4 @@ func pathUnderRoot(root, cand string) bool {
 	}
 	r, err := filepath.Rel(a, b)
 	return err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator)) && !filepath.IsAbs(r)
-}
-
-// cloneStrings is a small convenience for retaining cfg slice snapshots.
-func cloneStrings(in []string) []string {
-	return slices.Clone(in)
 }

@@ -151,3 +151,79 @@ func TestExternalMountsVsDirsEqualityAndSummary(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, winPaths, gotFO)
 }
+
+func TestExternalDirsContextValidationAndMergeEdges(t *testing.T) {
+	isolateConfigEnv(t)
+	cfgDir := evalDir(t, t.TempDir())
+	ws := evalDir(t, t.TempDir())
+	cliDir := evalDir(t, t.TempDir())
+	globalRO := evalDir(t, t.TempDir())
+
+	// MergeFilesOnlyPaths skips blanks and deduplicates canonical keys.
+	merged := MergeFilesOnlyPaths(ws, []string{" ", cliDir}, []string{cliDir, ws + string(filepath.Separator) + "sub"})
+	assert.Len(t, merged, 2)
+
+	// ScopeFilesOnlyPaths error paths: no settings dir, and corrupt TOML.
+	t.Run("no_settings_dir", func(t *testing.T) {
+		t.Setenv("MODENV_PREFIX", "")
+		t.Setenv("HOME", "")
+		t.Setenv("USERPROFILE", "")
+		_, _, err := ScopeFilesOnlyPaths("", "")
+		require.Error(t, err)
+	})
+	require.NoError(t, os.MkdirAll(ConfigDir(cfgDir), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(ConfigDir(cfgDir), ".env.toml"), []byte("[sandbox\nbroken"), 0o600))
+	_, _, err := ScopeFilesOnlyPaths(cfgDir, "")
+	require.Error(t, err)
+
+	// Valid global RO + files_only setup for update/resolve/error validation.
+	gTOML := fmt.Sprintf("[sandbox]\nread_only_paths = %s\nfiles_only_paths = %s\n", tomlList([]string{globalRO}), tomlList([]string{globalRO}))
+	require.NoError(t, os.WriteFile(filepath.Join(ConfigDir(cfgDir), ".env.toml"), []byte(gTOML), 0o600))
+	wsExt := evalDir(t, t.TempDir())
+	_, _, err = AddExternalDirWithContext(cfgDir, ws, wsExt, ModeReadWrite, true)
+	require.NoError(t, err)
+
+	assert.Nil(t, ResolveExternalContext(nil))
+	cfg, err := LoadWorkspace(cfgDir, ws)
+	require.NoError(t, err)
+	cfg.Tools.WorkspaceDir = ws
+	// CLI dir appears in both AllowedPaths and ReadOnlyPaths -> RO wins and ScopeCLI applies.
+	cfg.Sandbox.AllowedPaths = append(cfg.Sandbox.AllowedPaths, cliDir)
+	cfg.Sandbox.ReadOnlyPaths = append(cfg.Sandbox.ReadOnlyPaths, cliDir, "")
+	resolved := ResolveExternalContext(cfg)
+	var cliEntry ExternalDirEntry
+	for _, e := range resolved {
+		if e.Path == cliDir {
+			cliEntry = e
+		}
+	}
+	assert.Equal(t, ModeReadOnly, cliEntry.Mode)
+	assert.Equal(t, ScopeCLI, cliEntry.Scope)
+
+	// Validation & error guards on AddExternalDirWithContext and UpdateExternalDirWithOptions.
+	_, _, err = AddExternalDirWithContext(cfgDir, "relative/ws", wsExt, ModeReadOnly, true)
+	require.ErrorIs(t, err, ErrInvalidExternalDir)
+	_, _, err = AddExternalDirWithContext(cfgDir, ws, globalRO, ModeReadOnly, true)
+	require.ErrorIs(t, err, ErrExternalDirExists)
+
+	optTrue := true
+	_, _, err = UpdateExternalDirWithOptions(cfgDir, ws, " ", ExternalDirUpdate{IncludeContext: &optTrue})
+	require.ErrorIs(t, err, ErrInvalidExternalDir)
+	_, _, err = UpdateExternalDirWithOptions(cfgDir, "relative/ws", wsExt, ExternalDirUpdate{IncludeContext: &optTrue})
+	require.ErrorIs(t, err, ErrInvalidExternalDir)
+	_, _, err = UpdateExternalDirWithOptions(cfgDir, ws, cliDir, ExternalDirUpdate{IncludeContext: &optTrue})
+	require.ErrorIs(t, err, ErrExternalDirNotFound)
+	_, _, err = UpdateExternalDirWithOptions(cfgDir, ws, globalRO, ExternalDirUpdate{Mode: ModeReadWrite})
+	require.ErrorIs(t, err, ErrExternalDirGlobalReadOnly)
+	_, _, err = UpdateExternalDirWithOptions(cfgDir, ws, wsExt, ExternalDirUpdate{Mode: ExternalDirMode("bogus")})
+	require.ErrorIs(t, err, ErrInvalidExternalDir)
+
+	// Workspace dir shadowed by global files_only_paths cannot re-enable IncludeContext.
+	wsInGlobalFO := evalDir(t, t.TempDir())
+	_, _, err = AddExternalDirWithContext(cfgDir, ws, wsInGlobalFO, ModeReadOnly, false)
+	require.NoError(t, err)
+	gWithWsFO := fmt.Sprintf("[sandbox]\nread_only_paths = %s\nfiles_only_paths = %s\n", tomlList([]string{globalRO}), tomlList([]string{globalRO, wsInGlobalFO}))
+	require.NoError(t, os.WriteFile(filepath.Join(ConfigDir(cfgDir), ".env.toml"), []byte(gWithWsFO), 0o600))
+	_, _, err = UpdateExternalDirWithOptions(cfgDir, ws, wsInGlobalFO, ExternalDirUpdate{IncludeContext: &optTrue})
+	require.ErrorIs(t, err, ErrExternalDirGlobalReadOnly)
+}

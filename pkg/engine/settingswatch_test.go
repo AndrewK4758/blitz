@@ -181,3 +181,28 @@ func TestSettingsChangesChannelAndBrokenFiles(t *testing.T) {
 	var nilWatch *settingsWatch
 	nilWatch.close() // a workspace that never started watching
 }
+
+func TestSettingsWatchReloadsExternalContext(t *testing.T) {
+	base := evalTempRoot(t)
+	home := filepath.Join(base, "home")
+	primary := filepath.Join(base, "primary")
+	extDir := filepath.Join(base, "ext-watch")
+	require.NoError(t, os.MkdirAll(primary, 0o755))
+	writeTestFile(t, extDir, ".agents/agents/watched-agent.md", "---\nname: watched-agent\ndescription: watched\n---\nWatched\n")
+
+	cfgDir := filepath.Join(home, ".blitz")
+	_, _, err := config.AddExternalDirWithContext(cfgDir, primary, extDir, config.ModeReadOnly, true)
+	require.NoError(t, err)
+
+	w, _ := openWorkspaceInDir(t, home, primary, nil, Options{})
+	_, has := w.agents.Get("watched-agent")
+	require.True(t, has)
+
+	optOut := false
+	_, _, err = config.UpdateExternalDirWithOptions(cfgDir, primary, extDir, config.ExternalDirUpdate{IncludeContext: &optOut})
+	require.NoError(t, err)
+
+	w.reloadRules()
+	_, hasAfter := w.agents.Get("watched-agent")
+	assert.False(t, hasAfter, "reloadRules must reload external context when files_only_paths changes")
+}

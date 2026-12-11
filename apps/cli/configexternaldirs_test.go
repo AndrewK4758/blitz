@@ -184,4 +184,29 @@ func TestCLIExternalDirsOnlineService(t *testing.T) {
 			require.Error(t, err)
 		}
 	}
+
+	// Online add --mode rw --files-only and JSON output paths.
+	out, err = runBlitz(t, "-d", ws, "config", "external-dirs", "add", "--mode", "rw", "--files-only", ext)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "files-only")
+	out, err = runBlitz(t, "-d", ws, "config", "external-dirs", "list", "--json")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, `"include_context": false`)
+
+	_, err = runBlitz(t, "-d", ws, "config", "external-dirs", "set-context", filepath.Join(t.TempDir(), "unknown"), "false")
+	require.Error(t, err)
+
+	// Dead socket errors propagate cleanly across all online external-dirs subcommands.
+	deadSock := filepath.Join(t.TempDir(), "dead.sock")
+	externalDirsSocket = func(_ *globalFlags) (string, bool) { return deadSock, true }
+	for _, args := range [][]string{
+		{"list"},
+		{"add", ext},
+		{"set-mode", ext, "ro"},
+		{"set-context", ext, "false"},
+		{"remove", ext},
+	} {
+		_, err = runBlitz(t, append([]string{"-d", ws, "config", "external-dirs"}, args...)...)
+		require.Error(t, err)
+	}
 }

@@ -156,7 +156,7 @@ func (s *Server) mutateExternalDir(
 				needsReopen = true
 			}
 		default:
-			reopened, needsReopen = s.reopenAfterExternalDirChange(ws, wasOpen)
+			reopened, needsReopen = s.reopenAfterExternalDirChange(ws)
 		}
 	}
 	s.logExternalDirAudit(ctx, ws, action, canonTarget, mode, reopened, needsReopen, openAudit, nil)
@@ -172,10 +172,7 @@ func (s *Server) mutateExternalDir(
 	}, nil
 }
 
-func (s *Server) reopenAfterExternalDirChange(ws string, wasOpen bool) (reopened, needsReopen bool) {
-	if !wasOpen {
-		return false, false
-	}
+func (s *Server) reopenAfterExternalDirChange(ws string) (reopened, needsReopen bool) {
 	if err := s.closeWorkspace(ws); err != nil {
 		return false, true
 	}
