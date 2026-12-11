@@ -639,34 +639,85 @@ func TestExternalSkillConfinementAndRefresh(t *testing.T) {
 	// references from both scanBundle metadata and ReadScript / ScriptPath.
 	bundleDir := filepath.Join(skillsRoot, "bundle-skill")
 	require.NoError(t, os.MkdirAll(filepath.Join(bundleDir, "references", ".git"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(bundleDir, "references", "blocked-dir"), 0o755))
 	require.NoError(t, os.MkdirAll(filepath.Join(bundleDir, "scripts"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(bundleDir, "scenarios"), 0o755))
 	writeMD(bundleDir, "bundle-skill", "Has references")
+	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, ".env"), []byte("ROOT_SECRET=1\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "references", "ok.md"), []byte("safe ref\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "references", "secret.md"), []byte("blocked secret\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "references", "blocked-dir", "note.md"), []byte("under blocked dir\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "references", ".env"), []byte("TOKEN=hidden\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "references", ".git", "config"), []byte("gitcfg\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "scripts", "run.sh"), []byte("#!/bin/sh\necho ok\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "scripts", "secret.sh"), []byte("#!/bin/sh\necho nope\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "scenarios", "ok.md"), []byte("---\nprompt: run ok\n---\nExpect ok.\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "scenarios", "secret.md"), []byte("---\nprompt: leak\n---\nBlocked.\n"), 0o644))
+	_ = os.Symlink(filepath.Join(outside, "ext-skill", "SKILL.md"), filepath.Join(bundleDir, "scenarios", "escape.md"))
 	_ = os.Symlink(filepath.Join(outside, "ext-skill", "SKILL.md"), filepath.Join(bundleDir, "references", "escape.md"))
+
+	tsDir := filepath.Join(skillsRoot, "ts-declared-skill")
+	require.NoError(t, os.MkdirAll(filepath.Join(tsDir, "scripts"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(tsDir, "references", ".git"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(tsDir, "SKILL.md"), []byte("---\nname: ts-declared-skill\ndescription: TS skill\nscripts:\n  - name: safe\n    language: typescript\n    relative_path: scripts/safe.ts\n  - name: blocked_ts\n    language: typescript\n    relative_path: scripts/secret.ts\n  - name: hidden_env\n    language: typescript\n    relative_path: references/.env\n  - name: git_ts\n    language: typescript\n    relative_path: references/.git/evil.ts\n---\nBody\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(tsDir, "scripts", "safe.ts"), []byte("console.log('ok');\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(tsDir, "scripts", "secret.ts"), []byte("console.log('bad');\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(tsDir, "references", ".env"), []byte("console.log('env');\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(tsDir, "references", ".git", "evil.ts"), []byte("console.log('git');\n"), 0o644))
 
 	p3, err := NewProvider()
 	require.NoError(t, err)
 	p3.SetExternalOrigins([]ExternalOrigin{{Dir: extDir, Mode: "ro"}})
 	p3.SetBlocked(func(target string) bool {
 		baseName := filepath.Base(target)
-		return baseName == "secret.md" || baseName == ".env" || baseName == "secret.sh"
+		return baseName == "secret.md" || baseName == ".env" || baseName == "secret.sh" || baseName == "secret.ts" || baseName == "blocked-dir"
 	})
 	require.NoError(t, p3.DiscoverExternal([]string{skillsRoot}))
 	bs, ok := p3.Get("bundle-skill")
 	require.True(t, ok)
 	assert.Equal(t, []string{"references/ok.md"}, bs.References)
+	assert.Equal(t, []string{"references/ok.md"}, bs.Resources)
 	assert.Len(t, bs.Scripts, 1)
 	assert.Equal(t, "run", bs.Scripts[0].Name)
 	data, err := bs.ReadScript("references/ok.md")
 	require.NoError(t, err)
 	assert.Equal(t, "safe ref\n", string(data))
-	for _, forbidden := range []string{"references/secret.md", "references/.env", "references/.git/config", "references/escape.md", "scripts/secret.sh"} {
+	for _, forbidden := range []string{".env", "references/secret.md", "references/blocked-dir/note.md", "references/.env", "references/.git/config", "references/escape.md", "scripts/secret.sh", "references", "../outside"} {
 		_, rerr := bs.ReadScript(forbidden)
 		assert.Error(t, rerr, "ReadScript must block %s", forbidden)
 	}
+
+	hashBefore, err := bs.ContentHash()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, ".env"), []byte("ROOT_SECRET=changed\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "references", "blocked-dir", "note.md"), []byte("changed blocked\n"), 0o644))
+	hashAfter, err := bs.ContentHash()
+	require.NoError(t, err)
+	assert.Equal(t, hashBefore, hashAfter, "ContentHash must ignore blocked files and directories")
+
+	copyDest := filepath.Join(base, "copied-bundle")
+	require.NoError(t, bs.CopyTo(copyDest))
+	_, err = os.Stat(filepath.Join(copyDest, "SKILL.md"))
+	assert.NoError(t, err)
+	_, err = os.Stat(filepath.Join(copyDest, "references", "ok.md"))
+	assert.NoError(t, err)
+	for _, excluded := range []string{".env", "env", "references/secret.md", "references/blocked-dir/note.md", "references/.env", "references/.git/config", "scripts/secret.sh"} {
+		_, serr := os.Stat(filepath.Join(copyDest, filepath.FromSlash(excluded)))
+		assert.Error(t, serr, "CopyTo must exclude %s", excluded)
+	}
+
+	tsSkill, ok := p3.Get("ts-declared-skill")
+	require.True(t, ok)
+	pol := config.DefaultConfig().Skills.Policy
+	ev := Evaluate(tsSkill, pol)
+	require.Len(t, ev.Scripts, 4)
+	assert.True(t, ev.Scripts[0].Allowed, "unblocked scripts/safe.ts should be allowed")
+	for _, idx := range []int{1, 2, 3} {
+		assert.False(t, ev.Scripts[idx].Allowed, "blocked frontmatter script %s must be denied", ev.Scripts[idx].Name)
+	}
+
+	scens := Scenarios(bs)
+	require.Len(t, scens, 1)
+	assert.Equal(t, "ok", scens[0].Name)
+	assert.Empty(t, Scenarios(tsSkill), "confined skill without scenarios directory returns empty")
 }

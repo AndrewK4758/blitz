@@ -194,11 +194,15 @@ func (p *Provider) SetExternalOrigins(origins []ExternalOrigin) {
 			continue
 		}
 		origin, mode := matchExternalOrigin(p.origins, s.hostDir)
-		if origin == s.OriginRoot && mode == s.Mode {
+		if origin == s.OriginRoot && mode == s.Mode && (origin == "" || s.confined) {
 			continue
 		}
 		cp := *s
 		cp.OriginRoot, cp.Mode = origin, mode
+		if origin != "" {
+			cp.confined, cp.extRoot, cp.extReal, cp.blocked = true, origin, origin, p.blocked
+			cp.scanBundle()
+		}
 		p.skills[name] = &cp
 	}
 	for dir, s := range p.byDir {
@@ -206,11 +210,15 @@ func (p *Provider) SetExternalOrigins(origins []ExternalOrigin) {
 			continue
 		}
 		origin, mode := matchExternalOrigin(p.origins, s.hostDir)
-		if origin == s.OriginRoot && mode == s.Mode {
+		if origin == s.OriginRoot && mode == s.Mode && (origin == "" || s.confined) {
 			continue
 		}
 		cp := *s
 		cp.OriginRoot, cp.Mode = origin, mode
+		if origin != "" {
+			cp.confined, cp.extRoot, cp.extReal, cp.blocked = true, origin, origin, p.blocked
+			cp.scanBundle()
+		}
 		p.byDir[dir] = &cp
 	}
 }
@@ -552,6 +560,7 @@ func (p *Provider) versionOf(agent, name string) (*Skill, bool) {
 	p.mu.RLock()
 	versions := p.versions
 	origins := slices.Clone(p.origins)
+	blocked := p.blocked
 	p.mu.RUnlock()
 	if versions == nil || agent == "" {
 		return nil, false
@@ -571,6 +580,10 @@ func (p *Provider) versionOf(agent, name string) (*Skill, bool) {
 		s = nil // the provider's own, then
 	} else {
 		s.OriginRoot, s.Mode = matchExternalOrigin(origins, s.hostDir)
+		if s.OriginRoot != "" {
+			s.confined, s.extRoot, s.extReal, s.blocked = true, s.OriginRoot, s.OriginRoot, blocked
+			s.scanBundle()
+		}
 	}
 	p.mu.Lock()
 	if p.byDir == nil {

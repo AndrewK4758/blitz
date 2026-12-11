@@ -73,7 +73,35 @@ func Scenarios(s *Skill) []Scenario {
 	if s == nil || s.hostDir == "" {
 		return nil
 	}
-	return LoadScenarios(filepath.Join(s.hostDir, ScenariosDir))
+	if !s.confined {
+		return LoadScenarios(filepath.Join(s.hostDir, ScenariosDir))
+	}
+	if s.isBlockedBundlePath(ScenariosDir) {
+		return nil
+	}
+	dir := filepath.Join(s.hostDir, ScenariosDir)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var out []Scenario
+	for _, e := range entries {
+		if e.IsDir() || !e.Type().IsRegular() || !strings.HasSuffix(e.Name(), ".md") {
+			continue
+		}
+		rel := ScenariosDir + "/" + e.Name()
+		if s.isBlockedBundlePath(rel) {
+			continue
+		}
+		data, err := s.ReadScript(rel)
+		if err != nil {
+			continue
+		}
+		sc := parseScenario(Scenario{Name: strings.TrimSuffix(e.Name(), ".md"), Path: filepath.Join(dir, e.Name())}, data)
+		out = append(out, sc)
+	}
+	slices.SortFunc(out, func(a, b Scenario) int { return strings.Compare(a.Name, b.Name) })
+	return out
 }
 
 // LoadScenarios reads dir's *.md, by name; one that can't be read or run

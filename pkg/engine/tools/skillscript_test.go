@@ -578,3 +578,104 @@ func TestBuiltinLanguageSkillsAuditEndToEnd(t *testing.T) {
 		})
 	}
 }
+
+func TestExternalTypeScriptSkillConfinement(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	wsDir := filepath.Join(base, "ws")
+	extDir := filepath.Join(base, "ext")
+	skillDir := filepath.Join(extDir, ".agents", "skills", "ts-ext")
+	require.NoError(t, os.MkdirAll(wsDir, 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(skillDir, "scripts"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(skillDir, "references", ".git"), 0o755))
+
+	write := func(p, body string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(p, []byte(body), 0o644))
+	}
+	write(filepath.Join(skillDir, "SKILL.md"), `---
+name: ts-ext
+description: External TS skill
+scripts:
+  - name: check
+    language: typescript
+    relative_path: scripts/check.ts
+  - name: blocked_ts
+    language: typescript
+    relative_path: scripts/secret.ts
+  - name: hidden_env
+    language: typescript
+    relative_path: references/.env
+  - name: git_ts
+    language: typescript
+    relative_path: references/.git/evil.ts
+---
+Check SKILL_DIR.
+`)
+	write(filepath.Join(skillDir, ".env"), "ROOT_SECRET=1\n")
+	write(filepath.Join(skillDir, "references", "ok.md"), "SAFE_OK\n")
+	write(filepath.Join(skillDir, "references", "secret.md"), "SECRET_FILE\n")
+	write(filepath.Join(skillDir, "references", ".env"), "console.log('LEAKED_ENV');\n")
+	write(filepath.Join(skillDir, "references", ".git", "config"), "GIT_CONFIG\n")
+	write(filepath.Join(skillDir, "references", ".git", "evil.ts"), "console.log('LEAKED_GIT');\n")
+	write(filepath.Join(skillDir, "scripts", "secret.ts"), "console.log('LEAKED_SECRET');\n")
+	write(filepath.Join(skillDir, "scripts", "check.ts"), `import fs from 'node:fs';
+import path from 'node:path';
+const root = process.env.SKILL_DIR || '';
+const checks = ['references/ok.md', '.env', 'env', 'references/secret.md', 'references/.env', 'references/.git/config', 'scripts/secret.ts'];
+console.log(JSON.stringify(Object.fromEntries(checks.map((p) => [p, fs.existsSync(path.join(root, p))]))));
+`)
+
+	// Unconfined local skill with a missing relative_path exercises copyScript's ScriptPath error branch.
+	localSkillDir := filepath.Join(wsDir, ".agents", "skills", "local-missing")
+	require.NoError(t, os.MkdirAll(localSkillDir, 0o755))
+	write(filepath.Join(localSkillDir, "SKILL.md"), "---\nname: local-missing\ndescription: Missing TS\nscripts:\n  - name: ghost\n    language: typescript\n    relative_path: scripts/missing.ts\n---\nBody\n")
+
+	ws, err := OpenWorkspace(WorkspaceOptions{
+		Dir:           wsDir,
+		ReadOnlyPaths: []string{extDir},
+		BlockedPaths:  []string{"**/secret.md", "**/secret.ts"},
+		HiddenPaths:   []string{"**/.env"},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { ws.Close() })
+
+	prov, err := skills.NewProvider()
+	require.NoError(t, err)
+	prov.SetExternalOrigins([]skills.ExternalOrigin{{Dir: extDir, Mode: "ro"}})
+	prov.SetBlocked(func(p string) bool {
+		_, blocked := ws.KeptFromModel(p)
+		return blocked
+	})
+	require.NoError(t, prov.DiscoverExternal([]string{
+		filepath.Join(extDir, ".agents", "skills"),
+		filepath.Join(wsDir, ".agents", "skills"),
+	}))
+
+	hooks, _ := approverHooks(true)
+	pol := config.DefaultConfig().Skills.Policy
+	runner := NewSkillScripts(prov, pol, ws, hooks, nil,
+		ScriptBoxConfig{Mode: os.Getenv("BLITZ_PYENV_SANDBOX"), Blocked: ws.Blocked(), StateDir: t.TempDir()})
+
+	for _, name := range []string{"blocked_ts", "hidden_env", "git_ts"} {
+		out := runner.Run(context.Background(), RunSkillScriptInput{Skill: "ts-ext", Script: name})
+		assert.NotEmpty(t, out.Error, "blocked script %s must fail closed", name)
+	}
+
+	if _, err := SystemNode(); err != nil {
+		t.Skipf("node not available: %v", err)
+	}
+	missOut := runner.Run(context.Background(), RunSkillScriptInput{Skill: "local-missing", Script: "ghost"})
+	assert.NotEmpty(t, missOut.Error, "missing TS script must fail in copyScript")
+
+	okOut := runner.Run(context.Background(), RunSkillScriptInput{Skill: "ts-ext", Script: "check"})
+	if okOut.Error != "" && strings.Contains(okOut.Error, "sandbox") {
+		t.Skipf("script sandbox unavailable in test environment: %s", okOut.Error)
+	}
+	require.Empty(t, okOut.Error, "%+v", okOut)
+	assert.Equal(t, 0, okOut.ExitCode)
+	assert.Contains(t, okOut.Stdout, `"references/ok.md":true`)
+	for _, excluded := range []string{".env", "env", "references/secret.md", "references/.env", "references/.git/config", "scripts/secret.ts"} {
+		assert.Contains(t, okOut.Stdout, `"`+excluded+`":false`, "SKILL_DIR must exclude %s (stdout=%s)", excluded, okOut.Stdout)
+	}
+}

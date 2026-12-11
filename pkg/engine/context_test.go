@@ -374,15 +374,18 @@ func TestConcurrentReloadVsLocaleModelsPermissionsRaceFree(t *testing.T) {
 
 func TestExternalSkillReadSkillFileConfinement(t *testing.T) {
 	extDir := evalTempRoot(t)
-	writeTestFile(t, extDir, ".agents/skills/ref-skill/SKILL.md", "---\nname: ref-skill\ndescription: External skill with references\n---\nUse references carefully.\n")
+	writeTestFile(t, extDir, ".agents/skills/ref-skill/SKILL.md", "---\nname: ref-skill\ndescription: External skill with references\nscripts:\n  - name: blocked_ts\n    language: typescript\n    relative_path: scripts/secret.ts\n  - name: git_ts\n    language: typescript\n    relative_path: references/.git/evil.ts\n---\nUse references carefully.\n")
+	writeTestFile(t, extDir, ".agents/skills/ref-skill/.env", "ROOT_ENV=HIDDEN\n")
 	writeTestFile(t, extDir, ".agents/skills/ref-skill/references/ok.md", "SAFE_REFERENCE_CONTENT\n")
 	writeTestFile(t, extDir, ".agents/skills/ref-skill/references/secret.md", "BLOCKED_SECRET_CONTENT\n")
 	writeTestFile(t, extDir, ".agents/skills/ref-skill/references/.env", "API_KEY=HIDDEN_ENV\n")
 	writeTestFile(t, extDir, ".agents/skills/ref-skill/references/.git/config", "[core]\n\trepositoryformatversion = 0\n")
+	writeTestFile(t, extDir, ".agents/skills/ref-skill/references/.git/evil.ts", "console.log('git');\n")
+	writeTestFile(t, extDir, ".agents/skills/ref-skill/scripts/secret.ts", "console.log('secret');\n")
 
 	w, _ := openTestWith(t, func(c *config.Config) {
 		c.Sandbox.ReadOnlyPaths = []string{extDir}
-		c.Sandbox.BlockedPaths = append(c.Sandbox.BlockedPaths, "**/secret.md")
+		c.Sandbox.BlockedPaths = append(c.Sandbox.BlockedPaths, "**/secret.md", "**/secret.ts")
 	},
 		toolCall("read_skill_file", map[string]any{"skill_name": "ref-skill", "path": "references/ok.md"}),
 		toolCall("read_skill_file", map[string]any{"skill_name": "ref-skill", "path": "references/secret.md"}),
@@ -409,5 +412,23 @@ func TestExternalSkillReadSkillFileConfinement(t *testing.T) {
 	for _, blockedRes := range results[1:] {
 		assert.Empty(t, blockedRes.Result["content"])
 		assert.NotEmpty(t, blockedRes.Result["error"], "restricted external skill file must fail closed")
+	}
+
+	// CopySkill must not leak restricted external skill bundle files into primary workspace.
+	_, probs, err := w.CopySkill("ref-skill", "copied-ref-skill")
+	require.NoError(t, err)
+	assert.Empty(t, probs)
+	copiedDir := filepath.Join(w.ProjectSkillsDir(), "copied-ref-skill")
+	_, err = os.Stat(filepath.Join(copiedDir, "references", "ok.md"))
+	assert.NoError(t, err)
+	for _, excluded := range []string{".env", "env", "references/secret.md", "references/.env", "references/.git/config", "scripts/secret.ts"} {
+		_, serr := os.Stat(filepath.Join(copiedDir, filepath.FromSlash(excluded)))
+		assert.Error(t, serr, "CopySkill must not copy %s", excluded)
+	}
+
+	// Frontmatter-declared blocked/git TS scripts must be rejected by SkillScripts.Run.
+	for _, name := range []string{"blocked_ts", "git_ts"} {
+		res := w.Tools().SkillScripts().Run(context.Background(), tools.RunSkillScriptInput{Skill: "ref-skill", Script: name})
+		assert.NotEmpty(t, res.Error, "blocked external script %s must fail closed", name)
 	}
 }

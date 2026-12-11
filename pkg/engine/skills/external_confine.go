@@ -147,11 +147,21 @@ func walkConfinedSkillFiles(extRoot, extReal, subRel string, blocked func(string
 	})
 }
 
+func (s *Skill) bundleRel(fsPath string) string {
+	if s == nil || s.root == "" || s.root == "." {
+		return strings.TrimPrefix(fsPath, "./")
+	}
+	if fsPath == s.root {
+		return "."
+	}
+	return strings.TrimPrefix(strings.TrimPrefix(fsPath, s.root), "/")
+}
+
 func (s *Skill) isConfinedGitDir(fsPath string) bool {
 	if s == nil || !s.confined {
 		return false
 	}
-	rel := strings.TrimPrefix(strings.TrimPrefix(fsPath, s.root), "/")
+	rel := s.bundleRel(fsPath)
 	return strings.EqualFold(path.Base(fsPath), ".git") || config.HasGitPathComponent(rel)
 }
 
@@ -159,14 +169,8 @@ func (s *Skill) isBlockedBundlePath(rel string) bool {
 	if s == nil || !s.confined || s.hostDir == "" {
 		return false
 	}
-	if strings.Contains(rel, "\\") || path.IsAbs(rel) {
-		return true
-	}
-	cleanRel := path.Clean(strings.TrimSpace(rel))
-	if cleanRel == "." || cleanRel == ".." || strings.HasPrefix(cleanRel, "../") {
-		return true
-	}
-	if config.HasGitPathComponent(cleanRel) {
+	cleanRel := path.Clean(rel)
+	if strings.Contains(rel, "\\") || path.IsAbs(rel) || cleanRel == "." || cleanRel == ".." || strings.HasPrefix(cleanRel, "../") || config.HasGitPathComponent(cleanRel) {
 		return true
 	}
 	abs := filepath.Join(s.hostDir, filepath.FromSlash(cleanRel))
@@ -209,10 +213,6 @@ func (s *Skill) pathTreeBlocked(target, stopRoot string) bool {
 		}
 		if s.blocked(dir) {
 			return true
-		}
-		next := filepath.Dir(dir)
-		if next == dir {
-			break
 		}
 	}
 	return false

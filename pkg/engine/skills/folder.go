@@ -89,6 +89,9 @@ func (s *Skill) scanBundle() {
 			if s.isConfinedGitDir(p) {
 				return fs.SkipDir
 			}
+			if p != refs && s.isBlockedBundlePath(ReferencesDir+"/"+strings.TrimPrefix(p, refs+"/")) {
+				return fs.SkipDir
+			}
 			return nil
 		}
 		if !d.Type().IsRegular() {

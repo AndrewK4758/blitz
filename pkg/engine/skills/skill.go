@@ -347,9 +347,9 @@ func (s *Skill) ContentHash() (string, error) {
 		if err != nil {
 			return err
 		}
-		rel := strings.TrimPrefix(strings.TrimPrefix(p, s.root), "/")
+		rel := s.bundleRel(p)
 		if d.IsDir() {
-			if s.isConfinedGitDir(p) {
+			if s.isConfinedGitDir(p) || (rel != "." && s.isBlockedBundlePath(rel)) {
 				return fs.SkipDir
 			}
 			return nil
@@ -385,6 +385,30 @@ func (s *Skill) ContentHash() (string, error) {
 // HostDir is the skill's directory on disk, or "" for built-in skills.
 func (s *Skill) HostDir() string { return s.hostDir }
 
+func (s *Skill) openBundleFile(rel string) (*os.Root, string, error) {
+	if !inBundle(rel) {
+		return nil, "", fmt.Errorf("%w: %q is outside the skill's directory", ErrBadPath, rel)
+	}
+	if s.isBlockedBundlePath(rel) {
+		return nil, "", fmt.Errorf("%w: %q is blocked", ErrBadPath, rel)
+	}
+	root, err := os.OpenRoot(s.hostDir)
+	if err != nil {
+		return nil, "", err
+	}
+	relOS := filepath.FromSlash(path.Clean(rel))
+	info, err := root.Stat(relOS)
+	if err != nil {
+		root.Close()
+		return nil, "", err
+	}
+	if !info.Mode().IsRegular() {
+		root.Close()
+		return nil, "", fmt.Errorf("%w: %q isn't a regular file", ErrBadPath, rel)
+	}
+	return root, relOS, nil
+}
+
 // ScriptPath returns the host path of a script shipped in the skill's
 // directory (relative_path), checked through os.Root so neither ".." nor a
 // symbolic link can lead outside the directory. Built-in skills have no
@@ -393,24 +417,11 @@ func (s *Skill) ScriptPath(rel string) (string, error) {
 	if s.hostDir == "" {
 		return "", errors.New("built-in skill: its files aren't on disk")
 	}
-	if !inBundle(rel) {
-		return "", fmt.Errorf("%w: %q is outside the skill's directory", ErrBadPath, rel)
-	}
-	if s.isBlockedBundlePath(rel) {
-		return "", fmt.Errorf("%w: %q is blocked", ErrBadPath, rel)
-	}
-	root, err := os.OpenRoot(s.hostDir)
+	root, _, err := s.openBundleFile(rel)
 	if err != nil {
 		return "", err
 	}
-	defer root.Close()
-	info, err := root.Stat(filepath.FromSlash(path.Clean(rel)))
-	if err != nil {
-		return "", err
-	}
-	if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("%w: %q isn't a regular file", ErrBadPath, rel)
-	}
+	root.Close()
 	return filepath.Join(s.hostDir, filepath.FromSlash(rel)), nil
 }
 
@@ -418,11 +429,12 @@ func (s *Skill) ScriptPath(rel string) (string, error) {
 // from its directory, or from the embedded files of a built-in skill.
 func (s *Skill) ReadScript(rel string) ([]byte, error) {
 	if s.hostDir != "" {
-		p, err := s.ScriptPath(rel)
+		root, relOS, err := s.openBundleFile(rel)
 		if err != nil {
 			return nil, err
 		}
-		return os.ReadFile(p)
+		defer root.Close()
+		return root.ReadFile(relOS)
 	}
 	if s.fsys == nil || !inBundle(rel) {
 		return nil, fmt.Errorf("%w: %q isn't in the skill", ErrBadPath, rel)
@@ -431,24 +443,48 @@ func (s *Skill) ReadScript(rel string) ([]byte, error) {
 }
 
 // CopyTo writes the skill's files into dir (for built-in skills, whose
-// files are embedded). Symbolic links are skipped.
+// files are embedded). Symbolic links are skipped, and confined external
+// skills exclude .git, blocked_paths, hidden_paths, and escaping paths.
 func (s *Skill) CopyTo(dir string) error {
 	if s.fsys == nil {
 		return errors.New("skill has no files")
+	}
+	var hostRoot *os.Root
+	if s.confined && s.hostDir != "" {
+		var err error
+		hostRoot, err = os.OpenRoot(s.hostDir)
+		if err != nil {
+			return err
+		}
+		defer hostRoot.Close()
 	}
 	return fs.WalkDir(s.fsys, s.root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		rel := strings.TrimPrefix(strings.TrimPrefix(p, s.root), "/")
-		target := filepath.Join(dir, filepath.FromSlash(rel))
-		switch {
-		case d.IsDir():
-			return os.MkdirAll(target, 0o700)
-		case !d.Type().IsRegular():
+		rel := s.bundleRel(p)
+		if d.IsDir() {
+			if rel == "." {
+				return os.MkdirAll(dir, 0o700)
+			}
+			if s.isConfinedGitDir(p) || s.isBlockedBundlePath(rel) {
+				return fs.SkipDir
+			}
+			return os.MkdirAll(filepath.Join(dir, filepath.FromSlash(rel)), 0o700)
+		}
+		if !d.Type().IsRegular() {
 			return nil
 		}
-		b, err := fs.ReadFile(s.fsys, p)
+		if rel != "SKILL.md" && s.isBlockedBundlePath(rel) {
+			return nil
+		}
+		target := filepath.Join(dir, filepath.FromSlash(rel))
+		var b []byte
+		if hostRoot != nil {
+			b, err = hostRoot.ReadFile(filepath.FromSlash(rel))
+		} else {
+			b, err = fs.ReadFile(s.fsys, p)
+		}
 		if err != nil {
 			return err
 		}

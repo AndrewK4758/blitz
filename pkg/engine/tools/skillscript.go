@@ -21,6 +21,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	stdpath "path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -444,7 +445,7 @@ func (s *SkillScripts) runBuiltin(ctx context.Context, ev skills.Evaluation, ver
 // can import its neighbours), else a temporary copy.
 func materializeScript(skill *skills.Skill, sc skills.ScriptDefinition) (path, dir string, cleanup func(), err error) {
 	cleanup = func() {}
-	if sc.RelativePath != "" && skill.HostDir() != "" {
+	if sc.RelativePath != "" && skill.HostDir() != "" && skill.OriginRoot == "" {
 		path, err = skill.ScriptPath(sc.RelativePath)
 		return path, skill.HostDir(), cleanup, err
 	}
@@ -466,8 +467,11 @@ func copyScript(skill *skills.Skill, sc skills.ScriptDefinition, prepare func(di
 		path = filepath.Join(tmp, sc.Name+inlineExt[sc.Language])
 		err = os.WriteFile(path, []byte(sc.InlineCode), 0o600)
 	case sc.RelativePath != "":
+		if _, err = skill.ReadScript(sc.RelativePath); err != nil {
+			break
+		}
 		if err = skill.CopyTo(tmp); err == nil {
-			path = filepath.Join(tmp, filepath.FromSlash(sc.RelativePath))
+			path = filepath.Join(tmp, filepath.FromSlash(stdpath.Clean(sc.RelativePath)))
 		}
 	default:
 		err = errors.New("the script has no source")
