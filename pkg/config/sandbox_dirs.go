@@ -63,16 +63,18 @@ var (
 
 // ExternalDirEntry describes an effective external directory entry across scopes.
 type ExternalDirEntry struct {
-	Path    string
-	RawPath string
-	Mode    ExternalDirMode
-	Scope   ExternalDirScope
+	Path           string
+	RawPath        string
+	Mode           ExternalDirMode
+	Scope          ExternalDirScope
+	IncludeContext bool
 }
 
-// ExternalDirState pairs a canonical root directory with its writability mode.
+// ExternalDirState pairs a canonical root directory with its writability and context mode.
 type ExternalDirState struct {
-	Dir      string
-	Writable bool
+	Dir       string
+	Writable  bool
+	FilesOnly bool
 }
 
 // CanonicalSandboxPath normalizes rawPath relative to workspace after expanding ~
@@ -362,9 +364,17 @@ func EffectiveExternalDirs(prefixDir, workspace string) ([]ExternalDirEntry, err
 	if err != nil {
 		return nil, err
 	}
-	var wAllowed, wRO []string
+	gFilesOnly, _, err := ScopeFilesOnlyPaths(prefixDir, "")
+	if err != nil {
+		return nil, err
+	}
+	var wAllowed, wRO, wFilesOnly []string
 	if strings.TrimSpace(workspace) != "" {
 		wAllowed, wRO, _, err = ScopeSandboxPaths(prefixDir, workspace)
+		if err != nil {
+			return nil, err
+		}
+		wFilesOnly, _, err = ScopeFilesOnlyPaths(prefixDir, workspace)
 		if err != nil {
 			return nil, err
 		}
@@ -381,6 +391,12 @@ func EffectiveExternalDirs(prefixDir, workspace string) ([]ExternalDirEntry, err
 			wsKeys[k] = true
 		}
 	}
+	filesOnlyKeys := map[string]bool{}
+	for _, p := range append(slices.Clone(gFilesOnly), wFilesOnly...) {
+		if k := CanonicalSandboxKey(workspace, p); k != "" {
+			filesOnlyKeys[k] = true
+		}
+	}
 
 	mergedAllowed, mergedRO := MergeSandboxPaths(workspace, gAllowed, gRO, wAllowed, wRO)
 	var out []ExternalDirEntry
@@ -392,7 +408,13 @@ func EffectiveExternalDirs(prefixDir, workspace string) ([]ExternalDirEntry, err
 			if globalKeys[k] && !wsKeys[k] {
 				scope = ScopeGlobal
 			}
-			out = append(out, ExternalDirEntry{Path: canon, RawPath: raw, Mode: mode, Scope: scope})
+			out = append(out, ExternalDirEntry{
+				Path:           canon,
+				RawPath:        raw,
+				Mode:           mode,
+				Scope:          scope,
+				IncludeContext: !filesOnlyKeys[k],
+			})
 		}
 	}
 	appendList(mergedAllowed, ModeReadWrite)
@@ -400,7 +422,7 @@ func EffectiveExternalDirs(prefixDir, workspace string) ([]ExternalDirEntry, err
 	return out, nil
 }
 
-// SnapshotExternalDirs captures canonical (Dir, Writable) tuples for workspace
+// SnapshotExternalDirs captures canonical (Dir, Writable, FilesOnly) tuples for workspace
 // from persisted global + workspace settings.
 func SnapshotExternalDirs(prefixDir, workspace string) ([]ExternalDirState, error) {
 	entries, err := EffectiveExternalDirs(prefixDir, workspace)
@@ -414,14 +436,34 @@ func SnapshotExternalDirs(prefixDir, workspace string) ([]ExternalDirState, erro
 func StatesFromEntries(entries []ExternalDirEntry) []ExternalDirState {
 	out := make([]ExternalDirState, 0, len(entries))
 	for _, e := range entries {
-		out = append(out, ExternalDirState{Dir: e.Path, Writable: e.Mode == ModeReadWrite})
+		out = append(out, ExternalDirState{
+			Dir:       e.Path,
+			Writable:  e.Mode == ModeReadWrite,
+			FilesOnly: !e.IncludeContext,
+		})
 	}
 	return normalizeExternalDirStates(out)
 }
 
 // ExternalDirsEqual reports whether two sets of external root tuples match
-// regardless of ordering or case sensitivity on case-insensitive filesystems.
+// across directory path, writability mode, and files-only context opt-out.
 func ExternalDirsEqual(a, b []ExternalDirState) bool {
+	na := normalizeExternalDirStates(a)
+	nb := normalizeExternalDirStates(b)
+	if len(na) != len(nb) {
+		return false
+	}
+	for i := range na {
+		if !sameSandboxPath(na[i].Dir, nb[i].Dir) || na[i].Writable != nb[i].Writable || na[i].FilesOnly != nb[i].FilesOnly {
+			return false
+		}
+	}
+	return true
+}
+
+// ExternalMountsEqual reports whether two sets of external root tuples match
+// across directory path and writability mode, ignoring files-only context flags.
+func ExternalMountsEqual(a, b []ExternalDirState) bool {
 	na := normalizeExternalDirStates(a)
 	nb := normalizeExternalDirStates(b)
 	if len(na) != len(nb) {
@@ -447,11 +489,15 @@ func normalizeExternalDirStates(in []ExternalDirState) []ExternalDirState {
 			k = strings.ToLower(k)
 		}
 		if cur, ok := byKey[k]; ok {
-			// Read-only wins if both appear.
-			byKey[k] = ExternalDirState{Dir: cur.Dir, Writable: cur.Writable && s.Writable}
+			// Read-only and files-only win if duplicates appear.
+			byKey[k] = ExternalDirState{
+				Dir:       cur.Dir,
+				Writable:  cur.Writable && s.Writable,
+				FilesOnly: cur.FilesOnly || s.FilesOnly,
+			}
 			continue
 		}
-		byKey[k] = ExternalDirState{Dir: clean, Writable: s.Writable}
+		byKey[k] = ExternalDirState{Dir: clean, Writable: s.Writable, FilesOnly: s.FilesOnly}
 	}
 	out := make([]ExternalDirState, 0, len(byKey))
 	for _, v := range byKey {
@@ -470,18 +516,5 @@ func normalizeExternalDirStates(in []ExternalDirState) []ExternalDirState {
 // FormatExternalDirsInstructions renders active external directories as bounded
 // system-instruction XML when any external root is configured.
 func FormatExternalDirsInstructions(dirs []ExternalDirState) string {
-	if len(dirs) == 0 {
-		return ""
-	}
-	var b strings.Builder
-	b.WriteString("<external-directories>\n")
-	for _, d := range dirs {
-		mode := ModeReadOnly
-		if d.Writable {
-			mode = ModeReadWrite
-		}
-		fmt.Fprintf(&b, "<directory path=%q mode=%q />\n", d.Dir, string(mode))
-	}
-	b.WriteString("</external-directories>")
-	return b.String()
+	return FormatExternalDirsSummary(dirs, nil)
 }

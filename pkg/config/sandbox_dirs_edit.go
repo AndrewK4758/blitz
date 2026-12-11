@@ -20,114 +20,20 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-
-	"github.com/BurntSushi/toml"
 )
 
 // AddExternalDir validates rawPath and adds it under mode to workspace's .env.toml.
 func AddExternalDir(prefixDir, workspace, rawPath string, mode ExternalDirMode) (path, canonical string, err error) {
-	if strings.TrimSpace(workspace) == "" || !filepath.IsAbs(ExpandHome(workspace)) {
-		return "", "", fmt.Errorf("%w: workspace path must be absolute", ErrInvalidExternalDir)
-	}
-	canonical, err = ValidateExternalDir(prefixDir, workspace, rawPath, mode)
-	if err != nil {
-		return "", "", err
-	}
-	gAllowed, gRO, _, err := ScopeSandboxPaths(prefixDir, "")
-	if err != nil {
-		return "", "", err
-	}
-	globalKeys := sandboxKeySet(workspace, gAllowed, gRO)
-
-	wsDir := WorkspaceSettingsDir(prefixDir, workspace)
-	var opErr error
-	var wantAllowed, wantRO []string
-	path, err = editConfigFile(wsDir,
-		func(doc string) string {
-			allowed, ro := decodeDocSandboxPaths(doc)
-			wsKeys := sandboxKeySet(workspace, allowed, ro)
-			k := CanonicalSandboxKey(workspace, canonical)
-			if globalKeys[k] || wsKeys[k] {
-				opErr = fmt.Errorf("%w: %s", ErrExternalDirExists, canonical)
-				return doc
-			}
-			if mode == ModeReadWrite {
-				allowed = append(allowed, canonical)
-			} else {
-				ro = append(ro, canonical)
-			}
-			wantAllowed, wantRO = allowed, ro
-			return applySandboxListsTOML(doc, allowed, ro)
-		},
-		func(check map[string]any) error {
-			if opErr != nil {
-				return opErr
-			}
-			return verifySandboxLists(check, wantAllowed, wantRO)
-		})
-	if err != nil {
-		return path, "", err
-	}
-	return path, canonical, nil
+	return AddExternalDirWithContext(prefixDir, workspace, rawPath, mode, true)
 }
 
 // UpdateExternalDir moves an existing workspace-scoped directory between
 // ModeReadOnly and ModeReadWrite. Global-only entries are rejected.
 func UpdateExternalDir(prefixDir, workspace, rawPath string, mode ExternalDirMode) (path, canonical string, err error) {
-	if strings.TrimSpace(workspace) == "" || !filepath.IsAbs(ExpandHome(workspace)) {
-		return "", "", fmt.Errorf("%w: workspace path must be absolute", ErrInvalidExternalDir)
-	}
-	canonical, err = ValidateExternalDir(prefixDir, workspace, rawPath, mode)
-	if err != nil {
+	if _, err := ValidateExternalDir(prefixDir, workspace, rawPath, mode); err != nil {
 		return "", "", err
 	}
-	gAllowed, gRO, _, err := ScopeSandboxPaths(prefixDir, "")
-	if err != nil {
-		return "", "", err
-	}
-	globalKeys := sandboxKeySet(workspace, gAllowed, gRO)
-	globalROKeys := sandboxKeySet(workspace, gRO)
-
-	wsDir := WorkspaceSettingsDir(prefixDir, workspace)
-	var opErr error
-	var wantAllowed, wantRO []string
-	path, err = editConfigFile(wsDir,
-		func(doc string) string {
-			allowed, ro := decodeDocSandboxPaths(doc)
-			wsKeys := sandboxKeySet(workspace, allowed, ro)
-			k := CanonicalSandboxKey(workspace, canonical)
-			if !wsKeys[k] {
-				if globalKeys[k] {
-					opErr = fmt.Errorf("%w: %s", ErrExternalDirGlobalReadOnly, canonical)
-				} else {
-					opErr = fmt.Errorf("%w: %s", ErrExternalDirNotFound, canonical)
-				}
-				return doc
-			}
-			if mode == ModeReadWrite && globalROKeys[k] {
-				opErr = fmt.Errorf("%w: %s", ErrExternalDirGlobalReadOnly, canonical)
-				return doc
-			}
-			allowed = filterSandboxKey(workspace, allowed, k)
-			ro = filterSandboxKey(workspace, ro, k)
-			if mode == ModeReadWrite {
-				allowed = append(allowed, canonical)
-			} else {
-				ro = append(ro, canonical)
-			}
-			wantAllowed, wantRO = allowed, ro
-			return applySandboxListsTOML(doc, allowed, ro)
-		},
-		func(check map[string]any) error {
-			if opErr != nil {
-				return opErr
-			}
-			return verifySandboxLists(check, wantAllowed, wantRO)
-		})
-	if err != nil {
-		return path, "", err
-	}
-	return path, canonical, nil
+	return UpdateExternalDirWithOptions(prefixDir, workspace, rawPath, ExternalDirUpdate{Mode: mode})
 }
 
 // RemoveExternalDir removes rawPath (even if the folder no longer exists on
@@ -149,10 +55,11 @@ func RemoveExternalDir(prefixDir, workspace, rawPath string) (path, canonical st
 
 	wsDir := WorkspaceSettingsDir(prefixDir, workspace)
 	var opErr error
-	var wantAllowed, wantRO []string
+	var wantAllowed, wantRO, wantFilesOnly []string
+	var updateFilesOnly bool
 	path, err = editConfigFile(wsDir,
 		func(doc string) string {
-			allowed, ro := decodeDocSandboxPaths(doc)
+			allowed, ro, filesOnly := decodeDocSandboxConfigLists(doc)
 			k := CanonicalSandboxKey(workspace, trimmed)
 			newAllowed := filterSandboxEntry(workspace, allowed, trimmed, k)
 			newRO := filterSandboxEntry(workspace, ro, trimmed, k)
@@ -164,30 +71,31 @@ func RemoveExternalDir(prefixDir, workspace, rawPath string) (path, canonical st
 				}
 				return doc
 			}
-			wantAllowed, wantRO = newAllowed, newRO
-			return applySandboxListsTOML(doc, newAllowed, newRO)
+			newFilesOnly := filterSandboxEntry(workspace, filesOnly, trimmed, k)
+			wantAllowed, wantRO, wantFilesOnly = newAllowed, newRO, newFilesOnly
+			updateFilesOnly = len(newFilesOnly) != len(filesOnly)
+			doc = applySandboxListsTOML(doc, newAllowed, newRO)
+			if updateFilesOnly {
+				doc = applySandboxFilesOnlyTOML(doc, newFilesOnly)
+			}
+			return doc
 		},
 		func(check map[string]any) error {
 			if opErr != nil {
 				return opErr
 			}
-			return verifySandboxLists(check, wantAllowed, wantRO)
+			if err := verifySandboxLists(check, wantAllowed, wantRO); err != nil {
+				return err
+			}
+			if updateFilesOnly {
+				return verifySandboxFilesOnly(check, wantFilesOnly)
+			}
+			return nil
 		})
 	if err != nil {
 		return path, "", err
 	}
 	return path, canonical, nil
-}
-
-func decodeDocSandboxPaths(doc string) (allowed, ro []string) {
-	var f struct {
-		Sandbox struct {
-			AllowedPaths  []string `toml:"allowed_paths"`
-			ReadOnlyPaths []string `toml:"read_only_paths"`
-		} `toml:"sandbox"`
-	}
-	_, _ = toml.Decode(doc, &f)
-	return f.Sandbox.AllowedPaths, f.Sandbox.ReadOnlyPaths
 }
 
 func sandboxKeySet(workspace string, lists ...[]string) map[string]bool {

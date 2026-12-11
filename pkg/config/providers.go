@@ -109,14 +109,14 @@ func overlay(cfg *Config, prefixDir, workspace string) error {
 	// organization Blitz connects to isn't a workspace's to say.
 	global, globalMCP, globalSandbox, enterprise := cfg.Permissions, cfg.MCP, cfg.Sandbox, cfg.Enterprise
 	cfg.Permissions, cfg.MCP = PermissionsConfig{}, MCPConfig{}
-	cfg.Sandbox.AllowedPaths, cfg.Sandbox.ReadOnlyPaths = nil, nil
+	cfg.Sandbox.AllowedPaths, cfg.Sandbox.ReadOnlyPaths, cfg.Sandbox.FilesOnlyPaths = nil, nil, nil
 	defer func() { cfg.Enterprise = enterprise }()
 	md, err := decodeSettings(path, cfg)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 	case err != nil:
 		cfg.Permissions, cfg.MCP = global, globalMCP
-		cfg.Sandbox.AllowedPaths, cfg.Sandbox.ReadOnlyPaths = globalSandbox.AllowedPaths, globalSandbox.ReadOnlyPaths
+		cfg.Sandbox.AllowedPaths, cfg.Sandbox.ReadOnlyPaths, cfg.Sandbox.FilesOnlyPaths = globalSandbox.AllowedPaths, globalSandbox.ReadOnlyPaths, globalSandbox.FilesOnlyPaths
 		return fmt.Errorf("the workspace's settings: %w", err)
 	default:
 		cfg.Warnings = append(cfg.Warnings, unknownSettings(path, md)...)
@@ -130,6 +130,11 @@ func overlay(cfg *Config, prefixDir, workspace string) error {
 		workspace,
 		globalSandbox.AllowedPaths, globalSandbox.ReadOnlyPaths,
 		cfg.Sandbox.AllowedPaths, cfg.Sandbox.ReadOnlyPaths,
+	)
+	cfg.Sandbox.FilesOnlyPaths = MergeFilesOnlyPaths(
+		workspace,
+		globalSandbox.FilesOnlyPaths,
+		cfg.Sandbox.FilesOnlyPaths,
 	)
 	return nil
 }

@@ -880,6 +880,11 @@ type SandboxConfig struct {
 	// read. Workspace settings add to global ReadOnlyPaths and take
 	// precedence over AllowedPaths on canonical overlap.
 	ReadOnlyPaths []string `toml:"read_only_paths"`
+	// FilesOnlyPaths lists external directory paths whose file and sandbox
+	// mounts remain active while automatic Tier A context import (skills,
+	// agents, commands, memory, rules, workflows, guardrails, and specs) is
+	// opted out.
+	FilesOnlyPaths []string `toml:"files_only_paths"`
 	// BlockedPaths (globs) are never read or written, by file tools or, in the
 	// OS sandbox, by commands: the secret stores by default.
 	BlockedPaths []string `toml:"blocked_paths"`

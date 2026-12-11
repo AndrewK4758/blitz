@@ -193,8 +193,8 @@ func TestExternalDirCRUDLifecycle(t *testing.T) {
 	entries, err := EffectiveExternalDirs(cfgDir, ws)
 	require.NoError(t, err)
 	assert.Equal(t, []ExternalDirEntry{
-		{Path: localDir, RawPath: localDir, Mode: ModeReadWrite, Scope: ScopeWorkspace},
-		{Path: globalRO, RawPath: globalRO, Mode: ModeReadOnly, Scope: ScopeGlobal},
+		{Path: localDir, RawPath: localDir, Mode: ModeReadWrite, Scope: ScopeWorkspace, IncludeContext: true},
+		{Path: globalRO, RawPath: globalRO, Mode: ModeReadOnly, Scope: ScopeGlobal, IncludeContext: true},
 	}, entries)
 
 	// Removing a directory that was deleted from disk still succeeds.
@@ -423,8 +423,8 @@ read_only_paths = [
 	entries, err := EffectiveExternalDirs(cfgDir, ws)
 	require.NoError(t, err)
 	assert.Equal(t, []ExternalDirEntry{
-		{Path: dirC, RawPath: dirC, Mode: ModeReadWrite, Scope: ScopeWorkspace},
-		{Path: dirB, RawPath: dirB, Mode: ModeReadWrite, Scope: ScopeWorkspace},
+		{Path: dirC, RawPath: dirC, Mode: ModeReadWrite, Scope: ScopeWorkspace, IncludeContext: true},
+		{Path: dirB, RawPath: dirB, Mode: ModeReadWrite, Scope: ScopeWorkspace, IncludeContext: true},
 	}, entries)
 
 	// Removing remaining entries cleans up multi-line arrays without corrupting unrelated keys.
