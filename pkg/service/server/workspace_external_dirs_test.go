@@ -398,8 +398,12 @@ func TestExternalContextLiveReloadExternalAgentsSkillsSpecsAndTrust(t *testing.T
 	extReal, err := filepath.EvalSymlinks(extDir)
 	require.NoError(t, err)
 
-	writeSrvFile(t, extDir, ".agents/skills/ext-check/SKILL.md", "---\nname: ext-check\ndescription: check script\nscripts:\n  - name: check\n    language: python\n    relative_path: scripts/check.py\n---\nRun check.\n")
+	writeSrvFile(t, extDir, ".agents/skills/ext-check/SKILL.md", "---\nname: ext-check\ndescription: check script\nscripts:\n  - name: check\n    language: python\n    relative_path: scripts/check.py\n  - name: hidden_env\n    language: python\n    relative_path: .env\n---\nRun check.\n")
 	writeSrvFile(t, extDir, ".agents/skills/ext-check/scripts/check.py", "print(\"ok\")\n")
+	writeSrvFile(t, extDir, ".agents/skills/ext-check/.env", "API_TOKEN=secret\n")
+	writeSrvFile(t, extDir, ".agents/skills/ext-check/.git/config", "[core]\n\trepositoryformatversion = 0\n")
+	writeSrvFile(t, extDir, ".agents/skills/.git/hidden-skill/SKILL.md", "---\nname: hidden-skill\ndescription: git skill\nscripts:\n  - name: bad\n    language: python\n    relative_path: scripts/bad.py\n---\nHidden.\n")
+	writeSrvFile(t, extDir, ".agents/skills/.git/hidden-skill/scripts/bad.py", "print('bad')\n")
 	writeSrvFile(t, extDir, ".agents/agents/ext-reviewer.md", "---\nname: ext-reviewer\ndescription: reviewer\ntools: [read_file]\n---\nReview carefully.\n")
 	writeSrvFile(t, extDir, ".blitz/commands/ext-cmd.md", "---\ndescription: ext command\n---\nDo work $ARGUMENTS\n")
 	writeSrvFile(t, extDir, ".agents/specs/001-ext.md", "# 001 External\n\nStatus: draft\n\n- EXT-1 Requirement.\n\nDone when tested.\n")
@@ -500,7 +504,21 @@ func TestExternalContextLiveReloadExternalAgentsSkillsSpecsAndTrust(t *testing.T
 	assert.Equal(t, connect.CodeFailedPrecondition, connect.CodeOf(err))
 	assert.Equal(t, "READ_ONLY", reasonOf(err))
 
-	// TrustSkillScripts refreshes live open workspace SK-108 policy without reopening.
+	// GetSkillReview & TrustSkillScripts compute confined ContentHash (ignoring .env/.git),
+	// exclude blocked scripts, fail closed on .git external skills, and refresh live SK-108 policy.
+	revRes, err := cfgCli.GetSkillReview(ctx, connect.NewRequest(&pb.GetSkillReviewRequest{Dir: extSkill.Dir}))
+	require.NoError(t, err)
+	require.NotNil(t, revRes.Msg.Review)
+	assert.Equal(t, extSkill.Hash, revRes.Msg.Review.Hash)
+	require.Len(t, revRes.Msg.Review.Scripts, 1, "blocked .env frontmatter script must be omitted from SkillReview")
+	assert.Equal(t, "check", revRes.Msg.Review.Scripts[0].Name)
+
+	_, err = cfgCli.GetSkillReview(ctx, connect.NewRequest(&pb.GetSkillReviewRequest{
+		Dir: filepath.Join(extDir, ".agents", "skills", ".git", "hidden-skill"),
+	}))
+	require.Error(t, err)
+	assert.Equal(t, "SKILL_NOT_FOUND", reasonOf(err))
+
 	_, err = cfgCli.TrustSkillScripts(ctx, connect.NewRequest(&pb.TrustSkillScriptsRequest{
 		Dir:  extSkill.Dir,
 		Hash: extSkill.Hash,

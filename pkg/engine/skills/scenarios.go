@@ -79,11 +79,16 @@ func Scenarios(s *Skill) []Scenario {
 	if s.isBlockedBundlePath(ScenariosDir) {
 		return nil
 	}
-	dir := filepath.Join(s.hostDir, ScenariosDir)
-	entries, err := os.ReadDir(dir)
+	root, err := os.OpenRoot(s.hostDir)
 	if err != nil {
 		return nil
 	}
+	defer root.Close()
+	entries, err := fs.ReadDir(root.FS(), ScenariosDir)
+	if err != nil {
+		return nil
+	}
+	dir := filepath.Join(s.hostDir, ScenariosDir)
 	var out []Scenario
 	for _, e := range entries {
 		if e.IsDir() || !e.Type().IsRegular() || !strings.HasSuffix(e.Name(), ".md") {
@@ -93,12 +98,11 @@ func Scenarios(s *Skill) []Scenario {
 		if s.isBlockedBundlePath(rel) {
 			continue
 		}
-		data, err := s.ReadScript(rel)
+		data, err := root.ReadFile(filepath.FromSlash(rel))
 		if err != nil {
 			continue
 		}
-		sc := parseScenario(Scenario{Name: strings.TrimSuffix(e.Name(), ".md"), Path: filepath.Join(dir, e.Name())}, data)
-		out = append(out, sc)
+		out = append(out, parseScenario(Scenario{Name: strings.TrimSuffix(e.Name(), ".md"), Path: filepath.Join(dir, e.Name())}, data))
 	}
 	slices.SortFunc(out, func(a, b Scenario) int { return strings.Compare(a.Name, b.Name) })
 	return out

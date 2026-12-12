@@ -59,6 +59,7 @@ type Provider struct {
 	// (SetVersions), and byDir each such folder's skill, loaded once.
 	versions   func(agent string) map[string]string
 	byDir      map[string]*Skill
+	versionGen uint64
 	origins    []ExternalOrigin
 	rawOrigins []string
 	blocked    func(string) bool
@@ -189,38 +190,9 @@ func (p *Provider) SetExternalOrigins(origins []ExternalOrigin) {
 	}
 	p.origins = out
 	p.rawOrigins = raw
-	for name, s := range p.skills {
-		if s.hostDir == "" {
-			continue
-		}
-		origin, mode := matchExternalOrigin(p.origins, s.hostDir)
-		if origin == s.OriginRoot && mode == s.Mode && (origin == "" || s.confined) {
-			continue
-		}
-		cp := *s
-		cp.OriginRoot, cp.Mode = origin, mode
-		if origin != "" {
-			cp.confined, cp.extRoot, cp.extReal, cp.blocked = true, origin, origin, p.blocked
-			cp.scanBundle()
-		}
-		p.skills[name] = &cp
-	}
-	for dir, s := range p.byDir {
-		if s == nil || s.hostDir == "" {
-			continue
-		}
-		origin, mode := matchExternalOrigin(p.origins, s.hostDir)
-		if origin == s.OriginRoot && mode == s.Mode && (origin == "" || s.confined) {
-			continue
-		}
-		cp := *s
-		cp.OriginRoot, cp.Mode = origin, mode
-		if origin != "" {
-			cp.confined, cp.extRoot, cp.extReal, cp.blocked = true, origin, origin, p.blocked
-			cp.scanBundle()
-		}
-		p.byDir[dir] = &cp
-	}
+	p.versionGen++
+	clear(p.byDir)
+	p.reconfineSkillsLocked(false)
 }
 
 // SetDirs replaces the external search directories in exact precedence order
@@ -238,21 +210,25 @@ func (p *Provider) SetDirs(dirs []string) error {
 	return p.rediscover(p.stampsLocked(p.dirs))
 }
 
-func matchExternalOrigin(origins []ExternalOrigin, hostDir string) (string, string) {
+func matchExternalOrigin(origins []ExternalOrigin, rawOrigins []string, hostDir string) (string, string) {
 	if hostDir == "" || len(origins) == 0 {
 		return "", ""
 	}
-	cand := filepath.Clean(hostDir)
-	if real, err := filepath.EvalSymlinks(cand); err == nil {
-		cand = real
-	}
+	rawCand := filepath.Clean(hostDir)
+	realCand := config.EvalPathOrClean(rawCand)
 	bestRoot, bestMode := "", ""
-	for _, o := range origins {
-		if !withinOriginRoot(o.Dir, cand) {
+	for i, o := range origins {
+		oDir := filepath.Clean(o.Dir)
+		oReal := config.EvalPathOrClean(oDir)
+		matched := withinOriginRoot(oDir, rawCand) || withinOriginRoot(oReal, realCand) || withinOriginRoot(oDir, realCand)
+		if !matched && i < len(rawOrigins) && rawOrigins[i] != "" {
+			matched = withinOriginRoot(filepath.Clean(rawOrigins[i]), rawCand)
+		}
+		if !matched {
 			continue
 		}
-		if bestRoot == "" || len(o.Dir) > len(bestRoot) {
-			bestRoot, bestMode = o.Dir, o.Mode
+		if bestRoot == "" || len(oReal) > len(bestRoot) {
+			bestRoot, bestMode = oReal, o.Mode
 		}
 	}
 	return bestRoot, bestMode
@@ -352,6 +328,8 @@ func (p *Provider) rediscover(now map[string]string) error {
 		}
 	}
 	clear(p.lockedBy)
+	p.versionGen++
+	clear(p.byDir)
 	err := p.discover(p.dirs)
 	p.stamps = now
 	return err
@@ -417,7 +395,7 @@ func (p *Provider) discover(dirs []string) error {
 		// Its resources, references and scripts, from its folder.
 		skillDir := filepath.Dir(path)
 		skill.fsys, skill.root, skill.hostDir = os.DirFS(skillDir), ".", skillDir
-		skill.OriginRoot, skill.Mode = matchExternalOrigin(p.origins, skillDir)
+		skill.OriginRoot, skill.Mode = matchExternalOrigin(p.origins, p.rawOrigins, skillDir)
 		if confined {
 			skill.confined, skill.extRoot, skill.extReal, skill.blocked = true, extRoot, extReal, p.blocked
 		}
@@ -557,39 +535,53 @@ func (p *Provider) ListFor(agent string) []*Skill {
 
 // versionOf is agent's own version of the skill name, loaded once a folder.
 func (p *Provider) versionOf(agent, name string) (*Skill, bool) {
-	p.mu.RLock()
-	versions := p.versions
-	origins := slices.Clone(p.origins)
-	blocked := p.blocked
-	p.mu.RUnlock()
-	if versions == nil || agent == "" {
-		return nil, false
-	}
-	dir := versions(agent)[name]
-	if dir == "" {
-		return nil, false
-	}
-	p.mu.RLock()
-	s, ok := p.byDir[dir]
-	p.mu.RUnlock()
-	if ok {
+	for attempt := 0; ; attempt++ {
+		p.mu.RLock()
+		versions := p.versions
+		origins := slices.Clone(p.origins)
+		rawOrigins := slices.Clone(p.rawOrigins)
+		blocked := p.blocked
+		gen := p.versionGen
+		p.mu.RUnlock()
+		if versions == nil || agent == "" {
+			return nil, false
+		}
+		dir := versions(agent)[name]
+		if dir == "" {
+			return nil, false
+		}
+		p.mu.RLock()
+		s, ok := p.byDir[dir]
+		curGen := p.versionGen
+		p.mu.RUnlock()
+		if ok && curGen == gen {
+			return s, s != nil
+		}
+		origin, mode := matchExternalOrigin(origins, rawOrigins, dir)
+		var err error
+		if origin != "" {
+			s, err = loadConfinedFolder(dir, origin, origin, blocked)
+			if err == nil {
+				s.OriginRoot, s.Mode = origin, mode
+			}
+		} else {
+			s, err = LoadFolder(dir)
+		}
+		if err != nil || s.Name != name {
+			s = nil // the provider's own, then
+		}
+		p.mu.Lock()
+		if p.versionGen != gen && attempt == 0 {
+			p.mu.Unlock()
+			continue
+		}
+		if p.versionGen == gen {
+			if p.byDir == nil {
+				p.byDir = map[string]*Skill{}
+			}
+			p.byDir[dir] = s
+		}
+		p.mu.Unlock()
 		return s, s != nil
 	}
-	s, err := LoadFolder(dir)
-	if err != nil || s.Name != name {
-		s = nil // the provider's own, then
-	} else {
-		s.OriginRoot, s.Mode = matchExternalOrigin(origins, s.hostDir)
-		if s.OriginRoot != "" {
-			s.confined, s.extRoot, s.extReal, s.blocked = true, s.OriginRoot, s.OriginRoot, blocked
-			s.scanBundle()
-		}
-	}
-	p.mu.Lock()
-	if p.byDir == nil {
-		p.byDir = map[string]*Skill{}
-	}
-	p.byDir[dir] = s
-	p.mu.Unlock()
-	return s, s != nil
 }

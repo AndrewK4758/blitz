@@ -76,11 +76,51 @@ func (h configService) skillTrust() *config.HashTrust {
 	return config.OpenSkillTrust(config.ConfigDir(h.s.configDir))
 }
 
+// loadSkillForDir loads dir under external root confinement whenever any open
+// workspace owns dir as an external directory, failing closed if confined
+// loading rejects dir instead of falling back to unconfined LoadFolder.
+func (h configService) loadSkillForDir(dir, expectedHash string) (*skills.Skill, error) {
+	if h.s != nil {
+		var firstSkill *skills.Skill
+		var firstErr error
+		matchedAny := false
+		for _, w := range h.s.openWorkspacesForScope("") {
+			s, matched, err := w.LoadExternalSkillFolder(dir)
+			if !matched {
+				continue
+			}
+			matchedAny = true
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			if firstSkill == nil {
+				firstSkill = s
+			}
+			if expectedHash == "" {
+				return s, nil
+			}
+			if hash, herr := s.ContentHash(); herr == nil && hash == expectedHash {
+				return s, nil
+			}
+		}
+		if matchedAny {
+			if firstSkill != nil {
+				return firstSkill, nil
+			}
+			return nil, firstErr
+		}
+	}
+	return skills.LoadFolder(dir)
+}
+
 // skillReview is what the scripts of the skill in folder dir are, when
 // they need review (it has scripts not trusted with its content now);
 // nil when they don't.
 func (h configService) skillReview(dir string) (*pb.SkillReview, error) {
-	s, err := skills.LoadFolder(dir)
+	s, err := h.loadSkillForDir(dir, "")
 	if err != nil {
 		return nil, err
 	}
@@ -96,17 +136,23 @@ func (h configService) skillReview(dir string) (*pb.SkillReview, error) {
 	}
 	out := &pb.SkillReview{Dir: dir, Hash: hash}
 	for _, sc := range s.Scripts {
+		if sc.RelativePath != "" && s.IsBlockedScript(sc.RelativePath) {
+			continue
+		}
 		src := sc.RelativePath
 		if src == "" {
 			src = "inline"
 		}
 		out.Scripts = append(out.Scripts, &pb.ReviewScript{Name: sc.Name, Language: string(sc.Language), Source: src, Deps: sc.Dependencies})
 	}
+	if len(out.Scripts) == 0 {
+		return nil, nil
+	}
 	return out, nil
 }
 
 func (h configService) TrustSkillScripts(_ context.Context, r req[pb.TrustSkillScriptsRequest]) (*connect.Response[pb.TrustSkillScriptsResponse], error) {
-	s, err := skills.LoadFolder(r.Msg.Dir)
+	s, err := h.loadSkillForDir(r.Msg.Dir, r.Msg.Hash)
 	if err != nil {
 		return nil, apiError(connect.CodeNotFound, "SKILL_NOT_FOUND", err, "dir", r.Msg.Dir)
 	}

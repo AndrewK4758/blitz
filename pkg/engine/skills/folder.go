@@ -74,43 +74,55 @@ func (s *Skill) scanBundle() {
 	if s.fsys == nil {
 		return
 	}
-	entries, _ := fs.ReadDir(s.fsys, s.root)
+	walkFS, walkRoot, hostRoot, err := s.openWalkFS()
+	if err != nil {
+		return
+	}
+	if hostRoot != nil {
+		defer hostRoot.Close()
+	}
+	entries, _ := fs.ReadDir(walkFS, walkRoot)
 	for _, e := range entries {
 		if !e.IsDir() && e.Type().IsRegular() && e.Name() != "SKILL.md" && !s.isBlockedBundlePath(e.Name()) {
 			s.Resources = append(s.Resources, e.Name())
 		}
 	}
-	refs := path.Join(s.root, ReferencesDir)
-	_ = fs.WalkDir(s.fsys, refs, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if d.IsDir() {
-			if s.isConfinedGitDir(p) {
-				return fs.SkipDir
+	if !s.confined || !s.isBlockedBundlePath(ReferencesDir) {
+		refs := path.Join(walkRoot, ReferencesDir)
+		_ = fs.WalkDir(walkFS, refs, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
 			}
-			if p != refs && s.isBlockedBundlePath(ReferencesDir+"/"+strings.TrimPrefix(p, refs+"/")) {
-				return fs.SkipDir
+			if d.IsDir() {
+				if s.isConfinedGitDir(p) {
+					return fs.SkipDir
+				}
+				if p != refs && s.isBlockedBundlePath(ReferencesDir+"/"+strings.TrimPrefix(p, refs+"/")) {
+					return fs.SkipDir
+				}
+				return nil
 			}
+			if !d.Type().IsRegular() {
+				return nil
+			}
+			rel := ReferencesDir + "/" + strings.TrimPrefix(p, refs+"/")
+			if s.isBlockedBundlePath(rel) {
+				return nil
+			}
+			s.References = append(s.References, rel)
 			return nil
-		}
-		if !d.Type().IsRegular() {
-			return nil
-		}
-		rel := ReferencesDir + "/" + strings.TrimPrefix(p, refs+"/")
-		if s.isBlockedBundlePath(rel) {
-			return nil
-		}
-		s.References = append(s.References, rel)
-		return nil
-	})
+		})
+	}
 	s.Resources = append(s.Resources, s.References...)
 
-	defer s.addPackages()
+	defer s.addPackages(walkFS, walkRoot)
 	if len(s.Scripts) > 0 {
 		return
 	}
-	scripts, _ := fs.ReadDir(s.fsys, path.Join(s.root, ScriptsDir))
+	if s.confined && s.isBlockedBundlePath(ScriptsDir) {
+		return
+	}
+	scripts, _ := fs.ReadDir(walkFS, path.Join(walkRoot, ScriptsDir))
 	var found []fs.DirEntry
 	bases := map[string]int{}
 	for _, e := range scripts {
@@ -148,14 +160,14 @@ func IsPackageFile(rel string) bool {
 }
 
 // findPackageFiles notes which of PackageFiles the skill's folder has.
-func (s *Skill) findPackageFiles() {
+func (s *Skill) findPackageFiles(walkFS fs.FS, walkRoot string) {
 	s.PackageFiles = nil
 	for _, kind := range []string{"python", "node"} {
 		for _, rel := range PackageFiles[kind] {
 			if s.isBlockedBundlePath(rel) {
 				continue
 			}
-			if info, err := fs.Stat(s.fsys, path.Join(s.root, rel)); err == nil && info.Mode().IsRegular() {
+			if info, err := fs.Stat(walkFS, path.Join(walkRoot, rel)); err == nil && info.Mode().IsRegular() {
 				s.PackageFiles = append(s.PackageFiles, rel)
 			}
 		}
@@ -165,8 +177,8 @@ func (s *Skill) findPackageFiles() {
 // addPackages gives each script that names no packages those its
 // skill's requirements.txt (Python) or package.json (Node) lists, so it
 // runs in an isolated environment with them (SK-107).
-func (s *Skill) addPackages() {
-	s.findPackageFiles()
+func (s *Skill) addPackages(walkFS fs.FS, walkRoot string) {
+	s.findPackageFiles(walkFS, walkRoot)
 	var py, npm []string
 	loaded := false
 	for i := range s.Scripts {
@@ -175,7 +187,7 @@ func (s *Skill) addPackages() {
 			continue
 		}
 		if !loaded {
-			py, npm, loaded = s.readPackageFiles(), s.readPackageJSON(), true
+			py, npm, loaded = s.readPackageFiles(walkFS, walkRoot), s.readPackageJSON(walkFS, walkRoot), true
 		}
 		if sc.Language == LanguagePython {
 			sc.Dependencies = py
@@ -188,12 +200,12 @@ func (s *Skill) addPackages() {
 // readPackageFiles is the first Python package file's requirements:
 // requirements.txt's lines, without comments and blank lines, or
 // pyproject.toml's [project] dependencies.
-func (s *Skill) readPackageFiles() []string {
+func (s *Skill) readPackageFiles(walkFS fs.FS, walkRoot string) []string {
 	for _, rel := range PackageFiles["python"] {
 		if s.isBlockedBundlePath(rel) {
 			continue
 		}
-		data, err := fs.ReadFile(s.fsys, path.Join(s.root, rel))
+		data, err := fs.ReadFile(walkFS, path.Join(walkRoot, rel))
 		if err != nil {
 			continue
 		}
@@ -223,12 +235,12 @@ func (s *Skill) readPackageFiles() []string {
 }
 
 // readPackageJSON is package.json's dependencies, as name@version.
-func (s *Skill) readPackageJSON() []string {
+func (s *Skill) readPackageJSON(walkFS fs.FS, walkRoot string) []string {
 	for _, rel := range PackageFiles["node"] {
 		if s.isBlockedBundlePath(rel) {
 			continue
 		}
-		data, err := fs.ReadFile(s.fsys, path.Join(s.root, rel))
+		data, err := fs.ReadFile(walkFS, path.Join(walkRoot, rel))
 		if err != nil {
 			continue
 		}

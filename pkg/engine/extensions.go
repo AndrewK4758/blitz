@@ -93,6 +93,12 @@ func (w *Workspace) Skill(name string) (api.SkillInfo, bool) {
 	return w.skillInfo(s), true
 }
 
+// LoadExternalSkillFolder loads dir under external root confinement when dir
+// lies inside any attached external directory of this workspace.
+func (w *Workspace) LoadExternalSkillFolder(dir string) (*skills.Skill, bool, error) {
+	return w.skills.LoadExternalFolder(dir)
+}
+
 func (w *Workspace) pyEnvs() (*tools.PyEnvs, error) {
 	if w.tools.SkillScripts() == nil {
 		return nil, api.ErrScriptsDisabled

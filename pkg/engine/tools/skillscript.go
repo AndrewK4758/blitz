@@ -445,7 +445,7 @@ func (s *SkillScripts) runBuiltin(ctx context.Context, ev skills.Evaluation, ver
 // can import its neighbours), else a temporary copy.
 func materializeScript(skill *skills.Skill, sc skills.ScriptDefinition) (path, dir string, cleanup func(), err error) {
 	cleanup = func() {}
-	if sc.RelativePath != "" && skill.HostDir() != "" && skill.OriginRoot == "" {
+	if sc.RelativePath != "" && skill.HostDir() != "" && !skill.Confined() && skill.OriginRoot == "" {
 		path, err = skill.ScriptPath(sc.RelativePath)
 		return path, skill.HostDir(), cleanup, err
 	}

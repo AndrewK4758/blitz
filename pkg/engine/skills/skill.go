@@ -332,6 +332,17 @@ func sameWord(a, b string) bool {
 // maxHashedBytes bounds how much of a skill's directory ContentHash reads.
 const maxHashedBytes = 64 << 20
 
+func (s *Skill) openWalkFS() (fs.FS, string, *os.Root, error) {
+	if s.confined && s.hostDir != "" {
+		root, err := os.OpenRoot(s.hostDir)
+		if err != nil {
+			return nil, "", nil, err
+		}
+		return root.FS(), ".", root, nil
+	}
+	return s.fsys, s.root, nil, nil
+}
+
 // ContentHash is the SHA-256 of every regular file in the skill's
 // directory (SKILL.md, scripts, resources), in path order, each as its
 // relative path, its size and its content. It identifies exactly what was
@@ -341,9 +352,16 @@ func (s *Skill) ContentHash() (string, error) {
 	if s.fsys == nil {
 		return "", errors.New("skill has no files to hash")
 	}
+	walkFS, walkRoot, hostRoot, err := s.openWalkFS()
+	if err != nil {
+		return "", err
+	}
+	if hostRoot != nil {
+		defer hostRoot.Close()
+	}
 	h := sha256.New()
 	var total int64
-	err := fs.WalkDir(s.fsys, s.root, func(p string, d fs.DirEntry, err error) error {
+	err = fs.WalkDir(walkFS, walkRoot, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -367,7 +385,7 @@ func (s *Skill) ContentHash() (string, error) {
 		if total += info.Size(); total > maxHashedBytes {
 			return fmt.Errorf("skill directory is larger than %d MB", maxHashedBytes>>20)
 		}
-		f, err := s.fsys.Open(p)
+		f, err := walkFS.Open(p)
 		if err != nil {
 			return err
 		}
@@ -384,6 +402,15 @@ func (s *Skill) ContentHash() (string, error) {
 
 // HostDir is the skill's directory on disk, or "" for built-in skills.
 func (s *Skill) HostDir() string { return s.hostDir }
+
+// Confined reports whether the skill is confined to an external workspace root.
+func (s *Skill) Confined() bool { return s != nil && s.confined }
+
+// IsBlockedScript reports whether a declared script path is disallowed by
+// external sandbox confinement.
+func (s *Skill) IsBlockedScript(rel string) bool {
+	return s != nil && s.confined && (!inBundle(rel) || s.isBlockedBundlePath(rel))
+}
 
 func (s *Skill) openBundleFile(rel string) (*os.Root, string, error) {
 	if !inBundle(rel) {
@@ -449,16 +476,14 @@ func (s *Skill) CopyTo(dir string) error {
 	if s.fsys == nil {
 		return errors.New("skill has no files")
 	}
-	var hostRoot *os.Root
-	if s.confined && s.hostDir != "" {
-		var err error
-		hostRoot, err = os.OpenRoot(s.hostDir)
-		if err != nil {
-			return err
-		}
+	walkFS, walkRoot, hostRoot, err := s.openWalkFS()
+	if err != nil {
+		return err
+	}
+	if hostRoot != nil {
 		defer hostRoot.Close()
 	}
-	return fs.WalkDir(s.fsys, s.root, func(p string, d fs.DirEntry, err error) error {
+	return fs.WalkDir(walkFS, walkRoot, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -479,12 +504,7 @@ func (s *Skill) CopyTo(dir string) error {
 			return nil
 		}
 		target := filepath.Join(dir, filepath.FromSlash(rel))
-		var b []byte
-		if hostRoot != nil {
-			b, err = hostRoot.ReadFile(filepath.FromSlash(rel))
-		} else {
-			b, err = fs.ReadFile(s.fsys, p)
-		}
+		b, err := fs.ReadFile(walkFS, p)
 		if err != nil {
 			return err
 		}

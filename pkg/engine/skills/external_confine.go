@@ -30,11 +30,128 @@ import (
 )
 
 // SetBlocked sets the blocked-path predicate applied when discovering or
-// stamping skills inside external workspace roots.
+// stamping skills inside external workspace roots, refreshing cached confined
+// skills via copy-on-write reload and invalidating versioned lookups.
 func (p *Provider) SetBlocked(blocked func(string) bool) {
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.blocked = blocked
-	p.mu.Unlock()
+	p.versionGen++
+	clear(p.byDir)
+	p.reconfineSkillsLocked(true)
+}
+
+// LoadExternalFolder loads dir under external root confinement when dir belongs
+// to any registered external origin. matched is false for non-external folders.
+func (p *Provider) LoadExternalFolder(dir string) (*Skill, bool, error) {
+	p.mu.RLock()
+	origins := slices.Clone(p.origins)
+	rawOrigins := slices.Clone(p.rawOrigins)
+	blocked := p.blocked
+	p.mu.RUnlock()
+	origin, mode := matchExternalOrigin(origins, rawOrigins, dir)
+	if origin == "" {
+		return nil, false, nil
+	}
+	s, err := loadConfinedFolder(dir, origin, origin, blocked)
+	if err != nil {
+		return nil, true, err
+	}
+	s.OriginRoot, s.Mode = origin, mode
+	return s, true, nil
+}
+
+func (p *Provider) reconfineSkillsLocked(forceReload bool) {
+	for name, s := range p.skills {
+		if s == nil || s.hostDir == "" {
+			continue
+		}
+		origin, mode := matchExternalOrigin(p.origins, p.rawOrigins, s.hostDir)
+		if origin == "" {
+			if s.OriginRoot == "" && s.Mode == "" && !s.confined {
+				continue
+			}
+			reloaded, err := LoadFolder(s.hostDir)
+			if err != nil || reloaded.Name != name {
+				delete(p.skills, name)
+				continue
+			}
+			p.skills[name] = reloaded
+			continue
+		}
+		if !forceReload && s.confined && s.OriginRoot == origin {
+			if mode == s.Mode {
+				continue
+			}
+			cp := *s
+			cp.Mode = mode
+			p.skills[name] = &cp
+			continue
+		}
+		reloaded, err := loadConfinedFolder(s.hostDir, origin, origin, p.blocked)
+		if err != nil || reloaded.Name != name {
+			delete(p.skills, name)
+			continue
+		}
+		reloaded.OriginRoot, reloaded.Mode = origin, mode
+		p.skills[name] = reloaded
+	}
+}
+
+func loadConfinedFolder(dir, extRoot, extReal string, blocked func(string) bool) (*Skill, error) {
+	dirClean, extClean := filepath.Clean(dir), filepath.Clean(extRoot)
+	if extReal == "" {
+		extReal = config.EvalPathOrClean(extClean)
+	}
+	relDir, ok := config.RelWithinRoot(extClean, dirClean)
+	rootBase := extClean
+	if !ok {
+		relDir, ok = config.RelWithinRoot(extReal, config.EvalPathOrClean(dirClean))
+		if !ok {
+			return nil, fmt.Errorf("%w: %q is outside external root", ErrBadPath, dir)
+		}
+		rootBase = extReal
+	}
+	relDirSlash := path.Clean(filepath.ToSlash(relDir))
+	if config.HasGitPathComponent(relDirSlash) {
+		return nil, fmt.Errorf("%w: %q is under .git", ErrBadPath, dir)
+	}
+	root, err := os.OpenRoot(rootBase)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	skillRelSlash := path.Join(relDirSlash, "SKILL.md")
+	skillRelOS := filepath.FromSlash(skillRelSlash)
+	linfo, err := root.Lstat(skillRelOS)
+	if err != nil {
+		return nil, err
+	}
+	if linfo.Mode()&fs.ModeSymlink != 0 || !linfo.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: %q isn't a regular file", ErrBadPath, skillRelSlash)
+	}
+	absPath := filepath.Join(rootBase, skillRelOS)
+	real, err := filepath.EvalSymlinks(absPath)
+	if err != nil {
+		return nil, err
+	}
+	realRel, inRoot := config.RelWithinRoot(extReal, real)
+	if !inRoot || config.HasGitPathComponent(filepath.ToSlash(realRel)) || isTreeBlocked(blocked, absPath, rootBase) || isTreeBlocked(blocked, real, extReal) {
+		return nil, fmt.Errorf("%w: %q is blocked", ErrBadPath, dir)
+	}
+	data, err := root.ReadFile(skillRelOS)
+	if err != nil {
+		return nil, err
+	}
+	s, err := ParseSkillMD(data, absPath)
+	if err != nil {
+		return nil, err
+	}
+	skillDir := filepath.Dir(absPath)
+	s.fsys, s.root, s.hostDir = os.DirFS(skillDir), ".", skillDir
+	s.confined, s.extRoot, s.extReal, s.blocked = true, extClean, extReal, blocked
+	s.scanBundle()
+	return s, nil
 }
 
 func (p *Provider) stampsLocked(dirs []string) map[string]string {
@@ -131,7 +248,7 @@ func walkConfinedSkillFiles(extRoot, extReal, subRel string, blocked func(string
 			return nil
 		}
 		realRel, inRoot := config.RelWithinRoot(extReal, real)
-		if !inRoot || config.HasGitPathComponent(filepath.ToSlash(realRel)) || (blocked != nil && (blocked(absPath) || blocked(real) || blocked(filepath.Dir(absPath)) || blocked(filepath.Dir(real)))) {
+		if !inRoot || config.HasGitPathComponent(filepath.ToSlash(realRel)) || isTreeBlocked(blocked, absPath, extRoot) || isTreeBlocked(blocked, real, extReal) {
 			return nil
 		}
 		if !readBytes {
@@ -199,10 +316,14 @@ func (s *Skill) isBlockedBundlePath(rel string) bool {
 }
 
 func (s *Skill) pathTreeBlocked(target, stopRoot string) bool {
-	if s.blocked == nil {
+	return isTreeBlocked(s.blocked, target, stopRoot)
+}
+
+func isTreeBlocked(blocked func(string) bool, target, stopRoot string) bool {
+	if blocked == nil {
 		return false
 	}
-	if s.blocked(target) {
+	if blocked(target) {
 		return true
 	}
 	stopClean := filepath.Clean(stopRoot)
@@ -211,7 +332,7 @@ func (s *Skill) pathTreeBlocked(target, stopRoot string) bool {
 		if !ok || relDir == "." {
 			break
 		}
-		if s.blocked(dir) {
+		if blocked(dir) {
 			return true
 		}
 	}
