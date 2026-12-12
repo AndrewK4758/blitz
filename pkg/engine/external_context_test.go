@@ -18,6 +18,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -41,6 +42,23 @@ func evalTempRoot(t *testing.T) string {
 	real, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	return real
+}
+
+func trySymlink(t *testing.T, target, link string) bool {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		if runtime.GOOS == "windows" {
+			return false
+		}
+		require.NoError(t, err)
+	}
+	if _, err := os.Lstat(link); err != nil {
+		if runtime.GOOS == "windows" {
+			return false
+		}
+		require.NoError(t, err)
+	}
+	return true
 }
 
 func TestExternalContextTierAPrecedenceAndAnnotations(t *testing.T) {
@@ -194,7 +212,7 @@ func TestExternalContextTierAPrecedenceAndAnnotations(t *testing.T) {
 	for _, srv := range w.ListMCPServers() {
 		assert.NotContains(t, srv.Name, "evil")
 	}
-	assert.False(t, strings.Contains(inst, "evil"))
+	assert.NotContains(t, inst, "evil")
 }
 
 func TestExternalSpecsReadOnlyAndLedgerIsolation(t *testing.T) {
@@ -221,7 +239,7 @@ func TestExternalSpecsReadOnlyAndLedgerIsolation(t *testing.T) {
 	assert.True(t, s.External)
 	assert.True(t, s.ReadOnly)
 	assert.Equal(t, extSpecs, s.SourceRoot)
-	assert.Equal(t, pathOrSlash(extSpecs)+"/.agents/specs/001-overview.md", s.Path)
+	assert.Equal(t, filepath.ToSlash(filepath.Join(extSpecs, ".agents", "specs", "001-overview.md")), s.Path)
 
 	rev, err := w.ReviewSpec(context.Background(), s.Path, "# 001 Overview\n\nStatus: draft\n\n- EXT-01 External requirement.\n\nDone when tests pass.\n", false)
 	require.NoError(t, err)
@@ -242,6 +260,10 @@ func TestExternalSpecsReadOnlyAndLedgerIsolation(t *testing.T) {
 	assert.ErrorIs(t, err, tools.ErrReadOnlyPath)
 	_, err = w.PlanSpec(s.Path)
 	assert.ErrorIs(t, err, tools.ErrReadOnlyPath)
+
+	unmountedSpec := filepath.ToSlash(filepath.Join(base, "unmounted", ".agents", "specs", "001-nope.md"))
+	_, err = w.ReviewSpec(context.Background(), unmountedSpec, "", false)
+	assert.Error(t, err)
 }
 
 func TestExternalLoadersSymlinkAndBlockedPathsConfinement(t *testing.T) {
@@ -282,15 +304,15 @@ func TestExternalLoadersSymlinkAndBlockedPathsConfinement(t *testing.T) {
 	writeTestFile(t, extDir, ".agents/guardrails/good-guard.md", "---\nstage: tool_action\naction: warn\n---\nSafe guard\n")
 	writeTestFile(t, extDir, ".agents/guardrails/blocked-guard.md", "---\nstage: tool_action\naction: warn\n---\nBLOCKED_GUARD\n")
 
-	_ = os.Symlink(filepath.Join(extDir, ".agents", "rules"), filepath.Join(extDir, ".agents", "rules", "loop"))
-	_ = os.Symlink(filepath.Join("..", "..", "sub", ".git"), filepath.Join(extDir, ".agents", "rules", "subgit"))
-	_ = os.Symlink(filepath.Join(outside, "secret-rule.md"), filepath.Join(extDir, ".agents", "rules", "escape-rule.md"))
-	_ = os.Symlink(filepath.Join(outside, "secret-cmd.md"), filepath.Join(extDir, ".blitz", "commands", "escape-cmd.md"))
-	_ = os.Symlink(filepath.Join(outside, "secret.flow.yaml"), filepath.Join(extDir, ".agents", "workflows", "escape.flow.yaml"))
-	_ = os.Symlink(filepath.Join(outside, "secret-guard.md"), filepath.Join(extDir, ".agents", "guardrails", "escape-guard.md"))
+	trySymlink(t, filepath.Join(extDir, ".agents", "rules"), filepath.Join(extDir, ".agents", "rules", "loop"))
+	trySymlink(t, filepath.Join("..", "..", "sub", ".git"), filepath.Join(extDir, ".agents", "rules", "subgit"))
+	trySymlink(t, filepath.Join(outside, "secret-rule.md"), filepath.Join(extDir, ".agents", "rules", "escape-rule.md"))
+	trySymlink(t, filepath.Join(outside, "secret-cmd.md"), filepath.Join(extDir, ".blitz", "commands", "escape-cmd.md"))
+	trySymlink(t, filepath.Join(outside, "secret.flow.yaml"), filepath.Join(extDir, ".agents", "workflows", "escape.flow.yaml"))
+	trySymlink(t, filepath.Join(outside, "secret-guard.md"), filepath.Join(extDir, ".agents", "guardrails", "escape-guard.md"))
 	require.NoError(t, os.MkdirAll(filepath.Join(extDir, ".agents", "skills", "escape-skill"), 0o755))
-	_ = os.Symlink(filepath.Join(outside, "secret-agent.md"), filepath.Join(extDir, ".agents", "agents", "escape-agent.md"))
-	_ = os.Symlink(filepath.Join(outside, "secret-skill", "SKILL.md"), filepath.Join(extDir, ".agents", "skills", "escape-skill", "SKILL.md"))
+	trySymlink(t, filepath.Join(outside, "secret-agent.md"), filepath.Join(extDir, ".agents", "agents", "escape-agent.md"))
+	trySymlink(t, filepath.Join(outside, "secret-skill", "SKILL.md"), filepath.Join(extDir, ".agents", "skills", "escape-skill", "SKILL.md"))
 
 	w, _ := openTestWith(t, func(cfg *config.Config) {
 		cfg.Tools.WorkspaceDir = primary
@@ -371,8 +393,4 @@ func TestExternalLoadersSymlinkAndBlockedPathsConfinement(t *testing.T) {
 	assert.Contains(t, guardNames, "good-guard")
 	assert.NotContains(t, guardNames, "blocked-guard")
 	assert.NotContains(t, guardNames, "escape-guard")
-}
-
-func pathOrSlash(p string) string {
-	return filepath.ToSlash(filepath.Clean(p))
 }

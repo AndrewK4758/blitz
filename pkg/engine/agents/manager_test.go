@@ -17,6 +17,7 @@ package agents
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -232,6 +233,23 @@ func TestSetExternalDirsPreservesPolicyAndPrecedence(t *testing.T) {
 	assert.False(t, gone)
 }
 
+func tryAgentSymlink(t *testing.T, target, link string) bool {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		if runtime.GOOS == "windows" {
+			return false
+		}
+		require.NoError(t, err)
+	}
+	if _, err := os.Lstat(link); err != nil {
+		if runtime.GOOS == "windows" {
+			return false
+		}
+		require.NoError(t, err)
+	}
+	return true
+}
+
 func TestExternalAgentConfinementAndListFilesConfined(t *testing.T) {
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
@@ -250,97 +268,111 @@ func TestExternalAgentConfinementAndListFilesConfined(t *testing.T) {
 	writeAgent(t, extAg, "builtin-clash.md", "reserved", "Reserved Override")
 	require.NoError(t, os.WriteFile(filepath.Join(extAg, "bad.md"), []byte("---\nname: [unclosed\n---\n"), 0o644))
 	writeAgent(t, outside, "escape.md", "escape", "Outside Escape")
-	_ = os.Symlink(filepath.Join(outside, "escape.md"), filepath.Join(extAg, "escape.md"))
+	tryAgentSymlink(t, filepath.Join(outside, "escape.md"), filepath.Join(extAg, "escape.md"))
 
 	blocked := func(p string) bool {
 		return strings.Contains(filepath.Base(p), "blocked")
 	}
 	isBuiltin := func(name string) bool { return name == "reserved" }
 
-	// Empty ownerRoot falls back to standard ListFiles; non-matching root returns empty.
-	fallback, err := ListFilesConfined("", extAg, blocked, isBuiltin)
-	require.NoError(t, err)
-	assert.NotEmpty(t, fallback)
+	t.Run("list files confined filters blocked git and symlinks", func(t *testing.T) {
+		fallback, err := ListFilesConfined("", extAg, blocked, isBuiltin)
+		require.NoError(t, err)
+		assert.NotEmpty(t, fallback)
 
-	nomatch, err := ListFilesConfined(filepath.Join(base, "other"), extAg, blocked, isBuiltin)
-	require.NoError(t, err)
-	assert.Empty(t, nomatch)
+		nomatch, err := ListFilesConfined(filepath.Join(base, "other"), extAg, blocked, isBuiltin)
+		require.NoError(t, err)
+		assert.Empty(t, nomatch)
 
-	missingSub, err := ListFilesConfined(extDir, filepath.Join(extDir, ".agents", "missing"), blocked, isBuiltin)
-	require.NoError(t, err)
-	assert.Empty(t, missingSub)
+		missingSub, err := ListFilesConfined(extDir, filepath.Join(extDir, ".agents", "missing"), blocked, isBuiltin)
+		require.NoError(t, err)
+		assert.Empty(t, missingSub)
 
-	files, err := ListFilesConfined(extDir, extAg, blocked, isBuiltin)
-	require.NoError(t, err)
-	byName := map[string]File{}
-	var problems []string
-	for _, f := range files {
-		if f.Problem != "" {
-			problems = append(problems, f.Problem)
+		files, err := ListFilesConfined(extDir, extAg, blocked, isBuiltin)
+		require.NoError(t, err)
+		byName := map[string]File{}
+		var problems []string
+		for _, f := range files {
+			if f.Problem != "" {
+				problems = append(problems, f.Problem)
+			}
+			if f.Spec != nil {
+				byName[f.Spec.Name] = f
+			}
 		}
-		if f.Spec != nil {
-			byName[f.Spec.Name] = f
+		assert.Contains(t, byName, "valid")
+		assert.NotContains(t, byName, "blocked")
+		assert.NotContains(t, byName, "git-agent")
+		assert.NotContains(t, byName, "escape")
+		assert.NotEmpty(t, problems, "reserved, malformed, and duplicate agents should record problems")
+
+		gitConfined, err := ListFilesConfined(extDir, filepath.Join(extDir, ".git"), blocked, isBuiltin)
+		require.NoError(t, err)
+		assert.Empty(t, gitConfined)
+	})
+
+	t.Run("registry confinement refresh and clear", func(t *testing.T) {
+		reg, err := NewRegistry()
+		require.NoError(t, err)
+		reg.SetExternalConfinement([]string{" ", extDir}, blocked)
+		_ = reg.LoadExternalAgents(extAg, filepath.Join(extDir, ".agents", "missing"))
+		_, ok := reg.Get("valid")
+		assert.True(t, ok)
+		_, ok = reg.Get("blocked")
+		assert.False(t, ok)
+		_, ok = reg.Get("escape")
+		assert.False(t, ok)
+
+		writeAgent(t, extAg, "valid.md", "valid", "Updated Valid Agent")
+		changed, _ := reg.Refresh()
+		assert.True(t, changed)
+		updated, ok := reg.Get("valid")
+		require.True(t, ok)
+		assert.Equal(t, "Updated Valid Agent", updated.DisplayName)
+
+		reg.SetExternalConfinement([]string{filepath.Join(base, "nonexistent-root")}, blocked)
+		assert.NoError(t, reg.SetExternalDirs(filepath.Join(base, "nonexistent-root", ".agents", "agents")))
+
+		priAg := filepath.Join(base, "pri-agents")
+		writeAgent(t, priAg, "pri.md", "pri-agent", "Primary Agent")
+		_ = reg.SetExternalContext([]string{extDir}, blocked, priAg, extAg)
+		reg.SetExternalConfinement(nil, blocked)
+		reg.Invalidate()
+		_, _ = reg.Refresh()
+		_, foundPri := reg.Get("pri-agent")
+		assert.True(t, foundPri, "clearing external confinement must keep primary agent dirs")
+		_, foundEsc := reg.Get("escape")
+		assert.False(t, foundEsc, "clearing confinement must not fall through to unconfined Refresh")
+
+		allBlocked := func(p string) bool { return strings.Contains(filepath.ToSlash(p), ".agents/agents") }
+		blockedDirFiles, err := ListFilesConfined(extDir, extAg, allBlocked, isBuiltin)
+		require.NoError(t, err)
+		assert.Empty(t, blockedDirFiles, "blocking the entire external agents dir must skip all files")
+
+		t.Chdir(extDir)
+		require.NoError(t, reg.SetExternalContext([]string{extDir}, blocked, filepath.Join(".git", "agents")))
+		_, foundGitAg := reg.Get("git-agent")
+		assert.False(t, foundGitAg)
+	})
+
+	t.Run("symlinked root and nested git symlinks", func(t *testing.T) {
+		writeAgent(t, filepath.Join(extDir, "nested", ".git"), "hooks.md", "nested-git", "Nested Git")
+		extLink := filepath.Join(base, "ext-link")
+		if !tryAgentSymlink(t, extDir, extLink) {
+			t.Skip("symlinks require elevated privileges on windows")
 		}
-	}
-	assert.Contains(t, byName, "valid")
-	assert.NotContains(t, byName, "blocked")
-	assert.NotContains(t, byName, "git-agent")
-	assert.NotContains(t, byName, "escape")
-	assert.NotEmpty(t, problems, "reserved, malformed, and duplicate agents should record problems")
-
-	reg, err := NewRegistry()
-	require.NoError(t, err)
-	reg.SetExternalConfinement([]string{" ", extDir}, blocked)
-	_ = reg.LoadExternalAgents(extAg, filepath.Join(extDir, ".agents", "missing"))
-	_, ok := reg.Get("valid")
-	assert.True(t, ok)
-	_, ok = reg.Get("blocked")
-	assert.False(t, ok)
-	_, ok = reg.Get("escape")
-	assert.False(t, ok)
-
-	// Live edit inside confined external dir triggers Refresh().
-	writeAgent(t, extAg, "valid.md", "valid", "Updated Valid Agent")
-	changed, _ := reg.Refresh()
-	assert.True(t, changed)
-	updated, ok := reg.Get("valid")
-	require.True(t, ok)
-	assert.Equal(t, "Updated Valid Agent", updated.DisplayName)
-
-	// Missing root, nested .git symlink, and symlinked external root paths are handled cleanly.
-	writeAgent(t, filepath.Join(extDir, "nested", ".git"), "hooks.md", "nested-git", "Nested Git")
-	_ = os.Symlink(filepath.Join("..", "..", "nested", ".git", "hooks.md"), filepath.Join(extAg, "nested-git.md"))
-	extLink := filepath.Join(base, "ext-link")
-	_ = os.Symlink(extDir, extLink)
-	linkedFiles, err := ListFilesConfined(extDir, filepath.Join(extLink, ".agents", "agents"), blocked, isBuiltin)
-	require.NoError(t, err)
-	for _, f := range linkedFiles {
-		if f.Spec != nil {
-			assert.NotEqual(t, "nested-git", f.Spec.Name)
+		require.True(t, tryAgentSymlink(t, filepath.Join("..", "..", "nested", ".git", "hooks.md"), filepath.Join(extAg, "nested-git.md")))
+		linkedFiles, err := ListFilesConfined(extDir, filepath.Join(extLink, ".agents", "agents"), blocked, isBuiltin)
+		require.NoError(t, err)
+		for _, f := range linkedFiles {
+			if f.Spec != nil {
+				assert.NotEqual(t, "nested-git", f.Spec.Name)
+			}
 		}
-	}
-	reg.SetExternalConfinement([]string{filepath.Join(base, "nonexistent-root")}, blocked)
-	assert.NoError(t, reg.SetExternalDirs(filepath.Join(base, "nonexistent-root", ".agents", "agents")))
-	gitConfined, err := ListFilesConfined(extDir, filepath.Join(extDir, ".git"), blocked, isBuiltin)
-	require.NoError(t, err)
-	assert.Empty(t, gitConfined)
-
-	// Clearing confinement via SetExternalConfinement(nil, blocked) must prune external dirs and not fall back to unconfined Refresh.
-	_ = reg.SetExternalContext([]string{extDir}, blocked, extAg)
-	reg.SetExternalConfinement(nil, blocked)
-	reg.Invalidate()
-	_, _ = reg.Refresh()
-	_, foundEsc := reg.Get("escape")
-	assert.False(t, foundEsc, "clearing confinement must not fall through to unconfined Refresh")
-
-	// Symlinked root spellings under .git/blocked and relative .git/agents must stay confined.
-	if err := os.Symlink(filepath.Join("..", ".agents", "agents"), filepath.Join(extDir, ".git", "sym-agents")); err == nil {
+		require.NoError(t, os.MkdirAll(filepath.Join(extDir, ".git"), 0o755))
+		require.True(t, tryAgentSymlink(t, filepath.Join("..", ".agents", "agents"), filepath.Join(extDir, ".git", "sym-agents")))
 		linkGitAg, err := ListFilesConfined(extDir, filepath.Join(extLink, ".git", "sym-agents"), blocked, isBuiltin)
 		require.NoError(t, err)
 		assert.Empty(t, linkGitAg)
-	}
-	t.Chdir(extDir)
-	require.NoError(t, reg.SetExternalContext([]string{extDir}, blocked, filepath.Join(".git", "agents")))
-	_, foundGitAg := reg.Get("git-agent")
-	assert.False(t, foundGitAg)
+	})
 }

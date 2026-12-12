@@ -18,21 +18,31 @@ import path from "node:path";
 import { Window } from "happy-dom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentScope } from "../gen/blitz/v1/workspace_pb";
 
 const apiStubs = vi.hoisted(() => {
   const saves: string[] = [];
   const deletes: string[] = [];
-  const extRoot = "/opt/specs-repo";
-  const specFilePath = `${extRoot}/.agents/specs/001-ext.md`;
+  let extRoot = "";
+  let extAgentsDir = "";
+  let extAgentFile = "";
+  let wsAgentsDir = "";
+  let specFilePath = "";
   const agentDesc = "Reviews specs";
   const specHeading = "External Spec";
   return {
     saves,
     deletes,
-    extRoot,
-    specFilePath,
+    reset(paths: { extRoot: string; extAgentsDir: string; extAgentFile: string; wsAgentsDir: string; specFilePath: string }) {
+      saves.length = 0;
+      deletes.length = 0;
+      extRoot = paths.extRoot;
+      extAgentsDir = paths.extAgentsDir;
+      extAgentFile = paths.extAgentFile;
+      wsAgentsDir = paths.wsAgentsDir;
+      specFilePath = paths.specFilePath;
+    },
     config: {
       listModels: async () => ({ providers: [], defaultProvider: "", models: [] }),
     },
@@ -40,10 +50,10 @@ const apiStubs = vi.hoisted(() => {
       listAgentFiles: async ({ scope }: { scope: number }) => {
         if (scope === 3) {
           return {
-            dir: `${extRoot}/.agents/agents`,
+            dir: extAgentsDir,
             files: [
               {
-                path: `${extRoot}/.agents/agents/ext-reviewer.md`,
+                path: extAgentFile,
                 problem: "",
                 offHere: false,
                 sourceRoot: extRoot,
@@ -66,7 +76,7 @@ const apiStubs = vi.hoisted(() => {
             ],
           };
         }
-        return { dir: "/work/app/.agents/agents", files: [] };
+        return { dir: wsAgentsDir, files: [] };
       },
       saveAgentFile: async () => {
         saves.push("agent");
@@ -180,6 +190,19 @@ afterAll(() => {
 
 let root: Root | undefined;
 let host: HTMLDivElement | undefined;
+const wsPath = path.posix.join("/work", "app");
+const extRootPath = path.posix.join("/opt", "specs-repo");
+
+beforeEach(() => {
+  apiStubs.reset({
+    extRoot: extRootPath,
+    extAgentsDir: path.posix.join(extRootPath, ".agents", "agents"),
+    extAgentFile: path.posix.join(extRootPath, ".agents", "agents", "ext-reviewer.md"),
+    wsAgentsDir: path.posix.join(wsPath, ".agents", "agents"),
+    specFilePath: path.posix.join(extRootPath, ".agents", "specs", "001-ext.md"),
+  });
+});
+
 afterEach(() => {
   act(() => root?.unmount());
   host?.remove();
@@ -190,7 +213,7 @@ const settle = () => act(() => new Promise<void>((r) => setTimeout(r, 30)));
 
 describe("Studio read-only presentation for external agents and specs", () => {
   it("lists external agents read-only in AgentEditor without save or delete controls", async () => {
-    const ws = path.posix.join("/work", "app");
+    const ws = wsPath;
     host = document.body.appendChild(document.createElement("div"));
     root = createRoot(host);
     act(() => {
@@ -223,7 +246,7 @@ describe("Studio read-only presentation for external agents and specs", () => {
   });
 
   it("opens external specs in SpecsPane as read-only without save, delete, or approve controls", async () => {
-    const ws = path.posix.join("/work", "app");
+    const ws = wsPath;
     host = document.body.appendChild(document.createElement("div"));
     root = createRoot(host);
     act(() => {

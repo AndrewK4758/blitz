@@ -157,7 +157,7 @@ func TestExternalSpecReviewJudgeIndexAndTraceEdges(t *testing.T) {
 	require.NoError(t, os.MkdirAll(extEmpty, 0o755))
 
 	extSpecs := filepath.Join(base, "ext-specs-link")
-	if err := os.Symlink(extSpecsReal, extSpecs); err != nil {
+	if !trySymlink(t, extSpecsReal, extSpecs) {
 		extSpecs = extSpecsReal
 	}
 
@@ -180,9 +180,9 @@ func TestExternalSpecReviewJudgeIndexAndTraceEdges(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, specs, 3)
 
-	onePath := pathOrSlash(extSpecs) + "/.agents/specs/001-one.md"
-	idxPath := pathOrSlash(extSpecs) + "/.agents/specs/README.md"
-	missingPath := pathOrSlash(extSpecs) + "/.agents/specs/999-missing.md"
+	onePath := filepath.ToSlash(filepath.Join(extSpecs, ".agents", "specs", "001-one.md"))
+	idxPath := filepath.ToSlash(filepath.Join(extSpecs, ".agents", "specs", "README.md"))
+	missingPath := filepath.ToSlash(filepath.Join(extSpecs, ".agents", "specs", "999-missing.md"))
 
 	rev, err := w.ReviewSpec(context.Background(), onePath, "# 001. One\nStatus: approved\nKind: software\n## Requirements\n- **EXT-01** Valid item.\n## Done when\nTests pass.\n", true)
 	require.NoError(t, err)
@@ -204,6 +204,6 @@ func TestExternalSpecReviewJudgeIndexAndTraceEdges(t *testing.T) {
 	assert.ErrorIs(t, err, ErrNotASpec)
 	_, err = w.TraceSpecs(missingPath)
 	require.Error(t, err)
-	_, err = w.TraceSpecs(pathOrSlash(extSpecs) + "/.agents/specs/ignore.txt")
+	_, err = w.TraceSpecs(filepath.ToSlash(filepath.Join(extSpecs, ".agents", "specs", "ignore.txt")))
 	assert.ErrorIs(t, err, ErrNotASpec)
 }

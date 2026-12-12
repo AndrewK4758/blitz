@@ -22,15 +22,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { ExternalDirMode } from "./gen/blitz/v1/workspace_pb";
 
 const apiMock = vi.hoisted(() => {
-  let dirs = [
-    {
-      path: "/opt/specs-repo",
-      mode: 1, // READ_ONLY
-      scope: 1, // WORKSPACE
-      active: true,
-      includeContext: true,
-    },
-  ];
+  let dirs: { path: string; mode: number; scope: number; active: boolean; includeContext: boolean }[] = [];
   let nextNeedsReopen = false;
   const updates: { workspace: string; path: string; mode: number; includeContext?: boolean }[] = [];
   return {
@@ -38,12 +30,12 @@ const apiMock = vi.hoisted(() => {
     setNextNeedsReopen(v: boolean) {
       nextNeedsReopen = v;
     },
-    reset(posixExt: string) {
+    reset(extDirPath: string) {
       dirs = [
         {
-          path: posixExt,
-          mode: 1,
-          scope: 1,
+          path: extDirPath,
+          mode: 1, // READ_ONLY
+          scope: 1, // WORKSPACE
           active: true,
           includeContext: true,
         },

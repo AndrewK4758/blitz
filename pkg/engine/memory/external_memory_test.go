@@ -121,7 +121,9 @@ func TestExternalMemoryImportsAndContainment(t *testing.T) {
 	write(t, filepath.Join(extDir, "docs", "sub.md"), "in-root imported doc")
 	write(t, filepath.Join(extDir, "secret.md"), "blocked inside root")
 	write(t, filepath.Join(extDir, "AGENTS.md"), "See @docs/sub.md and @../outside.md and @~/personal.md and @secret.md and @escape.md")
-	_ = os.Symlink(outside, filepath.Join(extDir, "escape.md")) // may require privilege on some OSes, handled below
+	if err := os.Symlink(outside, filepath.Join(extDir, "escape.md")); err != nil && runtime.GOOS != "windows" {
+		require.NoError(t, err)
+	}
 
 	primary := filepath.Join(base, "primary")
 	require.NoError(t, os.MkdirAll(primary, 0o755))

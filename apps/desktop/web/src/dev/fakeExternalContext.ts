@@ -14,11 +14,18 @@
  * limitations under the License.
  */
 
+import { normalizeSlash } from "../files/roots";
 import { ExternalDirMode, ExternalDirScope, type ExternalDir } from "../gen/blitz/v1/workspace_pb";
 import { fakeError, fakeInvalid, notFound } from "./fakeHelpers";
 
 /** External directory state tracked in `?fake` workspace service mode. */
 export type FakeExternalDirEntry = Pick<ExternalDir, "path" | "mode" | "scope" | "active" | "includeContext">;
+
+function canonicalFakeDirKey(raw: string): string {
+  const s = normalizeSlash(raw.trim());
+  if (s === "/" || /^[A-Za-z]:\/?$/.test(s)) return s;
+  return s.replace(/\/+$/, "");
+}
 
 /** Applies a fake `updateExternalDir` call while matching real server mode-vs-context reload behavior. */
 export function applyFakeExternalDirUpdate(
@@ -30,14 +37,15 @@ export function applyFakeExternalDirUpdate(
   if (!mode && includeContext === undefined) {
     throw fakeInvalid("update requires mode or include_context", "INVALID_EXTERNAL_DIR");
   }
-  const found = list.find((d) => d.path === path);
+  const wantKey = canonicalFakeDirKey(path);
+  const found = list.find((d) => canonicalFakeDirKey(d.path) === wantKey);
   if (!found) notFound(path || "external directory");
   if (found.scope === ExternalDirScope.GLOBAL) throw fakeError("global entry is read-only", "EXTERNAL_DIR_GLOBAL_READONLY");
 
   const nextMode = mode ? mode : found.mode;
   const modeChanged = nextMode !== found.mode;
   const dirs = list.map((d) =>
-    d.path === path
+    canonicalFakeDirKey(d.path) === wantKey
       ? {
           ...d,
           mode: nextMode,

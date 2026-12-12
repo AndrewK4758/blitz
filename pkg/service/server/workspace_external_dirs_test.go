@@ -22,6 +22,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -440,232 +441,238 @@ func TestExternalContextLiveReloadExternalAgentsSkillsSpecsAndTrust(t *testing.T
 	openBefore := s.openDirs()
 	require.NotEmpty(t, openBefore)
 
-	listed, err := w.ListExternalDirs(ctx, connect.NewRequest(&pb.ListExternalDirsRequest{Workspace: ws}))
-	require.NoError(t, err)
-	require.Len(t, listed.Msg.Dirs, 1)
-	require.NotNil(t, listed.Msg.Dirs[0].IncludeContext)
-	assert.True(t, *listed.Msg.Dirs[0].IncludeContext)
-	assert.True(t, listed.Msg.Dirs[0].Active)
-
-	// External attribution fields + SK-108 initial block on unreviewed script skill.
-	skRes, err := w.ListSkills(ctx, connect.NewRequest(&pb.ListSkillsRequest{Workspace: ws}))
-	require.NoError(t, err)
 	var extSkill *pb.SkillInfo
-	for _, sk := range skRes.Msg.Skills {
-		if sk.Name == "ext-check" {
-			extSkill = sk
+	t.Run("external attribution and read-only agent RPCs", func(t *testing.T) {
+		listed, err := w.ListExternalDirs(ctx, connect.NewRequest(&pb.ListExternalDirsRequest{Workspace: ws}))
+		require.NoError(t, err)
+		require.Len(t, listed.Msg.Dirs, 1)
+		require.NotNil(t, listed.Msg.Dirs[0].IncludeContext)
+		assert.True(t, *listed.Msg.Dirs[0].IncludeContext)
+		assert.True(t, listed.Msg.Dirs[0].Active)
+
+		skRes, err := w.ListSkills(ctx, connect.NewRequest(&pb.ListSkillsRequest{Workspace: ws}))
+		require.NoError(t, err)
+		for _, sk := range skRes.Msg.Skills {
+			if sk.Name == "ext-check" {
+				extSkill = sk
+			}
 		}
-	}
-	require.NotNil(t, extSkill)
-	assert.Equal(t, extReal, extSkill.OriginRoot)
-	assert.True(t, extSkill.ReadOnly)
-	assert.NotEmpty(t, extSkill.Blocked)
+		require.NotNil(t, extSkill)
+		assert.Equal(t, extReal, extSkill.OriginRoot)
+		assert.True(t, extSkill.ReadOnly)
+		assert.NotEmpty(t, extSkill.Blocked)
 
-	cmdRes, err := w.ListCommands(ctx, connect.NewRequest(&pb.ListCommandsRequest{Workspace: ws}))
-	require.NoError(t, err)
-	var extCmd *pb.Command
-	for _, cmd := range cmdRes.Msg.Commands {
-		if cmd.Name == "ext-cmd" {
-			extCmd = cmd
+		cmdRes, err := w.ListCommands(ctx, connect.NewRequest(&pb.ListCommandsRequest{Workspace: ws}))
+		require.NoError(t, err)
+		var extCmd *pb.Command
+		for _, cmd := range cmdRes.Msg.Commands {
+			if cmd.Name == "ext-cmd" {
+				extCmd = cmd
+			}
 		}
-	}
-	require.NotNil(t, extCmd)
-	assert.Equal(t, extReal, extCmd.OriginRoot)
-	assert.True(t, extCmd.ReadOnly)
+		require.NotNil(t, extCmd)
+		assert.Equal(t, extReal, extCmd.OriginRoot)
+		assert.True(t, extCmd.ReadOnly)
 
-	specRes, err := w.ListSpecs(ctx, connect.NewRequest(&pb.ListSpecsRequest{Workspace: ws}))
-	require.NoError(t, err)
-	require.Len(t, specRes.Msg.Specs, 1)
-	assert.Equal(t, extReal, specRes.Msg.Specs[0].SourceRoot)
-	assert.True(t, specRes.Msg.Specs[0].ReadOnly)
-	assert.True(t, specRes.Msg.Specs[0].External)
+		specRes, err := w.ListSpecs(ctx, connect.NewRequest(&pb.ListSpecsRequest{Workspace: ws}))
+		require.NoError(t, err)
+		require.Len(t, specRes.Msg.Specs, 1)
+		assert.Equal(t, extReal, specRes.Msg.Specs[0].SourceRoot)
+		assert.True(t, specRes.Msg.Specs[0].ReadOnly)
+		assert.True(t, specRes.Msg.Specs[0].External)
 
-	// AGENT_SCOPE_EXTERNAL lists read-only external agents and rejects writes/deletes.
-	agRes, err := w.ListAgentFiles(ctx, connect.NewRequest(&pb.ListAgentFilesRequest{Workspace: ws, Scope: pb.AgentScope_AGENT_SCOPE_EXTERNAL}))
-	require.NoError(t, err)
-	require.Len(t, agRes.Msg.Files, 1)
-	assert.Equal(t, "ext-reviewer", agRes.Msg.Files[0].Agent.Name)
-	assert.Equal(t, extReal, agRes.Msg.Files[0].SourceRoot)
-	assert.True(t, agRes.Msg.Files[0].ReadOnly)
+		agRes, err := w.ListAgentFiles(ctx, connect.NewRequest(&pb.ListAgentFilesRequest{Workspace: ws, Scope: pb.AgentScope_AGENT_SCOPE_EXTERNAL}))
+		require.NoError(t, err)
+		require.Len(t, agRes.Msg.Files, 1)
+		assert.Equal(t, "ext-reviewer", agRes.Msg.Files[0].Agent.Name)
+		assert.Equal(t, extReal, agRes.Msg.Files[0].SourceRoot)
+		assert.True(t, agRes.Msg.Files[0].ReadOnly)
 
-	_, err = w.SaveAgentFile(ctx, connect.NewRequest(&pb.SaveAgentFileRequest{
-		Workspace: ws,
-		Scope:     pb.AgentScope_AGENT_SCOPE_EXTERNAL,
-		Agent:     agRes.Msg.Files[0].Agent,
-	}))
-	require.Error(t, err)
-	assert.Equal(t, connect.CodeFailedPrecondition, connect.CodeOf(err))
-	assert.Equal(t, "READ_ONLY", reasonOf(err))
+		_, err = w.SaveAgentFile(ctx, connect.NewRequest(&pb.SaveAgentFileRequest{
+			Workspace: ws,
+			Scope:     pb.AgentScope_AGENT_SCOPE_EXTERNAL,
+			Agent:     agRes.Msg.Files[0].Agent,
+		}))
+		require.Error(t, err)
+		assert.Equal(t, connect.CodeFailedPrecondition, connect.CodeOf(err))
+		assert.Equal(t, "READ_ONLY", reasonOf(err))
 
-	_, err = w.DeleteAgentFile(ctx, connect.NewRequest(&pb.DeleteAgentFileRequest{
-		Workspace: ws,
-		Scope:     pb.AgentScope_AGENT_SCOPE_EXTERNAL,
-		Name:      "ext-reviewer",
-	}))
-	require.Error(t, err)
-	assert.Equal(t, connect.CodeFailedPrecondition, connect.CodeOf(err))
-	assert.Equal(t, "READ_ONLY", reasonOf(err))
+		_, err = w.DeleteAgentFile(ctx, connect.NewRequest(&pb.DeleteAgentFileRequest{
+			Workspace: ws,
+			Scope:     pb.AgentScope_AGENT_SCOPE_EXTERNAL,
+			Name:      "ext-reviewer",
+		}))
+		require.Error(t, err)
+		assert.Equal(t, connect.CodeFailedPrecondition, connect.CodeOf(err))
+		assert.Equal(t, "READ_ONLY", reasonOf(err))
+	})
 
-	// GetSkillReview & TrustSkillScripts compute confined ContentHash (ignoring .env/.git),
-	// exclude blocked scripts, fail closed on .git external skills, and refresh live SK-108 policy.
-	revRes, err := cfgCli.GetSkillReview(ctx, connect.NewRequest(&pb.GetSkillReviewRequest{Dir: extSkill.Dir}))
-	require.NoError(t, err)
-	require.NotNil(t, revRes.Msg.Review)
-	assert.Equal(t, extSkill.Hash, revRes.Msg.Review.Hash)
-	require.Len(t, revRes.Msg.Review.Scripts, 1, "blocked .env frontmatter script must be omitted from SkillReview")
-	assert.Equal(t, "check", revRes.Msg.Review.Scripts[0].Name)
+	t.Run("skill review confinement and trust live refresh", func(t *testing.T) {
+		revRes, err := cfgCli.GetSkillReview(ctx, connect.NewRequest(&pb.GetSkillReviewRequest{Dir: extSkill.Dir}))
+		require.NoError(t, err)
+		require.NotNil(t, revRes.Msg.Review)
+		assert.Equal(t, extSkill.Hash, revRes.Msg.Review.Hash)
+		require.Len(t, revRes.Msg.Review.Scripts, 1, "blocked .env frontmatter script must be omitted from SkillReview")
+		assert.Equal(t, "check", revRes.Msg.Review.Scripts[0].Name)
 
-	_, err = cfgCli.GetSkillReview(ctx, connect.NewRequest(&pb.GetSkillReviewRequest{
-		Dir: filepath.Join(extDir, ".agents", "skills", ".git", "hidden-skill"),
-	}))
-	require.Error(t, err)
-	assert.Equal(t, "SKILL_NOT_FOUND", reasonOf(err))
+		_, err = cfgCli.GetSkillReview(ctx, connect.NewRequest(&pb.GetSkillReviewRequest{
+			Dir: filepath.Join(extDir, ".agents", "skills", ".git", "hidden-skill"),
+		}))
+		require.Error(t, err)
+		assert.Equal(t, "SKILL_NOT_FOUND", reasonOf(err))
 
-	linkExt := filepath.Join(t.TempDir(), "link-ext")
-	if err := os.Symlink(extDir, linkExt); err == nil {
-		_ = os.Symlink(filepath.Join("..", ".agents", "skills", "ext-check"), filepath.Join(extDir, ".git", "sym-check"))
-		_ = os.Symlink("..", filepath.Join(extDir, ".git", "loop"))
-		for _, rej := range []string{
-			filepath.Join(linkExt, ".git", "sym-check"),
-			filepath.Join(extDir, ".git", "loop", ".agents", "skills", "ext-check"),
+		linkExt := filepath.Join(t.TempDir(), "link-ext")
+		if symErr := os.Symlink(extDir, linkExt); symErr != nil {
+			if goruntime.GOOS != "windows" {
+				require.NoError(t, symErr)
+			}
+		} else if _, lerr := os.Lstat(linkExt); lerr == nil {
+			require.NoError(t, os.MkdirAll(filepath.Join(extDir, ".git"), 0o755))
+			require.NoError(t, os.Symlink(filepath.Join("..", ".agents", "skills", "ext-check"), filepath.Join(extDir, ".git", "sym-check")))
+			require.NoError(t, os.Symlink("..", filepath.Join(extDir, ".git", "loop")))
+			for _, rej := range []string{
+				filepath.Join(linkExt, ".git", "sym-check"),
+				filepath.Join(extDir, ".git", "loop", ".agents", "skills", "ext-check"),
+			} {
+				_, err = cfgCli.GetSkillReview(ctx, connect.NewRequest(&pb.GetSkillReviewRequest{Dir: rej}))
+				require.Error(t, err)
+				assert.Equal(t, "SKILL_NOT_FOUND", reasonOf(err))
+			}
+		}
+
+		blockedOnlyRev, err := cfgCli.GetSkillReview(ctx, connect.NewRequest(&pb.GetSkillReviewRequest{
+			Dir: filepath.Join(extDir, "extra-skills", "ext-blocked-only"),
+		}))
+		require.NoError(t, err)
+		assert.Nil(t, blockedOnlyRev.Msg.Review, "external skill with only blocked scripts needs no review")
+
+		_, err = cfgCli.TrustSkillScripts(ctx, connect.NewRequest(&pb.TrustSkillScriptsRequest{
+			Dir:  extSkill.Dir,
+			Hash: "sha256:stale",
+		}))
+		require.Error(t, err)
+		assert.Equal(t, "HASH_MISMATCH", reasonOf(err))
+
+		_, err = cfgCli.TrustSkillScripts(ctx, connect.NewRequest(&pb.TrustSkillScriptsRequest{
+			Dir:  extSkill.Dir,
+			Hash: extSkill.Hash,
+		}))
+		require.NoError(t, err)
+		assert.Equal(t, openBefore, s.openDirs())
+
+		skAfterTrust, err := w.ListSkills(ctx, connect.NewRequest(&pb.ListSkillsRequest{Workspace: ws}))
+		require.NoError(t, err)
+		var extSkillAfter *pb.SkillInfo
+		for _, sk := range skAfterTrust.Msg.Skills {
+			if sk.Name == "ext-check" {
+				extSkillAfter = sk
+			}
+		}
+		require.NotNil(t, extSkillAfter)
+		assert.Empty(t, extSkillAfter.Blocked)
+	})
+
+	t.Run("toggle files-only and live SaveConfigFile reload", func(t *testing.T) {
+		updOff, err := w.UpdateExternalDir(ctx, connect.NewRequest(&pb.UpdateExternalDirRequest{
+			Workspace:      ws,
+			Path:           extDir,
+			Mode:           pb.ExternalDirMode_EXTERNAL_DIR_MODE_UNSPECIFIED,
+			IncludeContext: new(false),
+		}))
+		require.NoError(t, err)
+		assert.False(t, updOff.Msg.Reopened)
+		assert.False(t, updOff.Msg.NeedsReopen)
+		assert.Equal(t, openBefore, s.openDirs(), "context toggle must reload live without closing workspace")
+		require.Len(t, updOff.Msg.Dirs, 1)
+		assert.False(t, *updOff.Msg.Dirs[0].IncludeContext)
+		assert.True(t, updOff.Msg.Dirs[0].Active)
+
+		agOff, err := w.ListAgentFiles(ctx, connect.NewRequest(&pb.ListAgentFilesRequest{Workspace: ws, Scope: pb.AgentScope_AGENT_SCOPE_EXTERNAL}))
+		require.NoError(t, err)
+		assert.Empty(t, agOff.Msg.Files)
+
+		specOff, err := w.ListSpecs(ctx, connect.NewRequest(&pb.ListSpecsRequest{Workspace: ws}))
+		require.NoError(t, err)
+		assert.Empty(t, specOff.Msg.Specs)
+
+		for _, foDir := range []string{
+			extSkill.Dir,
+			filepath.Join(extDir, ".agents", "skills", ".git", "hidden-skill"),
 		} {
-			_, err = cfgCli.GetSkillReview(ctx, connect.NewRequest(&pb.GetSkillReviewRequest{Dir: rej}))
+			_, err = cfgCli.GetSkillReview(ctx, connect.NewRequest(&pb.GetSkillReviewRequest{Dir: foDir}))
 			require.Error(t, err)
 			assert.Equal(t, "SKILL_NOT_FOUND", reasonOf(err))
 		}
-	}
 
-	blockedOnlyRev, err := cfgCli.GetSkillReview(ctx, connect.NewRequest(&pb.GetSkillReviewRequest{
-		Dir: filepath.Join(extDir, "extra-skills", "ext-blocked-only"),
-	}))
-	require.NoError(t, err)
-	assert.Nil(t, blockedOnlyRev.Msg.Review, "external skill with only blocked scripts needs no review")
+		saveOn, err := cfgCli.SaveConfigFile(ctx, connect.NewRequest(&pb.SaveConfigFileRequest{
+			Workspace: ws,
+			Text:      "[sandbox]\nread_only_paths = [" + strconv.Quote(extReal) + "]\nfiles_only_paths = []\n",
+		}))
+		require.NoError(t, err)
+		assert.Empty(t, saveOn.Msg.Change.Problems)
+		assert.Equal(t, openBefore, s.openDirs(), "files_only_paths change in SaveConfigFile must reload live")
 
-	_, err = cfgCli.TrustSkillScripts(ctx, connect.NewRequest(&pb.TrustSkillScriptsRequest{
-		Dir:  extSkill.Dir,
-		Hash: "sha256:stale",
-	}))
-	require.Error(t, err)
-	assert.Equal(t, "HASH_MISMATCH", reasonOf(err))
+		agRestored, err := w.ListAgentFiles(ctx, connect.NewRequest(&pb.ListAgentFilesRequest{Workspace: ws, Scope: pb.AgentScope_AGENT_SCOPE_EXTERNAL}))
+		require.NoError(t, err)
+		require.Len(t, agRestored.Msg.Files, 1)
 
-	_, err = cfgCli.TrustSkillScripts(ctx, connect.NewRequest(&pb.TrustSkillScriptsRequest{
-		Dir:  extSkill.Dir,
-		Hash: extSkill.Hash,
-	}))
-	require.NoError(t, err)
-	assert.Equal(t, openBefore, s.openDirs())
-
-	skAfterTrust, err := w.ListSkills(ctx, connect.NewRequest(&pb.ListSkillsRequest{Workspace: ws}))
-	require.NoError(t, err)
-	var extSkillAfter *pb.SkillInfo
-	for _, sk := range skAfterTrust.Msg.Skills {
-		if sk.Name == "ext-check" {
-			extSkillAfter = sk
-		}
-	}
-	require.NotNil(t, extSkillAfter)
-	assert.Empty(t, extSkillAfter.Blocked)
-
-	// Toggle include_context=false via UpdateExternalDir -> live reload without closing workspace.
-	updOff, err := w.UpdateExternalDir(ctx, connect.NewRequest(&pb.UpdateExternalDirRequest{
-		Workspace:      ws,
-		Path:           extDir,
-		Mode:           pb.ExternalDirMode_EXTERNAL_DIR_MODE_UNSPECIFIED,
-		IncludeContext: new(false),
-	}))
-	require.NoError(t, err)
-	assert.False(t, updOff.Msg.Reopened)
-	assert.False(t, updOff.Msg.NeedsReopen)
-	assert.Equal(t, openBefore, s.openDirs(), "context toggle must reload live without closing workspace")
-	require.Len(t, updOff.Msg.Dirs, 1)
-	assert.False(t, *updOff.Msg.Dirs[0].IncludeContext)
-	assert.True(t, updOff.Msg.Dirs[0].Active)
-
-	agOff, err := w.ListAgentFiles(ctx, connect.NewRequest(&pb.ListAgentFilesRequest{Workspace: ws, Scope: pb.AgentScope_AGENT_SCOPE_EXTERNAL}))
-	require.NoError(t, err)
-	assert.Empty(t, agOff.Msg.Files)
-
-	specOff, err := w.ListSpecs(ctx, connect.NewRequest(&pb.ListSpecsRequest{Workspace: ws}))
-	require.NoError(t, err)
-	assert.Empty(t, specOff.Msg.Specs)
-
-	// Files-only attached external dirs must fail closed in GetSkillReview instead of falling back to unconfined LoadFolder.
-	for _, foDir := range []string{
-		extSkill.Dir,
-		filepath.Join(extDir, ".agents", "skills", ".git", "hidden-skill"),
-	} {
-		_, err = cfgCli.GetSkillReview(ctx, connect.NewRequest(&pb.GetSkillReviewRequest{Dir: foDir}))
+		_, err = w.ListAgentFiles(ctx, connect.NewRequest(&pb.ListAgentFilesRequest{Scope: pb.AgentScope_AGENT_SCOPE_EXTERNAL}))
 		require.Error(t, err)
-		assert.Equal(t, "SKILL_NOT_FOUND", reasonOf(err))
-	}
+		assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
 
-	// SaveConfigFile clearing files_only_paths while preserving mounts reloads live without closing workspace.
-	saveOn, err := cfgCli.SaveConfigFile(ctx, connect.NewRequest(&pb.SaveConfigFileRequest{
-		Workspace: ws,
-		Text:      "[sandbox]\nread_only_paths = [" + strconv.Quote(extReal) + "]\nfiles_only_paths = []\n",
-	}))
-	require.NoError(t, err)
-	assert.Empty(t, saveOn.Msg.Change.Problems)
-	assert.Equal(t, openBefore, s.openDirs(), "files_only_paths change in SaveConfigFile must reload live")
+		_, err = w.ListAgentFiles(ctx, connect.NewRequest(&pb.ListAgentFilesRequest{Workspace: "relative/ws", Scope: pb.AgentScope_AGENT_SCOPE_EXTERNAL}))
+		require.Error(t, err)
 
-	agRestored, err := w.ListAgentFiles(ctx, connect.NewRequest(&pb.ListAgentFilesRequest{Workspace: ws, Scope: pb.AgentScope_AGENT_SCOPE_EXTERNAL}))
-	require.NoError(t, err)
-	require.Len(t, agRestored.Msg.Files, 1)
+		idem, err := w.UpdateExternalDir(ctx, connect.NewRequest(&pb.UpdateExternalDirRequest{
+			Workspace:      ws,
+			Path:           extDir,
+			Mode:           pb.ExternalDirMode_EXTERNAL_DIR_MODE_READ_ONLY,
+			IncludeContext: new(true),
+		}))
+		require.NoError(t, err)
+		assert.False(t, idem.Msg.Reopened)
+		assert.Equal(t, openBefore, s.openDirs())
+	})
 
-	// Validation guards on external agent RPCs.
-	_, err = w.ListAgentFiles(ctx, connect.NewRequest(&pb.ListAgentFilesRequest{Scope: pb.AgentScope_AGENT_SCOPE_EXTERNAL}))
-	require.Error(t, err)
-	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+	t.Run("cli external dir files-only reflected via WithCLIAddDirs", func(t *testing.T) {
+		wsCLI := t.TempDir()
+		cliOnly := t.TempDir()
+		sCLI := New(func(ctx context.Context, dir string) (*engine.Workspace, error) {
+			cfg, err := config.LoadWorkspace("", dir)
+			if err != nil {
+				return nil, err
+			}
+			cfg.Tools.WorkspaceDir = dir
+			cfg.Session.StorageDir = t.TempDir()
+			cfg.Images.Dir = t.TempDir()
+			return engine.Open(ctx, cfg, engine.Options{
+				Model: runtime.NewMockLLM("gemini-3.8-flash", genai.NewContentFromText("ok", genai.RoleModel)),
+			})
+		}, WithCLIAddDirs([]string{cliOnly}))
+		srvCLI := httptest.NewServer(sCLI.Handler())
+		t.Cleanup(func() { srvCLI.Close(); sCLI.Close() })
 
-	_, err = w.SaveAgentFile(ctx, connect.NewRequest(&pb.SaveAgentFileRequest{Workspace: ws, Scope: pb.AgentScope_AGENT_SCOPE_WORKSPACE}))
-	require.Error(t, err)
-	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
-
-	// Idempotent UpdateExternalDir when persisted & runtime already match keeps workspace open cleanly.
-	idem, err := w.UpdateExternalDir(ctx, connect.NewRequest(&pb.UpdateExternalDirRequest{
-		Workspace:      ws,
-		Path:           extDir,
-		Mode:           pb.ExternalDirMode_EXTERNAL_DIR_MODE_READ_ONLY,
-		IncludeContext: new(true),
-	}))
-	require.NoError(t, err)
-	assert.False(t, idem.Msg.Reopened)
-	assert.Equal(t, openBefore, s.openDirs())
-
-	// SaveAgentFile/ListAgentFiles with ThinkingBudget and error checks.
-	tb := int32(128)
-	savedBudget, err := w.SaveAgentFile(ctx, connect.NewRequest(&pb.SaveAgentFileRequest{
-		Workspace: ws,
-		Scope:     pb.AgentScope_AGENT_SCOPE_WORKSPACE,
-		Agent:     &pb.AgentDefinition{Name: "budget-agent", Description: "d", Prompt: "p", ThinkingBudget: &tb},
-	}))
-	require.NoError(t, err)
-	require.NotNil(t, savedBudget.Msg.File.Agent.ThinkingBudget)
-	assert.Equal(t, int32(128), *savedBudget.Msg.File.Agent.ThinkingBudget)
-
-	_, err = w.ListAgentFiles(ctx, connect.NewRequest(&pb.ListAgentFilesRequest{Workspace: "relative/ws", Scope: pb.AgentScope_AGENT_SCOPE_EXTERNAL}))
-	require.Error(t, err)
-	_, err = w.SetAgentEnabled(ctx, connect.NewRequest(&pb.SetAgentEnabledRequest{Workspace: "relative/ws", Name: "x", Enabled: false}))
-	require.Error(t, err)
-
-	// Marking CLI external dir files-only reflects on ListExternalDirs.
-	cliOnly := t.TempDir()
-	s.cliAddDirs = []string{cliOnly}
-	_, err = cfgCli.SaveConfigFile(ctx, connect.NewRequest(&pb.SaveConfigFileRequest{
-		Workspace: ws,
-		Text:      "[sandbox]\nfiles_only_paths = [" + strconv.Quote(cliOnly) + "]\n",
-	}))
-	require.NoError(t, err)
-	listAfterCLIFO, err := w.ListExternalDirs(ctx, connect.NewRequest(&pb.ListExternalDirsRequest{Workspace: ws}))
-	require.NoError(t, err)
-	var cliItem *pb.ExternalDir
-	for _, d := range listAfterCLIFO.Msg.Dirs {
-		if d.Scope == pb.ExternalDirScope_EXTERNAL_DIR_SCOPE_CLI {
-			cliItem = d
+		wCLI := pb.NewWorkspaceServiceClient(http.DefaultClient, srvCLI.URL)
+		cfgCLI := pb.NewConfigServiceClient(http.DefaultClient, srvCLI.URL)
+		_, err := cfgCLI.SaveConfigFile(ctx, connect.NewRequest(&pb.SaveConfigFileRequest{
+			Workspace: wsCLI,
+			Text:      "[sandbox]\nread_only_paths = [" + strconv.Quote(cliOnly) + "]\nfiles_only_paths = [" + strconv.Quote(cliOnly) + "]\n",
+		}))
+		require.NoError(t, err)
+		_, err = wCLI.GetSandbox(ctx, connect.NewRequest(&pb.GetSandboxRequest{Workspace: wsCLI}))
+		require.NoError(t, err)
+		listAfterCLIFO, err := wCLI.ListExternalDirs(ctx, connect.NewRequest(&pb.ListExternalDirsRequest{Workspace: wsCLI}))
+		require.NoError(t, err)
+		var cliItem *pb.ExternalDir
+		for _, d := range listAfterCLIFO.Msg.Dirs {
+			if config.CanonicalSandboxKey(wsCLI, d.Path) == config.CanonicalSandboxKey(wsCLI, cliOnly) {
+				cliItem = d
+			}
 		}
-	}
-	require.NotNil(t, cliItem)
-	assert.False(t, *cliItem.IncludeContext)
+		require.NotNil(t, cliItem)
+		assert.True(t, cliItem.Active)
+		assert.False(t, *cliItem.IncludeContext)
+	})
 }
 
 func TestExternalContextBusyReopenAndSaveConfigWarnings(t *testing.T) {

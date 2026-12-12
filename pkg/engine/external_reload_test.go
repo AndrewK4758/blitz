@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/retail-cortex/blitz/pkg/api"
 	"github.com/retail-cortex/blitz/pkg/config"
@@ -117,7 +118,7 @@ func TestExternalSkillScriptBlockedWithoutProjectConfigAndTrustsLive(t *testing.
 	sk := skillByName(t, w, "ext-script")
 	assert.NotEmpty(t, sk.Hash)
 	assert.NotEmpty(t, sk.Blocked)
-	assert.True(t, strings.Contains(strings.Join(sk.Blocked, "\n"), "blitz trust"))
+	assert.Contains(t, strings.Join(sk.Blocked, "\n"), "blitz trust")
 
 	// Trust via HashTrust and refresh policy live without reopening workspace.
 	require.NoError(t, skillTrust(w.settings()).Trust(sk.Dir, sk.Hash))
@@ -267,31 +268,37 @@ func TestReloadExternalContextLiveAndBusy(t *testing.T) {
 	assert.True(t, hasAgent, "external agent should reload when include_context restored")
 	assert.Equal(t, "spec-skill", skillByName(t, w, "spec-skill").Name)
 
-	// Busy state refuses live reload cleanly and requests reopen.
-	w.activeOps.Add(1)
-	assert.True(t, w.ContextBusy())
-	needsReopen, err = w.ReloadExternalContext(context.Background())
+	// In-flight turn refuses live reload cleanly and requests reopen.
+	w.Close()
+	held := &heldModel{release: make(chan struct{})}
+	t.Cleanup(held.open)
+	wBusy, _ := openWorkspaceInDir(t, home, primary, nil, Options{Model: held})
+	sid := newSession(t, wBusy).ID
+	done := make(chan error, 1)
+	go func() {
+		_, rerr := wBusy.Run(context.Background(), sid, api.Turn{Text: "busy"}, nil)
+		done <- rerr
+	}()
+	require.Eventually(t, wBusy.ContextBusy, 5*time.Second, 10*time.Millisecond)
+	needsReopen, err = wBusy.ReloadExternalContext(context.Background())
 	assert.NoError(t, err)
 	assert.True(t, needsReopen)
-	w.activeOps.Add(-1)
-	assert.False(t, w.ContextBusy())
+	held.open()
+	require.NoError(t, <-done)
+	assert.False(t, wBusy.ContextBusy())
 }
 
 func TestWarnPinLoadFailuresCollapsesDuplicates(t *testing.T) {
 	base := evalTempRoot(t)
-	home := filepath.Join(base, "home")
-	primary := filepath.Join(base, "primary")
-	extDir := filepath.Join(base, "ext-agents")
-	require.NoError(t, os.MkdirAll(primary, 0o755))
-	require.NoError(t, os.MkdirAll(extDir, 0o755))
-
+	home, primary, extDir, extFO := filepath.Join(base, "home"), filepath.Join(base, "primary"), filepath.Join(base, "ext-agents"), filepath.Join(base, "ext-fo")
+	for _, d := range []string{primary, extDir, extFO} {
+		require.NoError(t, os.MkdirAll(d, 0o755))
+	}
 	writeTestFile(t, extDir, ".agents/agents/alpha.md", "---\nname: alpha\ndescription: a\ndefault_model: missing-pin\n---\nA\n")
 	writeTestFile(t, extDir, ".agents/agents/beta.md", "---\nname: beta\ndescription: b\ndefault_model: missing-pin\n---\nB\n")
 	writeTestFile(t, extDir, ".agents/agents/solo.md", "---\nname: solo\ndescription: s\ndefault_model: other-pin\n---\nS\n")
 
 	cfgDir := filepath.Join(home, ".blitz")
-	extFO := filepath.Join(base, "ext-fo")
-	require.NoError(t, os.MkdirAll(extFO, 0o755))
 	_, _, err := config.AddExternalDirWithContext(cfgDir, primary, extDir, config.ModeReadOnly, true)
 	require.NoError(t, err)
 	_, _, err = config.AddExternalDirWithContext(cfgDir, primary, extFO, config.ModeReadOnly, false)
@@ -305,7 +312,6 @@ func TestWarnPinLoadFailuresCollapsesDuplicates(t *testing.T) {
 			return mockModels(ctx, cfg, name)
 		},
 	})
-
 	joined := strings.Join(*warnings, "\n")
 	assert.Contains(t, joined, "alpha, beta are pinned to missing-pin")
 	assert.Contains(t, joined, "solo is pinned to other-pin")
@@ -314,18 +320,15 @@ func TestWarnPinLoadFailuresCollapsesDuplicates(t *testing.T) {
 
 func TestReloadExternalContextPinsAndErrors(t *testing.T) {
 	base := evalTempRoot(t)
-	home := filepath.Join(base, "home")
-	primary := filepath.Join(base, "primary")
-	extDir := filepath.Join(base, "ext-pins")
-	require.NoError(t, os.MkdirAll(primary, 0o755))
-	require.NoError(t, os.MkdirAll(extDir, 0o755))
-
+	home, primary, extDir := filepath.Join(base, "home"), filepath.Join(base, "primary"), filepath.Join(base, "ext-pins")
+	for _, d := range []string{primary, extDir} {
+		require.NoError(t, os.MkdirAll(d, 0o755))
+	}
 	writeTestFile(t, extDir, ".agents/agents/good.md", "---\nname: good\ndescription: g\ndefault_model: ok-pin\n---\nG\n")
 	writeTestFile(t, extDir, ".agents/agents/bad.md", "---\nname: bad\ndescription: b\ndefault_model: fail-pin\n---\nB\n")
 	writeTestFile(t, extDir, ".agents/agents/bad2.md", "---\nname: bad2\ndescription: b2\ndefault_model: fail-pin\n---\nB2\n")
 
 	cfgDir := filepath.Join(home, ".blitz")
-	// Mount files-only first, then toggle include_context=true so ReloadExternalContext exercises fresh pin failures + unpin.
 	_, _, err := config.AddExternalDirWithContext(cfgDir, primary, extDir, config.ModeReadOnly, false)
 	require.NoError(t, err)
 
@@ -339,16 +342,14 @@ func TestReloadExternalContextPinsAndErrors(t *testing.T) {
 	})
 	assert.Empty(t, *warnings)
 
-	optTrue := true
-	_, _, err = config.UpdateExternalDirWithOptions(cfgDir, primary, extDir, config.ExternalDirUpdate{IncludeContext: &optTrue})
+	_, _, err = config.UpdateExternalDirWithOptions(cfgDir, primary, extDir, config.ExternalDirUpdate{IncludeContext: new(true)})
 	require.NoError(t, err)
 	needsReopen, err := w.ReloadExternalContext(context.Background())
 	require.NoError(t, err)
 	assert.False(t, needsReopen)
 	assert.Contains(t, strings.Join(*warnings, "\n"), "bad, bad2 are pinned to fail-pin")
 
-	optFalse := false
-	_, _, err = config.UpdateExternalDirWithOptions(cfgDir, primary, extDir, config.ExternalDirUpdate{IncludeContext: &optFalse})
+	_, _, err = config.UpdateExternalDirWithOptions(cfgDir, primary, extDir, config.ExternalDirUpdate{IncludeContext: new(false)})
 	require.NoError(t, err)
 	_, err = w.ReloadExternalContext(context.Background())
 	require.NoError(t, err)
@@ -362,16 +363,13 @@ func TestReloadExternalContextPinsAndErrors(t *testing.T) {
 
 func TestConcurrentReloadAndTrustReadsRaceFree(t *testing.T) {
 	base := evalTempRoot(t)
-	home := filepath.Join(base, "home")
-	primary := filepath.Join(base, "primary")
-	extDir := filepath.Join(base, "ext-race")
+	home, primary, extDir := filepath.Join(base, "home"), filepath.Join(base, "primary"), filepath.Join(base, "ext-race")
 	require.NoError(t, os.MkdirAll(primary, 0o755))
 	require.NoError(t, os.MkdirAll(extDir, 0o755))
 	writeTestFile(t, primary, ".blitz/settings.toml", "model = \"gpt-4o\"\n")
 	writeTestFile(t, extDir, "AGENTS.md", "Ext\n")
 
-	cfgDir := filepath.Join(home, ".blitz")
-	_, _, err := config.AddExternalDirWithContext(cfgDir, primary, extDir, config.ModeReadOnly, true)
+	_, _, err := config.AddExternalDirWithContext(filepath.Join(home, ".blitz"), primary, extDir, config.ModeReadOnly, true)
 	require.NoError(t, err)
 	w, _ := openWorkspaceInDir(t, home, primary, nil, Options{TrustProject: true})
 	var wg sync.WaitGroup

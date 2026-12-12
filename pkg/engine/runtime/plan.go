@@ -126,9 +126,6 @@ func WithAllowedTools(names []string) ExecOption {
 		}
 		s.allowed = map[string]bool{}
 		s.allowedPatterns = slices.Clone(names)
-		if s.allowedPatterns == nil {
-			s.allowedPatterns = []string{}
-		}
 		for _, n := range names {
 			for _, resolved := range tools.ResolveToolAliases(n) {
 				s.allowed[resolved] = true
@@ -174,14 +171,6 @@ func mapKeysSorted(m map[string]bool) []string {
 	return out
 }
 
-func allowedDisplayNames(allowed map[string]bool, patterns []string) []string {
-	if len(patterns) == 0 {
-		return mapKeysSorted(allowed)
-	}
-	if len(allowed) > 0 {
-		return mapKeysSorted(allowed)
-	}
-	out := slices.Clone(patterns)
-	slices.Sort(out)
-	return out
+func allowedDisplayNames(allowed map[string]bool, _ []string) []string {
+	return mapKeysSorted(allowed)
 }

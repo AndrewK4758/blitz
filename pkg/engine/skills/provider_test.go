@@ -17,6 +17,7 @@ package skills
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -516,7 +517,8 @@ func TestExternalOriginsAndSetDirsPreservation(t *testing.T) {
 	assert.Equal(t, "pri-skill", shared.Description, "primary must win over external")
 	assert.Empty(t, shared.OriginRoot)
 
-	// Re-tagging external origins must copy-on-write without mutating previously fetched *Skill.
+	// Re-tagging with identical mode is a no-op; switching ro -> rw copy-on-writes without mutating old *Skill.
+	p.SetExternalOrigins([]ExternalOrigin{{Dir: extDir, Mode: "ro"}})
 	p.SetExternalOrigins([]ExternalOrigin{{Dir: extDir, Mode: "rw"}})
 	assert.Equal(t, "ro", extSkill.Mode)
 	updated, ok := p.Get("spec-check")
@@ -559,6 +561,23 @@ func TestExternalOriginsUpdatesVersionedByDirSkills(t *testing.T) {
 	assert.Equal(t, "rw", sRW.Mode)
 }
 
+func trySkillSymlink(t *testing.T, target, link string) bool {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		if runtime.GOOS == "windows" {
+			return false
+		}
+		require.NoError(t, err)
+	}
+	if _, err := os.Lstat(link); err != nil {
+		if runtime.GOOS == "windows" {
+			return false
+		}
+		require.NoError(t, err)
+	}
+	return true
+}
+
 func TestExternalSkillConfinementAndRefresh(t *testing.T) {
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
@@ -586,140 +605,147 @@ func TestExternalSkillConfinementAndRefresh(t *testing.T) {
 	writeMD(filepath.Join(skillsRoot, ".git", "hidden-skill"), "git-skill", "Git")
 	writeMD(filepath.Join(skillsRoot, "node_modules", "pkg-skill"), "pkg-skill", "NodePkg")
 	writeMD(filepath.Join(outside, "ext-skill"), "outside-skill", "Outside")
-	_ = os.Symlink(filepath.Join(skillsRoot, "good-skill", "SKILL.md"), filepath.Join(skillsRoot, "sym-inside-skill", "SKILL.md"))
-	_ = os.Symlink(filepath.Join(outside, "ext-skill", "SKILL.md"), filepath.Join(skillsRoot, "sym-outside-skill", "SKILL.md"))
+	trySkillSymlink(t, filepath.Join(skillsRoot, "good-skill", "SKILL.md"), filepath.Join(skillsRoot, "sym-inside-skill", "SKILL.md"))
+	trySkillSymlink(t, filepath.Join(outside, "ext-skill", "SKILL.md"), filepath.Join(skillsRoot, "sym-outside-skill", "SKILL.md"))
 
-	p, err := NewProvider()
-	require.NoError(t, err)
-	p.SetExternalOrigins([]ExternalOrigin{{Dir: extDir, Mode: "ro"}})
-	p.SetBlocked(func(path string) bool {
-		return strings.Contains(path, "blocked-skill")
+	t.Run("discovery filtering and refresh", func(t *testing.T) {
+		p, err := NewProvider()
+		require.NoError(t, err)
+		p.SetExternalOrigins([]ExternalOrigin{{Dir: extDir, Mode: "ro"}})
+		p.SetBlocked(func(path string) bool {
+			return strings.Contains(path, "blocked-skill")
+		})
+
+		require.NoError(t, p.DiscoverExternal([]string{skillsRoot, filepath.Join(extDir, ".agents", "missing-skills")}))
+		s, ok := p.Get("good-skill")
+		require.True(t, ok)
+		assert.Equal(t, extDir, s.OriginRoot)
+		assert.Equal(t, "Good initial", s.Description)
+		for _, disallowed := range []string{"blocked-skill", "git-skill", "pkg-skill", "outside-skill"} {
+			_, found := p.Get(disallowed)
+			assert.False(t, found, "confined external discovery must reject %s", disallowed)
+		}
+		for _, sItem := range p.List() {
+			assert.NotEqual(t, filepath.Join(skillsRoot, "sym-inside-skill"), sItem.HostDir(), "symlinked SKILL.md inside root must also be rejected")
+		}
+
+		assert.False(t, p.Refresh())
+		writeMD(filepath.Join(skillsRoot, "good-skill"), "good-skill", "Good updated")
+		assert.True(t, p.Refresh())
+		s2, ok := p.Get("good-skill")
+		require.True(t, ok)
+		assert.Equal(t, "Good updated", s2.Description)
+		require.NoError(t, p.Reload())
 	})
 
-	require.NoError(t, p.DiscoverExternal([]string{skillsRoot, filepath.Join(extDir, ".agents", "missing-skills")}))
-	s, ok := p.Get("good-skill")
-	require.True(t, ok)
-	assert.Equal(t, extDir, s.OriginRoot)
-	assert.Equal(t, "Good initial", s.Description)
-	for _, disallowed := range []string{"blocked-skill", "git-skill", "pkg-skill", "outside-skill"} {
-		_, found := p.Get(disallowed)
-		assert.False(t, found, "confined external discovery must reject %s", disallowed)
-	}
-	for _, sItem := range p.List() {
-		assert.NotEqual(t, filepath.Join(skillsRoot, "sym-inside-skill"), sItem.HostDir(), "symlinked SKILL.md inside root must also be rejected")
-	}
-
-	// Unchanged external root returns Refresh() == false; edited SKILL.md returns true.
-	assert.False(t, p.Refresh())
-	writeMD(filepath.Join(skillsRoot, "good-skill"), "good-skill", "Good updated")
-	assert.True(t, p.Refresh())
-	s2, ok := p.Get("good-skill")
-	require.True(t, ok)
-	assert.Equal(t, "Good updated", s2.Description)
-	require.NoError(t, p.Reload())
-
-	// Symlinked external root resolves to extDir and missing roots fail closed safely.
-	extLink := filepath.Join(base, "ext-skills-link")
-	_ = os.Symlink(extDir, extLink)
-	p2, err := NewProvider()
-	require.NoError(t, err)
-	p2.SetExternalOrigins([]ExternalOrigin{
-		{Dir: filepath.Join(base, "missing-root"), Mode: "ro"},
-		{Dir: extDir, Mode: "ro"},
+	t.Run("symlinked root resolves cleanly and missing roots fail closed", func(t *testing.T) {
+		extLink := filepath.Join(base, "ext-skills-link")
+		searchDirs := []string{
+			filepath.Join(base, "missing-root", ".agents", "skills"),
+			filepath.Join(extDir, ".git"),
+		}
+		linked := trySkillSymlink(t, extDir, extLink)
+		if linked {
+			searchDirs = append(searchDirs, filepath.Join(extLink, ".agents", "skills"))
+		}
+		p2, err := NewProvider()
+		require.NoError(t, err)
+		p2.SetExternalOrigins([]ExternalOrigin{
+			{Dir: filepath.Join(base, "missing-root"), Mode: "ro"},
+			{Dir: extDir, Mode: "ro"},
+		})
+		assert.NoError(t, p2.DiscoverExternal(searchDirs))
+		if linked {
+			_, okLinked := p2.Get("good-skill")
+			assert.True(t, okLinked)
+		}
 	})
-	assert.NoError(t, p2.DiscoverExternal([]string{
-		filepath.Join(base, "missing-root", ".agents", "skills"),
-		filepath.Join(extDir, ".git"),
-		filepath.Join(extLink, ".agents", "skills"),
-	}))
-	_, okLinked := p2.Get("good-skill")
-	assert.True(t, okLinked)
 
-	// Confined external skill bundles exclude blocked/hidden/.git and symlinked
-	// references from both scanBundle metadata and ReadScript / ScriptPath.
-	bundleDir := filepath.Join(skillsRoot, "bundle-skill")
-	require.NoError(t, os.MkdirAll(filepath.Join(bundleDir, "references", ".git"), 0o755))
-	require.NoError(t, os.MkdirAll(filepath.Join(bundleDir, "references", "blocked-dir"), 0o755))
-	require.NoError(t, os.MkdirAll(filepath.Join(bundleDir, "scripts"), 0o755))
-	require.NoError(t, os.MkdirAll(filepath.Join(bundleDir, "scenarios"), 0o755))
-	writeMD(bundleDir, "bundle-skill", "Has references")
-	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, ".env"), []byte("ROOT_SECRET=1\n"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "references", "ok.md"), []byte("safe ref\n"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "references", "secret.md"), []byte("blocked secret\n"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "references", "blocked-dir", "note.md"), []byte("under blocked dir\n"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "references", ".env"), []byte("TOKEN=hidden\n"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "references", ".git", "config"), []byte("gitcfg\n"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "scripts", "run.sh"), []byte("#!/bin/sh\necho ok\n"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "scripts", "secret.sh"), []byte("#!/bin/sh\necho nope\n"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "scenarios", "ok.md"), []byte("---\nprompt: run ok\n---\nExpect ok.\n"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "scenarios", "secret.md"), []byte("---\nprompt: leak\n---\nBlocked.\n"), 0o644))
-	_ = os.Symlink(filepath.Join(outside, "ext-skill", "SKILL.md"), filepath.Join(bundleDir, "scenarios", "escape.md"))
-	_ = os.Symlink(filepath.Join(outside, "ext-skill", "SKILL.md"), filepath.Join(bundleDir, "references", "escape.md"))
+	t.Run("bundle references hashing copy policy and scenarios", func(t *testing.T) {
+		bundleDir := filepath.Join(skillsRoot, "bundle-skill")
+		require.NoError(t, os.MkdirAll(filepath.Join(bundleDir, "references", ".git"), 0o755))
+		require.NoError(t, os.MkdirAll(filepath.Join(bundleDir, "references", "blocked-dir"), 0o755))
+		require.NoError(t, os.MkdirAll(filepath.Join(bundleDir, "scripts"), 0o755))
+		require.NoError(t, os.MkdirAll(filepath.Join(bundleDir, "scenarios"), 0o755))
+		writeMD(bundleDir, "bundle-skill", "Has references")
+		require.NoError(t, os.WriteFile(filepath.Join(bundleDir, ".env"), []byte("ROOT_SECRET=1\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "references", "ok.md"), []byte("safe ref\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "references", "secret.md"), []byte("blocked secret\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "references", "blocked-dir", "note.md"), []byte("under blocked dir\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "references", ".env"), []byte("TOKEN=hidden\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "references", ".git", "config"), []byte("gitcfg\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "scripts", "run.sh"), []byte("#!/bin/sh\necho ok\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "scripts", "secret.sh"), []byte("#!/bin/sh\necho nope\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "scenarios", "ok.md"), []byte("---\nprompt: run ok\n---\nExpect ok.\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "scenarios", "secret.md"), []byte("---\nprompt: leak\n---\nBlocked.\n"), 0o644))
+		trySkillSymlink(t, filepath.Join(outside, "ext-skill", "SKILL.md"), filepath.Join(bundleDir, "scenarios", "escape.md"))
+		trySkillSymlink(t, filepath.Join(outside, "ext-skill", "SKILL.md"), filepath.Join(bundleDir, "references", "escape.md"))
 
-	tsDir := filepath.Join(skillsRoot, "ts-declared-skill")
-	require.NoError(t, os.MkdirAll(filepath.Join(tsDir, "scripts"), 0o755))
-	require.NoError(t, os.MkdirAll(filepath.Join(tsDir, "references", ".git"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(tsDir, "SKILL.md"), []byte("---\nname: ts-declared-skill\ndescription: TS skill\nscripts:\n  - name: safe\n    language: typescript\n    relative_path: scripts/safe.ts\n  - name: blocked_ts\n    language: typescript\n    relative_path: scripts/secret.ts\n  - name: hidden_env\n    language: typescript\n    relative_path: references/.env\n  - name: git_ts\n    language: typescript\n    relative_path: references/.git/evil.ts\n---\nBody\n"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(tsDir, "scripts", "safe.ts"), []byte("console.log('ok');\n"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(tsDir, "scripts", "secret.ts"), []byte("console.log('bad');\n"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(tsDir, "references", ".env"), []byte("console.log('env');\n"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(tsDir, "references", ".git", "evil.ts"), []byte("console.log('git');\n"), 0o644))
+		tsDir := filepath.Join(skillsRoot, "ts-declared-skill")
+		require.NoError(t, os.MkdirAll(filepath.Join(tsDir, "scripts"), 0o755))
+		require.NoError(t, os.MkdirAll(filepath.Join(tsDir, "references", ".git"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(tsDir, "SKILL.md"), []byte("---\nname: ts-declared-skill\ndescription: TS skill\nscripts:\n  - name: safe\n    language: typescript\n    relative_path: scripts/safe.ts\n  - name: blocked_ts\n    language: typescript\n    relative_path: scripts/secret.ts\n  - name: hidden_env\n    language: typescript\n    relative_path: references/.env\n  - name: git_ts\n    language: typescript\n    relative_path: references/.git/evil.ts\n---\nBody\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(tsDir, "scripts", "safe.ts"), []byte("console.log('ok');\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(tsDir, "scripts", "secret.ts"), []byte("console.log('bad');\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(tsDir, "references", ".env"), []byte("console.log('env');\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(tsDir, "references", ".git", "evil.ts"), []byte("console.log('git');\n"), 0o644))
 
-	p3, err := NewProvider()
-	require.NoError(t, err)
-	p3.SetExternalOrigins([]ExternalOrigin{{Dir: extDir, Mode: "ro"}})
-	p3.SetBlocked(func(target string) bool {
-		baseName := filepath.Base(target)
-		return baseName == "secret.md" || baseName == ".env" || baseName == "secret.sh" || baseName == "secret.ts" || baseName == "blocked-dir"
+		p3, err := NewProvider()
+		require.NoError(t, err)
+		p3.SetExternalOrigins([]ExternalOrigin{{Dir: extDir, Mode: "ro"}})
+		p3.SetBlocked(func(target string) bool {
+			baseName := filepath.Base(target)
+			return baseName == "secret.md" || baseName == ".env" || baseName == "secret.sh" || baseName == "secret.ts" || baseName == "blocked-dir"
+		})
+		require.NoError(t, p3.DiscoverExternal([]string{skillsRoot}))
+		bs, ok := p3.Get("bundle-skill")
+		require.True(t, ok)
+		assert.Equal(t, []string{"references/ok.md"}, bs.References)
+		assert.Equal(t, []string{"references/ok.md"}, bs.Resources)
+		assert.Len(t, bs.Scripts, 1)
+		assert.Equal(t, "run", bs.Scripts[0].Name)
+		data, err := bs.ReadScript("references/ok.md")
+		require.NoError(t, err)
+		assert.Equal(t, "safe ref\n", string(data))
+		for _, forbidden := range []string{".env", "references/secret.md", "references/blocked-dir/note.md", "references/.env", "references/.git/config", "references/escape.md", "references/missing.md", "scripts/secret.sh", "references", "../outside"} {
+			_, rerr := bs.ReadScript(forbidden)
+			assert.Error(t, rerr, "ReadScript must block %s", forbidden)
+		}
+
+		hashBefore, err := bs.ContentHash()
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(bundleDir, ".env"), []byte("ROOT_SECRET=changed\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "references", "blocked-dir", "note.md"), []byte("changed blocked\n"), 0o644))
+		hashAfter, err := bs.ContentHash()
+		require.NoError(t, err)
+		assert.Equal(t, hashBefore, hashAfter, "ContentHash must ignore blocked files and directories")
+
+		copyDest := filepath.Join(base, "copied-bundle")
+		require.NoError(t, bs.CopyTo(copyDest))
+		_, err = os.Stat(filepath.Join(copyDest, "SKILL.md"))
+		assert.NoError(t, err)
+		_, err = os.Stat(filepath.Join(copyDest, "references", "ok.md"))
+		assert.NoError(t, err)
+		for _, excluded := range []string{".env", "env", "references/secret.md", "references/blocked-dir/note.md", "references/.env", "references/.git/config", "scripts/secret.sh"} {
+			_, serr := os.Stat(filepath.Join(copyDest, filepath.FromSlash(excluded)))
+			assert.Error(t, serr, "CopyTo must exclude %s", excluded)
+		}
+
+		tsSkill, ok := p3.Get("ts-declared-skill")
+		require.True(t, ok)
+		pol := config.DefaultConfig().Skills.Policy
+		ev := Evaluate(tsSkill, pol)
+		require.Len(t, ev.Scripts, 4)
+		assert.True(t, ev.Scripts[0].Allowed, "unblocked scripts/safe.ts should be allowed")
+		for _, idx := range []int{1, 2, 3} {
+			assert.False(t, ev.Scripts[idx].Allowed, "blocked frontmatter script %s must be denied", ev.Scripts[idx].Name)
+		}
+
+		scens := Scenarios(bs)
+		require.Len(t, scens, 1)
+		assert.Equal(t, "ok", scens[0].Name)
+		assert.Empty(t, Scenarios(tsSkill), "confined skill without scenarios directory returns empty")
 	})
-	require.NoError(t, p3.DiscoverExternal([]string{skillsRoot}))
-	bs, ok := p3.Get("bundle-skill")
-	require.True(t, ok)
-	assert.Equal(t, []string{"references/ok.md"}, bs.References)
-	assert.Equal(t, []string{"references/ok.md"}, bs.Resources)
-	assert.Len(t, bs.Scripts, 1)
-	assert.Equal(t, "run", bs.Scripts[0].Name)
-	data, err := bs.ReadScript("references/ok.md")
-	require.NoError(t, err)
-	assert.Equal(t, "safe ref\n", string(data))
-	for _, forbidden := range []string{".env", "references/secret.md", "references/blocked-dir/note.md", "references/.env", "references/.git/config", "references/escape.md", "scripts/secret.sh", "references", "../outside"} {
-		_, rerr := bs.ReadScript(forbidden)
-		assert.Error(t, rerr, "ReadScript must block %s", forbidden)
-	}
-
-	hashBefore, err := bs.ContentHash()
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, ".env"), []byte("ROOT_SECRET=changed\n"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "references", "blocked-dir", "note.md"), []byte("changed blocked\n"), 0o644))
-	hashAfter, err := bs.ContentHash()
-	require.NoError(t, err)
-	assert.Equal(t, hashBefore, hashAfter, "ContentHash must ignore blocked files and directories")
-
-	copyDest := filepath.Join(base, "copied-bundle")
-	require.NoError(t, bs.CopyTo(copyDest))
-	_, err = os.Stat(filepath.Join(copyDest, "SKILL.md"))
-	assert.NoError(t, err)
-	_, err = os.Stat(filepath.Join(copyDest, "references", "ok.md"))
-	assert.NoError(t, err)
-	for _, excluded := range []string{".env", "env", "references/secret.md", "references/blocked-dir/note.md", "references/.env", "references/.git/config", "scripts/secret.sh"} {
-		_, serr := os.Stat(filepath.Join(copyDest, filepath.FromSlash(excluded)))
-		assert.Error(t, serr, "CopyTo must exclude %s", excluded)
-	}
-
-	tsSkill, ok := p3.Get("ts-declared-skill")
-	require.True(t, ok)
-	pol := config.DefaultConfig().Skills.Policy
-	ev := Evaluate(tsSkill, pol)
-	require.Len(t, ev.Scripts, 4)
-	assert.True(t, ev.Scripts[0].Allowed, "unblocked scripts/safe.ts should be allowed")
-	for _, idx := range []int{1, 2, 3} {
-		assert.False(t, ev.Scripts[idx].Allowed, "blocked frontmatter script %s must be denied", ev.Scripts[idx].Name)
-	}
-
-	scens := Scenarios(bs)
-	require.Len(t, scens, 1)
-	assert.Equal(t, "ok", scens[0].Name)
-	assert.Empty(t, Scenarios(tsSkill), "confined skill without scenarios directory returns empty")
 }
 
 func TestExternalSkillSetOriginsRaceAndReconfine(t *testing.T) {
@@ -735,7 +761,6 @@ func TestExternalSkillSetOriginsRaceAndReconfine(t *testing.T) {
 	require.NoError(t, os.MkdirAll(outsideSkill, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(outsideSkill, "SKILL.md"), []byte("---\nname: evil\ndescription: outside\n---\nEvil\n"), 0o644))
 
-	// Python skill whose requirements.txt appears later while SetExternalOrigins toggles ro<->rw.
 	pyDir := filepath.Join(skillsRoot, "py-ext")
 	require.NoError(t, os.MkdirAll(filepath.Join(pyDir, "scripts"), 0o755))
 	require.NoError(t, os.MkdirAll(filepath.Join(pyDir, "references"), 0o755))
@@ -743,56 +768,58 @@ func TestExternalSkillSetOriginsRaceAndReconfine(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(pyDir, "scripts", "run.py"), []byte("print('ok')\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(pyDir, "scripts", "secret.sh"), []byte("#!/bin/sh\necho secret\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(pyDir, "references", "secret.md"), []byte("SECRET\n"), 0o644))
-	_ = os.Symlink(outsideCreds, filepath.Join(pyDir, "scripts", "requirements.txt"))
+	hasReqSym := trySkillSymlink(t, outsideCreds, filepath.Join(pyDir, "scripts", "requirements.txt"))
 
-	// Discover BEFORE SetExternalOrigins, then confine and propagate SetBlocked.
 	p, err := NewProvider()
 	require.NoError(t, err)
-	require.NoError(t, p.DiscoverExternal([]string{skillsRoot}))
-	p.SetExternalOrigins([]ExternalOrigin{{Dir: extDir, Mode: "ro"}})
-	sBeforeBlocked, ok := p.Get("py-ext")
-	require.True(t, ok)
-	assert.True(t, sBeforeBlocked.Confined())
 	pol := config.DefaultConfig().Skills.Policy
-	evInitial := Evaluate(sBeforeBlocked, pol)
-	for _, sv := range evInitial.Scripts {
-		assert.NotContains(t, strings.Join(sv.Reasons, " "), "SUPER_SECRET_CREDENTIAL")
-		assert.NotContains(t, strings.Join(sv.Dependencies, " "), "SUPER_SECRET_CREDENTIAL")
-	}
-
-	// SetBlocked after SetExternalOrigins propagates immediately to cached skills.
-	p.SetBlocked(func(target string) bool {
+	blockedFn := func(target string) bool {
 		b := filepath.Base(target)
 		return b == "secret.sh" || b == "secret.md" || b == "blocked-ver"
+	}
+
+	t.Run("reconfine and propagate SetBlocked", func(t *testing.T) {
+		require.NoError(t, p.DiscoverExternal([]string{skillsRoot}))
+		p.SetExternalOrigins([]ExternalOrigin{{Dir: extDir, Mode: "ro"}})
+		sBeforeBlocked, ok := p.Get("py-ext")
+		require.True(t, ok)
+		assert.True(t, sBeforeBlocked.Confined())
+		evInitial := Evaluate(sBeforeBlocked, pol)
+		for _, sv := range evInitial.Scripts {
+			assert.NotContains(t, strings.Join(sv.Reasons, " "), "SUPER_SECRET_CREDENTIAL")
+			assert.NotContains(t, strings.Join(sv.Dependencies, " "), "SUPER_SECRET_CREDENTIAL")
+		}
+
+		p.SetBlocked(blockedFn)
+		sConfined, ok := p.Get("py-ext")
+		require.True(t, ok)
+		require.Len(t, sConfined.Scripts, 1, "blocked Found script must be pruned on SetBlocked reload")
+		assert.Equal(t, "run", sConfined.Scripts[0].Name)
+		_, rerr := sConfined.ReadScript("references/secret.md")
+		assert.Error(t, rerr, "SetBlocked must update cached confined skill predicate")
+
+		if hasReqSym {
+			require.NoError(t, os.Remove(filepath.Join(pyDir, "scripts", "requirements.txt")))
+		}
+		require.NoError(t, os.WriteFile(filepath.Join(pyDir, "scripts", "requirements.txt"), []byte("requests==2.32.0\n"), 0o644))
+		sSnap, ok := p.Get("py-ext")
+		require.True(t, ok)
+		assert.Empty(t, sSnap.Scripts[0].Dependencies)
 	})
-	sConfined, ok := p.Get("py-ext")
-	require.True(t, ok)
-	require.Len(t, sConfined.Scripts, 1, "blocked Found script must be pruned on SetBlocked reload")
-	assert.Equal(t, "run", sConfined.Scripts[0].Name)
-	_, rerr := sConfined.ReadScript("references/secret.md")
-	assert.Error(t, rerr, "SetBlocked must update cached confined skill predicate")
 
-	// Replace symlinked requirements.txt with a regular local one; toggling ro<->rw must not mutate old snapshot or race.
-	require.NoError(t, os.Remove(filepath.Join(pyDir, "scripts", "requirements.txt")))
-	require.NoError(t, os.WriteFile(filepath.Join(pyDir, "scripts", "requirements.txt"), []byte("requests==2.32.0\n"), 0o644))
-	sSnap, ok := p.Get("py-ext")
-	require.True(t, ok)
-	assert.Empty(t, sSnap.Scripts[0].Dependencies)
-
-	// Versioned external skills: valid confined bundle vs symlinked SKILL.md, symlinked dir, .git, and blocked dir.
 	verOK := filepath.Join(skillsRoot, "ver-ok")
 	require.NoError(t, os.MkdirAll(filepath.Join(verOK, "scripts"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(verOK, "SKILL.md"), []byte("---\nname: ver-ok\ndescription: v\n---\nBody\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(verOK, "scripts", "run.py"), []byte("print('v')\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(verOK, "scripts", "secret.sh"), []byte("#!/bin/sh\necho nope\n"), 0o644))
-	_ = os.Symlink(outsideCreds, filepath.Join(verOK, "scripts", "requirements.txt"))
+	trySkillSymlink(t, outsideCreds, filepath.Join(verOK, "scripts", "requirements.txt"))
 
 	verSym := filepath.Join(skillsRoot, "ver-sym")
 	require.NoError(t, os.MkdirAll(verSym, 0o755))
-	_ = os.Symlink(filepath.Join(outsideSkill, "SKILL.md"), filepath.Join(verSym, "SKILL.md"))
+	trySkillSymlink(t, filepath.Join(outsideSkill, "SKILL.md"), filepath.Join(verSym, "SKILL.md"))
 
 	verSymDir := filepath.Join(skillsRoot, "ver-symdir")
-	_ = os.Symlink(outsideSkill, verSymDir)
+	trySkillSymlink(t, outsideSkill, verSymDir)
 
 	verGit := filepath.Join(extDir, ".git", "skills", "ver-git")
 	require.NoError(t, os.MkdirAll(verGit, 0o755))
@@ -802,53 +829,54 @@ func TestExternalSkillSetOriginsRaceAndReconfine(t *testing.T) {
 	require.NoError(t, os.MkdirAll(verBlocked, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(verBlocked, "SKILL.md"), []byte("---\nname: blocked-ver\ndescription: b\n---\nBody\n"), 0o644))
 
-	p.SetVersions(func(agent string) map[string]string {
-		return map[string]string{
-			"ver-ok":      verOK,
-			"evil":        verSym,
-			"evil-dir":    verSymDir,
-			"ver-git":     verGit,
-			"blocked-ver": verBlocked,
+	t.Run("versioned external skills and in-bundle symlinks", func(t *testing.T) {
+		p.SetVersions(func(agent string) map[string]string {
+			return map[string]string{
+				"ver-ok":      verOK,
+				"evil":        verSym,
+				"evil-dir":    verSymDir,
+				"ver-git":     verGit,
+				"blocked-ver": verBlocked,
+			}
+		})
+
+		vs, ok := p.GetFor("worker", "ver-ok")
+		require.True(t, ok)
+		assert.True(t, vs.Confined())
+		require.Len(t, vs.Scripts, 1)
+		assert.Equal(t, "run", vs.Scripts[0].Name)
+		evVer := Evaluate(vs, pol)
+		for _, sv := range evVer.Scripts {
+			assert.NotContains(t, strings.Join(sv.Reasons, " "), "SUPER_SECRET_CREDENTIAL")
+			assert.Empty(t, sv.Dependencies)
 		}
+		for _, rejected := range []string{"evil", "evil-dir", "ver-git", "blocked-ver"} {
+			_, found := p.GetFor("worker", rejected)
+			assert.False(t, found, "versionOf must reject confined external skill %s", rejected)
+		}
+
+		inSymDir := filepath.Join(skillsRoot, "in-bundle-sym")
+		require.NoError(t, os.MkdirAll(filepath.Join(inSymDir, "scripts"), 0o755))
+		require.NoError(t, os.MkdirAll(filepath.Join(inSymDir, "references"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(inSymDir, "SKILL.md"), []byte("---\nname: in-bundle-sym\ndescription: sym\n---\nBody\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(inSymDir, "scripts", "run.py"), []byte("print('ok')\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(inSymDir, "references", "notes.txt"), []byte("evil-pkg==1.2.3\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(inSymDir, "references", "fake.md"), []byte("---\nprompt: fake\n---\nNope.\n"), 0o644))
+		trySkillSymlink(t, filepath.Join("..", "references", "notes.txt"), filepath.Join(inSymDir, "scripts", "requirements.txt"))
+		trySkillSymlink(t, "references", filepath.Join(inSymDir, "scenarios"))
+		inSymSkill, matchedInSym, errInSym := p.LoadExternalFolder(inSymDir)
+		require.NoError(t, errInSym)
+		assert.True(t, matchedInSym)
+		require.Len(t, inSymSkill.Scripts, 1)
+		assert.Empty(t, inSymSkill.Scripts[0].Dependencies, "in-bundle symlinked requirements.txt must not inject dependencies")
+		assert.Empty(t, Scenarios(inSymSkill), "in-bundle symlinked scenarios dir must not load scenarios")
 	})
 
-	vs, ok := p.GetFor("worker", "ver-ok")
-	require.True(t, ok)
-	assert.True(t, vs.Confined())
-	require.Len(t, vs.Scripts, 1)
-	assert.Equal(t, "run", vs.Scripts[0].Name)
-	evVer := Evaluate(vs, pol)
-	for _, sv := range evVer.Scripts {
-		assert.NotContains(t, strings.Join(sv.Reasons, " "), "SUPER_SECRET_CREDENTIAL")
-		assert.Empty(t, sv.Dependencies)
-	}
-	for _, rejected := range []string{"evil", "evil-dir", "ver-git", "blocked-ver"} {
-		_, found := p.GetFor("worker", rejected)
-		assert.False(t, found, "versionOf must reject confined external skill %s", rejected)
-	}
-
-	// In-bundle symlinks (scripts/requirements.txt -> ../references/notes.txt, scenarios -> references)
-	// must be ignored so ContentHash / SK-108 trust cannot be bypassed by unhashed symlinks.
-	inSymDir := filepath.Join(skillsRoot, "in-bundle-sym")
-	require.NoError(t, os.MkdirAll(filepath.Join(inSymDir, "scripts"), 0o755))
-	require.NoError(t, os.MkdirAll(filepath.Join(inSymDir, "references"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(inSymDir, "SKILL.md"), []byte("---\nname: in-bundle-sym\ndescription: sym\n---\nBody\n"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(inSymDir, "scripts", "run.py"), []byte("print('ok')\n"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(inSymDir, "references", "notes.txt"), []byte("evil-pkg==1.2.3\n"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(inSymDir, "references", "fake.md"), []byte("---\nprompt: fake\n---\nNope.\n"), 0o644))
-	_ = os.Symlink(filepath.Join("..", "references", "notes.txt"), filepath.Join(inSymDir, "scripts", "requirements.txt"))
-	_ = os.Symlink("references", filepath.Join(inSymDir, "scenarios"))
-	inSymSkill, matchedInSym, errInSym := p.LoadExternalFolder(inSymDir)
-	require.NoError(t, errInSym)
-	assert.True(t, matchedInSym)
-	require.Len(t, inSymSkill.Scripts, 1)
-	assert.Empty(t, inSymSkill.Scripts[0].Dependencies, "in-bundle symlinked requirements.txt must not inject dependencies")
-	assert.Empty(t, Scenarios(inSymSkill), "in-bundle symlinked scenarios dir must not load scenarios")
-
-	// Symlinked root spelling (linkExt -> extDir) and in-root root-alias symlinks (.git/loop -> ..)
-	// must preserve .git and blocked_paths rejection.
-	linkExt := filepath.Join(base, "link-ext")
-	if err := os.Symlink(extDir, linkExt); err == nil {
+	t.Run("symlinked root aliases and escaping search dirs", func(t *testing.T) {
+		linkExt := filepath.Join(base, "link-ext")
+		if !trySkillSymlink(t, extDir, linkExt) {
+			t.Skip("symlinks require elevated privileges on windows")
+		}
 		require.NoError(t, os.Symlink(filepath.Join("..", ".agents", "skills", "ver-ok"), filepath.Join(extDir, ".git", "sym-ok")))
 		require.NoError(t, os.Symlink("..", filepath.Join(extDir, ".git", "loop")))
 		require.NoError(t, os.MkdirAll(filepath.Join(extDir, "blocked-ver"), 0o755))
@@ -868,9 +896,6 @@ func TestExternalSkillSetOriginsRaceAndReconfine(t *testing.T) {
 		assert.True(t, matchedLinkOK)
 		assert.True(t, linkedOK.Confined())
 
-		// Symlinked search dirs (.agents/skills -> ../skills) must not overwrite real skills/<name>
-		// with a symlinked HostDir rejected by LoadExternalFolder, and linkExt/.git|blocked-ver|outside
-		// search dirs must not bypass confinement.
 		compatRepo := filepath.Join(base, "compat-ext")
 		require.NoError(t, os.MkdirAll(filepath.Join(compatRepo, "skills", "compat-sk"), 0o755))
 		require.NoError(t, os.MkdirAll(filepath.Join(compatRepo, ".agents"), 0o755))
@@ -890,7 +915,6 @@ func TestExternalSkillSetOriginsRaceAndReconfine(t *testing.T) {
 		assert.True(t, matchedCompat)
 		assert.NoError(t, errCompat)
 
-		// Symlinked search dirs under linkExt/.git, linkExt/blocked-ver, and outside must fail closed.
 		require.NoError(t, os.Symlink(filepath.Join("..", ".agents", "skills"), filepath.Join(extDir, ".git", "sym-skills")))
 		require.NoError(t, os.Symlink(filepath.Join("..", ".agents", "skills"), filepath.Join(extDir, "blocked-ver", "sym-skills")))
 		outsideSymSkills := filepath.Join(outside, "sym-skills")
@@ -909,8 +933,6 @@ func TestExternalSkillSetOriginsRaceAndReconfine(t *testing.T) {
 		_, foundSym := symDirP.Get("py-ext")
 		assert.False(t, foundSym, "symlinked .git/blocked/outside search dirs must not load external skills")
 
-		// Escaping symlink inside linkExt must match external origin and fail closed in LoadExternalFolder and GetFor,
-		// and removing origins via SetExternalOrigins(nil) must prune uncreated/escaping linkExt search dirs.
 		require.NoError(t, os.Symlink(outsideSkill, filepath.Join(extDir, ".git", "sym-escape-skill")))
 		escLinkPath := filepath.Join(linkExt, ".git", "sym-escape-skill")
 		_, matchedEscLink, errEscLink := p.LoadExternalFolder(escLinkPath)
@@ -932,144 +954,138 @@ func TestExternalSkillSetOriginsRaceAndReconfine(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(extDir, "future-skills", "leaked-sk", "SKILL.md"), []byte("---\nname: leaked-sk\ndescription: leaked\n---\nBody\n"), 0o644))
 		_, foundLeaked := futureP.Get("leaked-sk")
 		assert.False(t, foundLeaked, "SetExternalOrigins(nil) must prune uncreated linkExt search dirs")
-	}
 
-	// .git search dir (both absolute and relative) under an external origin must never fall through on Reload.
-	gitP, err := NewProvider()
-	require.NoError(t, err)
-	gitP.SetExternalOrigins([]ExternalOrigin{{Dir: extDir, Mode: "ro"}})
-	require.NoError(t, gitP.DiscoverExternal([]string{filepath.Join(extDir, ".git", "skills")}))
-	require.NoError(t, gitP.Reload())
-	_, foundGit := gitP.Get("ver-git")
-	assert.False(t, foundGit, ".git external search dir must stay blocked across Reload")
-	t.Chdir(extDir)
-	require.NoError(t, gitP.SetExternalContext([]ExternalOrigin{{Dir: extDir, Mode: "ro"}}, nil, []string{filepath.Join(".git", "skills")}))
-	_, foundRelGit := gitP.Get("ver-git")
-	assert.False(t, foundRelGit, "relative .git/skills search dir must stay blocked")
-
-	// Concurrent SetExternalContext (ro<->rw and toggle off/on) vs Get/GetFor/List/Evaluate under -race;
-	// readers must never observe an unconfined py-ext or blocked secret.sh.
-	blockedFn := func(target string) bool {
-		b := filepath.Base(target)
-		return b == "secret.sh" || b == "secret.md" || b == "blocked-ver"
-	}
-	var wg sync.WaitGroup
-	stop := make(chan struct{})
-	for range 3 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for {
-				select {
-				case <-stop:
-					return
-				default:
-					if sk, ok := p.Get("py-ext"); ok {
-						assert.True(t, sk.Confined(), "concurrent toggle must never expose unconfined external skill")
-						assert.Len(t, sk.Scripts, 1, "concurrent toggle must never expose blocked secret.sh")
-						_ = Evaluate(sk, pol)
-					}
-					if sk, ok := p.GetFor("worker", "ver-ok"); ok {
-						_ = Evaluate(sk, pol)
-					}
-					_ = p.List()
-				}
-			}
-		}()
-	}
-	for i := range 20 {
-		switch i % 3 {
-		case 0:
-			_ = p.SetExternalContext([]ExternalOrigin{{Dir: extDir, Mode: "rw"}}, blockedFn, []string{skillsRoot})
-		case 1:
-			_ = p.SetExternalContext([]ExternalOrigin{{Dir: extDir, Mode: "ro"}}, blockedFn, []string{skillsRoot})
-		case 2:
-			_ = p.SetExternalContext(nil, blockedFn, []string{})
-		}
-	}
-	close(stop)
-	wg.Wait()
-	assert.Empty(t, sSnap.Scripts[0].Dependencies, "SetExternalOrigins must never mutate previously fetched Skill snapshots")
-
-	// Removing origins via SetExternalOrigins(nil) evicts confined external skills instead of downgrading via LoadFolder.
-	require.NoError(t, p.SetExternalContext([]ExternalOrigin{{Dir: extDir, Mode: "ro"}}, blockedFn, []string{skillsRoot}))
-	p.SetBlocked(func(target string) bool { return filepath.Base(target) == "py-ext" })
-	_, evictedByBlock := p.Get("py-ext")
-	assert.False(t, evictedByBlock, "SetBlocked blocking a cached external skill must evict it")
-	require.NoError(t, p.SetExternalContext([]ExternalOrigin{{Dir: extDir, Mode: "ro"}}, blockedFn, []string{skillsRoot}))
-	p.SetExternalOrigins(nil)
-	_, stillPresent := p.Get("py-ext")
-	assert.False(t, stillPresent, "SetExternalOrigins(nil) must evict confined external skills")
-
-	// LoadExternalFolder returns confined external skill and fails closed on blocked/git paths.
-	require.NoError(t, p.SetExternalContext([]ExternalOrigin{{Dir: extDir, Mode: "ro"}}, blockedFn, nil))
-	loaded, matched, err := p.LoadExternalFolder(verOK)
-	require.NoError(t, err)
-	assert.True(t, matched)
-	assert.True(t, loaded.Confined())
-	_, matchedBlocked, errBlocked := p.LoadExternalFolder(verBlocked)
-	assert.True(t, matchedBlocked)
-	assert.Error(t, errBlocked)
-	_, matchedOutside, errOutside := p.LoadExternalFolder(outsideSkill)
-	assert.False(t, matchedOutside)
-	assert.NoError(t, errOutside)
-
-	// Outside symlink pointing into an external skill, malformed SKILL.md, and relative dir paths fail/resolve safely.
-	outsideShortcut := filepath.Join(outside, "shortcut-to-ver")
-	if err := os.Symlink(verOK, outsideShortcut); err == nil {
+		outsideShortcut := filepath.Join(outside, "shortcut-to-ver")
+		require.NoError(t, os.Symlink(verOK, outsideShortcut))
 		_, matchedShortcut, errShortcut := p.LoadExternalFolder(outsideShortcut)
 		assert.True(t, matchedShortcut)
 		assert.Error(t, errShortcut)
-	}
+	})
 
-	badSkillDir := filepath.Join(skillsRoot, "bad-frontmatter")
-	require.NoError(t, os.MkdirAll(badSkillDir, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(badSkillDir, "SKILL.md"), []byte("not valid frontmatter\n"), 0o644))
-	_, matchedBad, errBad := p.LoadExternalFolder(badSkillDir)
-	assert.True(t, matchedBad)
-	assert.Error(t, errBad)
+	t.Run("git search dirs concurrent toggles and eviction", func(t *testing.T) {
+		gitP, err := NewProvider()
+		require.NoError(t, err)
+		gitP.SetExternalOrigins([]ExternalOrigin{{Dir: extDir, Mode: "ro"}})
+		require.NoError(t, gitP.DiscoverExternal([]string{filepath.Join(extDir, ".git", "skills")}))
+		require.NoError(t, gitP.Reload())
+		_, foundGit := gitP.Get("ver-git")
+		assert.False(t, foundGit, ".git external search dir must stay blocked across Reload")
+		t.Chdir(extDir)
+		require.NoError(t, gitP.SetExternalContext([]ExternalOrigin{{Dir: extDir, Mode: "ro"}}, nil, []string{filepath.Join(".git", "skills")}))
+		_, foundRelGit := gitP.Get("ver-git")
+		assert.False(t, foundRelGit, "relative .git/skills search dir must stay blocked")
 
-	t.Chdir(extDir)
-	relLoaded, matchedRel, errRel := p.LoadExternalFolder(filepath.Join(".agents", "skills", "ver-ok"))
-	require.NoError(t, errRel)
-	assert.True(t, matchedRel)
-	assert.True(t, relLoaded.Confined())
+		sSnap, ok := p.Get("py-ext")
+		require.True(t, ok)
+		snapDeps := append([]string(nil), sSnap.Scripts[0].Dependencies...)
+		var wg sync.WaitGroup
+		stop := make(chan struct{})
+		for range 3 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for {
+					select {
+					case <-stop:
+						return
+					default:
+						if sk, ok := p.Get("py-ext"); ok {
+							assert.True(t, sk.Confined(), "concurrent toggle must never expose unconfined external skill")
+							assert.Len(t, sk.Scripts, 1, "concurrent toggle must never expose blocked secret.sh")
+							_ = Evaluate(sk, pol)
+						}
+						if sk, ok := p.GetFor("worker", "ver-ok"); ok {
+							_ = Evaluate(sk, pol)
+						}
+						_ = p.List()
+					}
+				}
+			}()
+		}
+		for i := range 20 {
+			switch i % 3 {
+			case 0:
+				_ = p.SetExternalContext([]ExternalOrigin{{Dir: extDir, Mode: "rw"}}, blockedFn, []string{skillsRoot})
+			case 1:
+				_ = p.SetExternalContext([]ExternalOrigin{{Dir: extDir, Mode: "ro"}}, blockedFn, []string{skillsRoot})
+			case 2:
+				_ = p.SetExternalContext(nil, blockedFn, []string{})
+			}
+		}
+		close(stop)
+		wg.Wait()
+		assert.Equal(t, snapDeps, sSnap.Scripts[0].Dependencies, "SetExternalOrigins must never mutate previously fetched Skill snapshots")
 
-	// Empty rootRaw in MatchConfinedSubdir must not match CWD, empty ExternalOrigin.Dir must be ignored,
-	// and relative ExternalOrigin.Dir must resolve to canonical absolute paths so absolute blocked_paths work.
-	workDir := filepath.Join(base, "local-cwd")
-	localSk := filepath.Join(workDir, ".agents", "skills", "local-sk")
-	require.NoError(t, os.MkdirAll(localSk, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(localSk, "SKILL.md"), []byte("---\nname: local-sk\ndescription: local\n---\nBody\n"), 0o644))
-	t.Chdir(workDir)
-	_, _, matchedEmptyRaw, _ := config.MatchConfinedSubdir(localSk, "", extDir)
-	assert.False(t, matchedEmptyRaw, "empty rootRaw must not expand to CWD")
+		require.NoError(t, p.SetExternalContext([]ExternalOrigin{{Dir: extDir, Mode: "ro"}}, blockedFn, []string{skillsRoot}))
+		p.SetBlocked(func(target string) bool { return filepath.Base(target) == "py-ext" })
+		_, evictedByBlock := p.Get("py-ext")
+		assert.False(t, evictedByBlock, "SetBlocked blocking a cached external skill must evict it")
+		require.NoError(t, p.SetExternalContext([]ExternalOrigin{{Dir: extDir, Mode: "ro"}}, blockedFn, []string{skillsRoot}))
+		p.SetExternalOrigins(nil)
+		_, stillPresent := p.Get("py-ext")
+		assert.False(t, stillPresent, "SetExternalOrigins(nil) must evict confined external skills")
+	})
 
-	emptyOrigP, err := NewProvider()
-	require.NoError(t, err)
-	require.NoError(t, emptyOrigP.DiscoverExternal([]string{filepath.Join(workDir, ".agents", "skills")}))
-	emptyOrigP.SetExternalOrigins([]ExternalOrigin{{Dir: "", Mode: "ro"}})
-	lsk, ok := emptyOrigP.Get("local-sk")
-	require.True(t, ok)
-	assert.False(t, lsk.Confined(), "empty ExternalOrigin.Dir must not hijack CWD skills")
-	emptyOrigP.SetExternalOrigins(nil)
-	_, stillLocal := emptyOrigP.Get("local-sk")
-	assert.True(t, stillLocal)
+	t.Run("LoadExternalFolder empty raw roots and relative origins", func(t *testing.T) {
+		require.NoError(t, p.SetExternalContext([]ExternalOrigin{{Dir: extDir, Mode: "ro"}}, blockedFn, nil))
+		loaded, matched, err := p.LoadExternalFolder(verOK)
+		require.NoError(t, err)
+		assert.True(t, matched)
+		assert.True(t, loaded.Confined())
+		_, matchedBlocked, errBlocked := p.LoadExternalFolder(verBlocked)
+		assert.True(t, matchedBlocked)
+		assert.Error(t, errBlocked)
+		_, matchedOutside, errOutside := p.LoadExternalFolder(outsideSkill)
+		assert.False(t, matchedOutside)
+		assert.NoError(t, errOutside)
 
-	t.Chdir(base)
-	relOrigP, err := NewProvider()
-	require.NoError(t, err)
-	absBlocked := filepath.Join(pyDir, "scripts", "secret.sh")
-	_ = relOrigP.SetExternalContext(
-		[]ExternalOrigin{{Dir: "ext", Mode: "ro"}},
-		func(target string) bool { return filepath.Clean(target) == absBlocked },
-		[]string{skillsRoot},
-	)
-	rsk, ok := relOrigP.Get("py-ext")
-	require.True(t, ok)
-	assert.True(t, filepath.IsAbs(rsk.HostDir()))
-	assert.True(t, filepath.IsAbs(rsk.OriginRoot))
-	require.Len(t, rsk.Scripts, 1, "absolute blocked predicate must still block scripts/secret.sh under relative ExternalOrigin.Dir")
-	_, rerr = rsk.ReadScript("scripts/secret.sh")
-	assert.Error(t, rerr)
+		badSkillDir := filepath.Join(skillsRoot, "bad-frontmatter")
+		require.NoError(t, os.MkdirAll(badSkillDir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(badSkillDir, "SKILL.md"), []byte("not valid frontmatter\n"), 0o644))
+		_, matchedBad, errBad := p.LoadExternalFolder(badSkillDir)
+		assert.True(t, matchedBad)
+		assert.Error(t, errBad)
+
+		t.Chdir(extDir)
+		relLoaded, matchedRel, errRel := p.LoadExternalFolder(filepath.Join(".agents", "skills", "ver-ok"))
+		require.NoError(t, errRel)
+		assert.True(t, matchedRel)
+		assert.True(t, relLoaded.Confined())
+
+		workDir := filepath.Join(base, "local-cwd")
+		localSk := filepath.Join(workDir, ".agents", "skills", "local-sk")
+		require.NoError(t, os.MkdirAll(localSk, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(localSk, "SKILL.md"), []byte("---\nname: local-sk\ndescription: local\n---\nBody\n"), 0o644))
+		t.Chdir(workDir)
+		_, _, matchedEmptyRaw, _ := config.MatchConfinedSubdir(localSk, "", extDir)
+		assert.False(t, matchedEmptyRaw, "empty rootRaw must not expand to CWD")
+
+		emptyOrigP, err := NewProvider()
+		require.NoError(t, err)
+		require.NoError(t, emptyOrigP.DiscoverExternal([]string{filepath.Join(workDir, ".agents", "skills")}))
+		emptyOrigP.SetExternalOrigins([]ExternalOrigin{{Dir: "", Mode: "ro"}})
+		lsk, ok := emptyOrigP.Get("local-sk")
+		require.True(t, ok)
+		assert.False(t, lsk.Confined(), "empty ExternalOrigin.Dir must not hijack CWD skills")
+		emptyOrigP.SetExternalOrigins(nil)
+		_, stillLocal := emptyOrigP.Get("local-sk")
+		assert.True(t, stillLocal)
+
+		t.Chdir(base)
+		relOrigP, err := NewProvider()
+		require.NoError(t, err)
+		absBlocked := filepath.Join(pyDir, "scripts", "secret.sh")
+		_ = relOrigP.SetExternalContext(
+			[]ExternalOrigin{{Dir: "ext", Mode: "ro"}},
+			func(target string) bool { return filepath.Clean(target) == absBlocked },
+			[]string{skillsRoot},
+		)
+		rsk, ok := relOrigP.Get("py-ext")
+		require.True(t, ok)
+		assert.True(t, filepath.IsAbs(rsk.HostDir()))
+		assert.True(t, filepath.IsAbs(rsk.OriginRoot))
+		require.Len(t, rsk.Scripts, 1, "absolute blocked predicate must still block scripts/secret.sh under relative ExternalOrigin.Dir")
+		_, rerr := rsk.ReadScript("scripts/secret.sh")
+		assert.Error(t, rerr)
+	})
 }

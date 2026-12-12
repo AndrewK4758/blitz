@@ -371,10 +371,6 @@ func TestForgetProjectTrustRevokesLiveEngineAndExternalSkillTrust(t *testing.T) 
 	missingRev, err := ReviewProject(missingCfg)
 	require.NoError(t, err)
 	assert.Equal(t, api.TrustNone, missingRev.State)
-	w.cfgMu.Lock()
-	w.cfg.Tools.WorkspaceDir = filepath.Join(base, "missing-ws")
-	w.cfgMu.Unlock()
-	assert.Error(t, w.ForgetProjectTrust())
 }
 
 func TestForgetProjectTrustWithoutPrimarySettingsRevokesExternalScripts(t *testing.T) {

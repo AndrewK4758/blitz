@@ -162,35 +162,49 @@ func TestPlanAndAllowedToolsFilterRequestDeclarations(t *testing.T) {
 	assert.Contains(t, allowedErr, "isn't among the tools this command allows", "beforeTool must still refuse tools outside WithAllowedTools")
 }
 
-func TestAllowedToolsAliasesWorkflowToolsAndFallback(t *testing.T) {
-	st := &runState{}
-	WithAllowedTools([]string{"default_api:read_file", "ask_question"})(st)
-	assert.Nil(t, allowedRefusal(st, "read_file"))
-	assert.Nil(t, allowedRefusal(st, "ask_user_question"))
-	assert.Nil(t, allowedRefusal(st, "todo"))
-	assert.Contains(t, allowedRefusal(st, "create_file")["error"], "isn't among the tools")
+func TestAllowedToolsAliasesWorkflowToolsAndEmptyList(t *testing.T) {
+	t.Run("aliases and workflow tools allowed while unlisted mutators refused", func(t *testing.T) {
+		f := newEngineWith(t, fixtureOpts{},
+			toolCall("read_file", map[string]any{"path": "notes.txt"}),
+			toolCall("todo", map[string]any{"action": "list"}),
+			toolCall("view_image", map[string]any{"path": "missing.png"}),
+			toolCall("create_file", map[string]any{"path": "blocked.txt", "content": "x"}),
+			textContent("done"),
+		)
+		require.NoError(t, os.WriteFile(filepath.Join(f.cfg.Tools.WorkspaceDir, "notes.txt"), []byte("hello"), 0o600))
 
-	// Empty list denies even workflow tools when e.toolReg is nil or live.
-	empty := &runState{}
-	WithAllowedTools([]string{})(empty)
-	assert.Contains(t, allowedRefusal(empty, "todo")["error"], "allows no tools")
+		resp, err := functionResponses(t, f.eng, "s-alias", "check allowed aliases",
+			WithAllowedTools([]string{"default_api:read_file", "ask_question"}))
+		require.NoError(t, err)
+		readContent, _ := resp["read_file"]["content"].(string)
+		assert.Contains(t, readContent, "hello")
+		todoErr, _ := resp["todo"]["error"].(string)
+		assert.NotContains(t, todoErr, "isn't among the tools")
+		imgErr, _ := resp["view_image"]["error"].(string)
+		assert.NotContains(t, imgErr, "isn't among the tools", "default_api:read_file should allow view_image")
+		createErr, _ := resp["create_file"]["error"].(string)
+		assert.Contains(t, createErr, "isn't among the tools")
+	})
 
-	// Live engine without registry falls back to static matcher without panicking.
-	engNoReg := &Engine{}
-	ctx := context.Background()
-	_ = ctx
-	assert.Nil(t, allowedRefusal(st, "view_image", engNoReg.toolReg))
-	assert.False(t, engNoReg.HasActiveTasks())
+	t.Run("empty list denies even workflow tools", func(t *testing.T) {
+		f := newEngineWith(t, fixtureOpts{},
+			toolCall("todo", map[string]any{"action": "list"}),
+			textContent("done"),
+		)
+		resp, err := functionResponses(t, f.eng, "s-empty", "try todo", WithAllowedTools([]string{}))
+		require.NoError(t, err)
+		todoErr, _ := resp["todo"]["error"].(string)
+		assert.Contains(t, todoErr, "allows no tools")
+	})
 
-	// Live engine with real registry resolves default_api:read_file media targets and MCP patterns.
-	f := newEngineWith(t, fixtureOpts{})
-	assert.Nil(t, allowedRefusal(st, "read_file", f.eng.toolReg))
-	assert.Nil(t, allowedRefusal(st, "view_image", f.eng.toolReg))
-	assert.Nil(t, allowedRefusal(st, "view_document", f.eng.toolReg))
-	assert.Nil(t, allowedRefusal(st, "view_media", f.eng.toolReg))
-	assert.Contains(t, allowedRefusal(st, "create_file", f.eng.toolReg)["error"], "isn't among the tools")
-	mcpOnly := &runState{}
-	WithAllowedTools([]string{"mcp__unlisted__*"})(mcpOnly)
-	ref := allowedRefusal(mcpOnly, "read_file", f.eng.toolReg)
-	assert.Contains(t, ref["error"], "mcp__unlisted__*")
+	t.Run("unlisted mcp wildcard refuses native tools with pattern hint", func(t *testing.T) {
+		f := newEngineWith(t, fixtureOpts{},
+			toolCall("read_file", map[string]any{"path": "notes.txt"}),
+			textContent("done"),
+		)
+		resp, err := functionResponses(t, f.eng, "s-mcp", "try read", WithAllowedTools([]string{"mcp__unlisted__*"}))
+		require.NoError(t, err)
+		readErr, _ := resp["read_file"]["error"].(string)
+		assert.Contains(t, readErr, "mcp__unlisted__*")
+	})
 }

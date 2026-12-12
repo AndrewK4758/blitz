@@ -59,6 +59,12 @@ func TestPermissionModeFailClosedForExternalAndSymlinkAgents(t *testing.T) {
 			}
 			require.NoError(t, err)
 		}
+		if _, err := os.Lstat(linkPath); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skipf("symlinks not materialized on this windows runtime: %v", err)
+			}
+			require.NoError(t, err)
+		}
 		require.NoError(t, f.eng.agentReg.LoadExternalAgents(userAgents))
 
 		ctx := context.WithValue(context.Background(), runStateKey{}, &runState{sessionID: "s", maxTurns: 10})

@@ -215,14 +215,14 @@ func blockedExternalReason(prefixDir, canonical string) (string, bool) {
 		}
 	}
 
-	for _, exactOnly := range []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/var", "/Users", "/home", "/private"} {
+	for _, exactOnly := range []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/var", "/Users", "/home", "/private", `C:\Users`} {
 		for _, root := range expandedTargets(exactOnly) {
 			if sameSandboxPath(canonical, root) {
 				return fmt.Sprintf("system directory %q cannot be added", exactOnly), true
 			}
 		}
 	}
-	treeBlocked := []string{"/etc", "/proc", "/sys", "/dev", "/System", "/Library", `C:\Windows`, `C:\Users`, `C:\ProgramData`}
+	treeBlocked := []string{"/etc", "/proc", "/sys", "/dev", "/System", "/Library", `C:\Windows`, `C:\ProgramData`}
 	if sysRoot := strings.TrimSpace(os.Getenv("SystemRoot")); sysRoot != "" {
 		treeBlocked = append(treeBlocked, sysRoot)
 	}

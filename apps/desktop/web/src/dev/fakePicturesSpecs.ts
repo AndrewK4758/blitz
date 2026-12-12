@@ -17,7 +17,7 @@
 import { Code, ConnectError } from "@connectrpc/connect";
 import { ErrorInfoSchema } from "../gen/blitz/v1/turn_pb";
 import { flowNode } from "./fakeFlows";
-import { notFound, now } from "./fakeHelpers";
+import { fakeError, notFound, now } from "./fakeHelpers";
 import { fakeFiles } from "./fakeWorkspaceFiles";
 
 const fakeGeminiRatios = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9", "1:4", "4:1", "1:8", "8:1"];
@@ -43,6 +43,17 @@ function fakePictureSVG(prompt: string, ratio: string, variant: number): string 
 let fakeSpecCurrent = "";
 const fakeApproved = new Map<string, string>();
 const fakeVerified = new Map<string, "checked" | "judged">();
+
+function isExternalSpecPath(path: string): boolean {
+  const norm = path.replace(/\\/g, "/");
+  return !norm.startsWith(".agents/specs/") && norm.includes("/.agents/specs/");
+}
+
+function assertWritableSpec(path: string): void {
+  if (isExternalSpecPath(path)) {
+    throw fakeError("external specs are read-only", "READ_ONLY");
+  }
+}
 
 function fakeSpecRequirements(path: string) {
   const text = fakeFiles.get(path) ?? "";
@@ -183,6 +194,7 @@ export function fakePicturesAndSpecsHandlers() {
     }),
     traceSpecs: ({ path }: { path: string }) => ({ requirements: [...fakeFiles.keys()].filter((p) => p.startsWith(".agents/specs/0") && (!path || p === path)).sort().flatMap((p) => fakeSpecRequirements(p)) }),
     approveSpec: ({ path, force }: { path: string; force: boolean }) => {
+      assertWritableSpec(path);
       const text = fakeFiles.get(path) ?? "";
       if (!force && /^#+\s*Open questions\n+- /im.test(text)) throw new ConnectError("the spec isn't ready to approve: 1 open question(s)", Code.FailedPrecondition, undefined, [{ desc: ErrorInfoSchema, value: { reason: "SPEC_NOT_READY", domain: "blitz", metadata: {} } }]);
       const approved = text.replace(/^Status:.*$/m, "Status: approved");
@@ -191,6 +203,7 @@ export function fakePicturesAndSpecsHandlers() {
       return { text: approved, diff: "" };
     },
     verifySpec: ({ path, judge, estimate }: { path: string; judge: boolean; estimate: boolean }) => {
+      assertWritableSpec(path);
       if (judge && estimate) return { requirements: fakeSpecRequirements(path), costUsd: 0, estimatedUsd: 0.0034, priced: true, problem: "" };
       fakeVerified.set(path, judge ? "judged" : "checked");
       const reqs = fakeSpecRequirements(path);
@@ -198,6 +211,7 @@ export function fakePicturesAndSpecsHandlers() {
       return { requirements: reqs, drift, costUsd: judge ? 0.0031 : 0, estimatedUsd: 0, priced: true, problem: "" };
     },
     planSpec: ({ path }: { path: string }) => {
+      assertWritableSpec(path);
       const pending = fakeSpecRequirements(path).filter((r) => r.state !== "implemented");
       const text = fakeFiles.get(path) ?? "";
       return {
@@ -207,6 +221,7 @@ export function fakePicturesAndSpecsHandlers() {
       };
     },
     recordSpecChange: ({ path }: { path: string }) => {
+      assertWritableSpec(path);
       const changes = fakeSpecRequirements(path).filter((r) => r.change).map((r) => ({ id: r.id, kind: r.change, old: "Checkout is fast.", new: r.text }));
       if (!changes.length) return { changes: [], diff: "", text: "" };
       const text = (fakeFiles.get(path) ?? "").replace(/^Status:.*$/m, "Status: changed");
@@ -214,6 +229,7 @@ export function fakePicturesAndSpecsHandlers() {
       return { changes, diff: ".agents/.ledger/diffs/20261107-120000-002-orders.diff", text };
     },
     impactSpec: ({ path, judge, estimate }: { path: string; judge: boolean; estimate: boolean }) => {
+      assertWritableSpec(path);
       const changes = fakeSpecRequirements(path).filter((r) => r.change).map((r) => ({ id: r.id, kind: r.change, old: "Checkout is fast.", new: r.text }));
       const found = {
         changes,
@@ -249,7 +265,7 @@ export function fakePicturesAndSpecsHandlers() {
     reviewSpec: ({ path, text, judge }: { path: string; text: string; judge: boolean }) => {
       const findings = fakeSpecChecks(text);
       if (judge) findings.push({ line: 0, id: "", severity: "warning", code: "judged", message: "Nothing says what happens to an order when payment fails: is it kept, and for how long?", judged: true });
-      if (!path.startsWith(".agents/specs/")) throw new ConnectError("not a spec", Code.InvalidArgument);
+      if (!path.startsWith(".agents/specs/") && !isExternalSpecPath(path)) throw new ConnectError("not a spec", Code.InvalidArgument);
       return { findings, costUsd: judge ? 0.0021 : 0, problem: "" };
     },
     startCompose: ({ request, kind, current }: { request: string; kind: string; current: string }) =>

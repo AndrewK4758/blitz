@@ -175,6 +175,10 @@ func TestExternalDirsContextValidationAndMergeEdges(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(ConfigDir(cfgDir), ".env.toml"), []byte("[sandbox\nbroken"), 0o600))
 	_, _, err := ScopeFilesOnlyPaths(cfgDir, "")
 	require.Error(t, err)
+	_, _, err = AddExternalDirWithContext(cfgDir, ws, cliDir, ModeReadOnly, true)
+	require.Error(t, err)
+	_, _, err = UpdateExternalDirWithOptions(cfgDir, ws, cliDir, ExternalDirUpdate{IncludeContext: new(false)})
+	require.Error(t, err)
 
 	// Valid global RO + files_only setup for update/resolve/error validation.
 	gTOML := fmt.Sprintf("[sandbox]\nread_only_paths = %s\nfiles_only_paths = %s\n", tomlList([]string{globalRO}), tomlList([]string{globalRO}))

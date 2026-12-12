@@ -17,12 +17,30 @@ package tools
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/retail-cortex/blitz/pkg/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func tryToolSymlink(t *testing.T, target, link string) bool {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		if runtime.GOOS == "windows" {
+			return false
+		}
+		require.NoError(t, err)
+	}
+	if _, err := os.Lstat(link); err != nil {
+		if runtime.GOOS == "windows" {
+			return false
+		}
+		require.NoError(t, err)
+	}
+	return true
+}
 
 func TestWorkspaceExternalContextRootsAndInRootReads(t *testing.T) {
 	wsDir, err := filepath.EvalSymlinks(t.TempDir())
@@ -38,12 +56,6 @@ func TestWorkspaceExternalContextRootsAndInRootReads(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(extCtx, ".agents", "specs", "001.md"), []byte("# Spec\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(extCtx, ".env"), []byte("SECRET=1\n"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(outside, "leak.md"), []byte("secret"), 0o644))
-	if err := os.Symlink(filepath.Join(outside, "leak.md"), filepath.Join(extCtx, ".agents", "specs", "escape.md")); err != nil {
-		t.Skipf("symlink unsupported: %v", err)
-	}
-	if err := os.Symlink(filepath.Join(extCtx, ".env"), filepath.Join(extCtx, ".agents", "specs", "hidden-link.md")); err != nil {
-		t.Skipf("symlink unsupported: %v", err)
-	}
 
 	cfg := config.DefaultConfig()
 	cfg.Tools.WorkspaceDir = wsDir
@@ -66,7 +78,7 @@ func TestWorkspaceExternalContextRootsAndInRootReads(t *testing.T) {
 	ws.SetExternalContextDirs([]string{extCtx})
 	assert.Equal(t, []string{extFO}, ws.ExternalContextRootDirs())
 
-	// os.Root-confined external reads succeed for regular files and block symlinks, .git, and hidden files.
+	// os.Root-confined external reads succeed for regular files and block .git.
 	entries, err := ws.ReadDirInRoot(extCtx, filepath.ToSlash(filepath.Join(".agents", "specs")))
 	require.NoError(t, err)
 	assert.NotEmpty(t, entries)
@@ -75,12 +87,19 @@ func TestWorkspaceExternalContextRootsAndInRootReads(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "# Spec\n", string(got))
 
-	_, err = ws.ReadFileInRoot(extCtx, filepath.ToSlash(filepath.Join(".agents", "specs", "escape.md")), 0)
-	require.Error(t, err)
-	_, err = ws.ReadFileInRoot(extCtx, filepath.ToSlash(filepath.Join(".agents", "specs", "hidden-link.md")), 0)
-	require.Error(t, err)
 	_, err = ws.StatInRoot(extCtx, filepath.Join(".git", "config"))
 	require.ErrorIs(t, err, ErrGitDir)
+
+	t.Run("symlinks blocked", func(t *testing.T) {
+		if !tryToolSymlink(t, filepath.Join(outside, "leak.md"), filepath.Join(extCtx, ".agents", "specs", "escape.md")) {
+			t.Skip("symlinks require elevated privileges on windows")
+		}
+		require.True(t, tryToolSymlink(t, filepath.Join(extCtx, ".env"), filepath.Join(extCtx, ".agents", "specs", "hidden-link.md")))
+		_, err := ws.ReadFileInRoot(extCtx, filepath.ToSlash(filepath.Join(".agents", "specs", "escape.md")), 0)
+		require.Error(t, err)
+		_, err = ws.ReadFileInRoot(extCtx, filepath.ToSlash(filepath.Join(".agents", "specs", "hidden-link.md")), 0)
+		require.Error(t, err)
+	})
 
 	// Ownership transfers cleanly through WithWorkspace and closes on Registry.Close.
 	reg, err := NewRegistryWithOptions(cfg, nil, nil, WithWorkspace(ws))
@@ -158,33 +177,33 @@ func TestWorkspaceExternalEdgeCases(t *testing.T) {
 
 	_, err = ws.ReadFileInRoot(extDir, "nested", 1024)
 	require.Error(t, err)
+	_, err = ws.ReadFileInRoot(extDir, "missing.txt", 1024)
+	require.Error(t, err)
 	_, err = ws.ReadFileInRoot(extDir, "big.txt", 4)
 	require.Error(t, err)
 
 	// Blank and unresolved-prefix FilesOnlyPaths entries normalize without error.
 	ws.SetExternalContextDirs([]string{" ", filepath.Join(extDir, "uncreated", "leaf")})
 
-	// Symlink inside extDir pointing at primary .git/config is blocked as git internal.
-	require.NoError(t, os.MkdirAll(filepath.Join(wsDir, ".git"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(wsDir, ".git", "config"), []byte("[core]\n"), 0o644))
-	if os.Symlink(filepath.Join(extDir, "nested"), filepath.Join(extDir, "git-trap")) == nil {
-		// Inside same extRoot, symlink targeting .git triggers ErrGitDir.
+	// Nested .git and symlinks targeting .git are blocked as git internals.
+	require.NoError(t, os.MkdirAll(filepath.Join(extDir, "sub", ".git"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(extDir, "sub", ".git", "hooks.md"), []byte("secret"), 0o644))
+	_, err = ws.StatInRoot(extDir, filepath.ToSlash(filepath.Join("sub", ".git", "hooks.md")))
+	require.ErrorIs(t, err, ErrGitDir)
+
+	t.Run("git symlinks blocked", func(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Join(extDir, ".git"), 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(extDir, ".git", "config"), []byte("[core]\n"), 0o644))
-		if os.Symlink(filepath.Join(extDir, ".git"), filepath.Join(extDir, "git-link")) == nil {
-			_, err = ws.StatInRoot(extDir, filepath.ToSlash(filepath.Join("git-link", "config")))
-			require.Error(t, err)
+		if !tryToolSymlink(t, filepath.Join(extDir, ".git"), filepath.Join(extDir, "git-link")) {
+			t.Skip("symlinks require elevated privileges on windows")
 		}
-		require.NoError(t, os.MkdirAll(filepath.Join(extDir, "sub", ".git"), 0o755))
-		require.NoError(t, os.WriteFile(filepath.Join(extDir, "sub", ".git", "hooks.md"), []byte("secret"), 0o644))
-		_, err = ws.StatInRoot(extDir, filepath.ToSlash(filepath.Join("sub", ".git", "hooks.md")))
-		require.ErrorIs(t, err, ErrGitDir)
+		_, err := ws.StatInRoot(extDir, filepath.ToSlash(filepath.Join("git-link", "config")))
+		require.Error(t, err)
 		require.NoError(t, os.MkdirAll(filepath.Join(extDir, ".agents", "rules"), 0o755))
-		if os.Symlink(filepath.Join("..", "..", "sub", ".git"), filepath.Join(extDir, ".agents", "rules", "subgit")) == nil {
-			_, err = ws.StatInRoot(extDir, filepath.ToSlash(filepath.Join(".agents", "rules", "subgit", "hooks.md")))
-			require.ErrorIs(t, err, ErrGitDir)
-			_, err = ws.ReadDirInRoot(extDir, filepath.ToSlash(filepath.Join(".agents", "rules", "subgit")))
-			require.ErrorIs(t, err, ErrGitDir)
-		}
-	}
+		require.True(t, tryToolSymlink(t, filepath.Join("..", "..", "sub", ".git"), filepath.Join(extDir, ".agents", "rules", "subgit")))
+		_, err = ws.StatInRoot(extDir, filepath.ToSlash(filepath.Join(".agents", "rules", "subgit", "hooks.md")))
+		require.ErrorIs(t, err, ErrGitDir)
+		_, err = ws.ReadDirInRoot(extDir, filepath.ToSlash(filepath.Join(".agents", "rules", "subgit")))
+		require.ErrorIs(t, err, ErrGitDir)
+	})
 }

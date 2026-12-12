@@ -80,7 +80,7 @@ func TestResolveToolAliasesAndWarnings(t *testing.T) {
 
 	// Exact native tool names ("edit", "read_file") stay single-tool without over-expanding.
 	nativeOnly := reg.GetToolsForAgent([]string{"edit", "read_file"})
-	assert.Equal(t, 2, len(nativeOnly))
+	assert.Len(t, nativeOnly, 2)
 
 	// Capitalized Claude Code "Edit" and namespaced "default_api:read_file" resolve full alias targets.
 	capBound := reg.GetToolsForAgent([]string{"Edit"})

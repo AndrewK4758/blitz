@@ -183,6 +183,7 @@ func TestSettingsChangesChannelAndBrokenFiles(t *testing.T) {
 }
 
 func TestSettingsWatchReloadsExternalContext(t *testing.T) {
+	fastSettings(t)
 	base := evalTempRoot(t)
 	home := filepath.Join(base, "home")
 	primary := filepath.Join(base, "primary")
@@ -195,14 +196,15 @@ func TestSettingsWatchReloadsExternalContext(t *testing.T) {
 	require.NoError(t, err)
 
 	w, _ := openWorkspaceInDir(t, home, primary, nil, Options{})
-	_, has := w.agents.Get("watched-agent")
+	_, has := w.Agents().Get("watched-agent")
 	require.True(t, has)
 
 	optOut := false
 	_, _, err = config.UpdateExternalDirWithOptions(cfgDir, primary, extDir, config.ExternalDirUpdate{IncludeContext: &optOut})
 	require.NoError(t, err)
 
-	w.reloadRules()
-	_, hasAfter := w.agents.Get("watched-agent")
-	assert.False(t, hasAfter, "reloadRules must reload external context when files_only_paths changes")
+	require.Eventually(t, func() bool {
+		_, stillThere := w.Agents().Get("watched-agent")
+		return !stillThere
+	}, 5*time.Second, 10*time.Millisecond, "settings watcher must reload external context when files_only_paths changes")
 }

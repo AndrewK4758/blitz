@@ -194,18 +194,9 @@ func wrapOrgDirs(org config.OrgLayer, sub string, middle []string) []string {
 }
 
 func (w *Workspace) memoryOptions() memory.Options {
-	var ws *tools.Workspace
-	if w.tools != nil {
-		ws = w.tools.Workspace()
-	}
+	ws := w.toolsWorkspace()
 	return memory.Options{
-		Blocked: func(p string) bool {
-			if ws == nil {
-				return false
-			}
-			_, b := ws.KeptFromModel(p)
-			return b
-		},
+		Blocked:      blockedFromToolsWorkspace(ws),
 		ExternalDirs: w.externalDirStatesFrom(w.settings(), ws),
 		RootPrimary:  w.Dir(),
 	}
