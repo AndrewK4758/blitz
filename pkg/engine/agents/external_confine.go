@@ -26,11 +26,7 @@ import (
 	"github.com/retail-cortex/blitz/pkg/config"
 )
 
-// SetExternalConfinement records the external root directories and blocked-path
-// predicate used to confine external agent discovery to each owning os.Root.
-func (r *Registry) SetExternalConfinement(roots []string, blocked func(string) bool) {
-	r.reload.Lock()
-	defer r.reload.Unlock()
+func cleanConfinedRoots(roots []string) []string {
 	cleaned := make([]string, 0, len(roots))
 	for _, root := range roots {
 		if strings.TrimSpace(root) == "" {
@@ -38,6 +34,15 @@ func (r *Registry) SetExternalConfinement(roots []string, blocked func(string) b
 		}
 		cleaned = append(cleaned, filepath.Clean(config.ExpandHome(root)))
 	}
+	return cleaned
+}
+
+// SetExternalConfinement records the external root directories and blocked-path
+// predicate used to confine external agent discovery to each owning os.Root.
+func (r *Registry) SetExternalConfinement(roots []string, blocked func(string) bool) {
+	r.reload.Lock()
+	defer r.reload.Unlock()
+	cleaned := cleanConfinedRoots(roots)
 	r.mu.Lock()
 	r.confinedRoots = cleaned
 	r.blocked = blocked
@@ -97,9 +102,6 @@ func matchConfinedRoot(roots []string, dir string) (ownerRoot, ownerReal, subRel
 			continue
 		}
 		subSlash := path.Clean(filepath.ToSlash(rel))
-		if config.HasGitPathComponent(subSlash) {
-			continue
-		}
 		if len(candRoot) > bestLen {
 			ownerRoot, ownerReal, subRel, ok, bestLen = candRoot, candReal, subSlash, true, len(candRoot)
 		}
@@ -108,12 +110,15 @@ func matchConfinedRoot(roots []string, dir string) (ownerRoot, ownerReal, subRel
 }
 
 func walkConfinedAgentFiles(ownerRoot, ownerReal, subRel string, blocked func(string) bool, readBytes bool, fn func(absPath string, info fs.FileInfo, data []byte, readErr error)) error {
+	walkSub := path.Clean(subRel)
+	if config.HasGitPathComponent(walkSub) {
+		return nil
+	}
 	root, err := os.OpenRoot(ownerRoot)
 	if err != nil {
 		return nil
 	}
 	defer root.Close()
-	walkSub := path.Clean(subRel)
 	_ = fs.WalkDir(root.FS(), walkSub, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if p == walkSub && errors.Is(err, fs.ErrNotExist) {

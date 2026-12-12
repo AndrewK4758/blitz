@@ -404,6 +404,8 @@ func TestExternalContextLiveReloadExternalAgentsSkillsSpecsAndTrust(t *testing.T
 	writeSrvFile(t, extDir, ".agents/skills/ext-check/.git/config", "[core]\n\trepositoryformatversion = 0\n")
 	writeSrvFile(t, extDir, ".agents/skills/.git/hidden-skill/SKILL.md", "---\nname: hidden-skill\ndescription: git skill\nscripts:\n  - name: bad\n    language: python\n    relative_path: scripts/bad.py\n---\nHidden.\n")
 	writeSrvFile(t, extDir, ".agents/skills/.git/hidden-skill/scripts/bad.py", "print('bad')\n")
+	writeSrvFile(t, extDir, "extra-skills/ext-blocked-only/SKILL.md", "---\nname: ext-blocked-only\ndescription: only blocked script\nscripts:\n  - name: hidden_env\n    language: python\n    relative_path: .env\n---\nOnly blocked.\n")
+	writeSrvFile(t, extDir, "extra-skills/ext-blocked-only/.env", "SECRET=1\n")
 	writeSrvFile(t, extDir, ".agents/agents/ext-reviewer.md", "---\nname: ext-reviewer\ndescription: reviewer\ntools: [read_file]\n---\nReview carefully.\n")
 	writeSrvFile(t, extDir, ".blitz/commands/ext-cmd.md", "---\ndescription: ext command\n---\nDo work $ARGUMENTS\n")
 	writeSrvFile(t, extDir, ".agents/specs/001-ext.md", "# 001 External\n\nStatus: draft\n\n- EXT-1 Requirement.\n\nDone when tested.\n")
@@ -518,6 +520,28 @@ func TestExternalContextLiveReloadExternalAgentsSkillsSpecsAndTrust(t *testing.T
 	}))
 	require.Error(t, err)
 	assert.Equal(t, "SKILL_NOT_FOUND", reasonOf(err))
+
+	linkExt := filepath.Join(t.TempDir(), "link-ext")
+	_ = os.Symlink(extDir, linkExt)
+	_ = os.Symlink(filepath.Join("..", ".agents", "skills", "ext-check"), filepath.Join(extDir, ".git", "sym-check"))
+	_, err = cfgCli.GetSkillReview(ctx, connect.NewRequest(&pb.GetSkillReviewRequest{
+		Dir: filepath.Join(linkExt, ".git", "sym-check"),
+	}))
+	require.Error(t, err)
+	assert.Equal(t, "SKILL_NOT_FOUND", reasonOf(err))
+
+	blockedOnlyRev, err := cfgCli.GetSkillReview(ctx, connect.NewRequest(&pb.GetSkillReviewRequest{
+		Dir: filepath.Join(extDir, "extra-skills", "ext-blocked-only"),
+	}))
+	require.NoError(t, err)
+	assert.Nil(t, blockedOnlyRev.Msg.Review, "external skill with only blocked scripts needs no review")
+
+	_, err = cfgCli.TrustSkillScripts(ctx, connect.NewRequest(&pb.TrustSkillScriptsRequest{
+		Dir:  extSkill.Dir,
+		Hash: "sha256:stale",
+	}))
+	require.Error(t, err)
+	assert.Equal(t, "HASH_MISMATCH", reasonOf(err))
 
 	_, err = cfgCli.TrustSkillScripts(ctx, connect.NewRequest(&pb.TrustSkillScriptsRequest{
 		Dir:  extSkill.Dir,

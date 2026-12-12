@@ -156,7 +156,7 @@ func skillSearchDirs(cfg *config.Config, basePaths, pluginPaths []string, states
 			continue
 		}
 		for _, p := range basePaths {
-			if config.IsWorkspaceRelative(p) {
+			if config.IsWorkspaceRelative(p) && !config.HasGitPathComponent(p) {
 				extDirs = append(extDirs, filepath.Join(states[i].Dir, filepath.FromSlash(p)))
 			}
 		}

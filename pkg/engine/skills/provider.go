@@ -173,11 +173,7 @@ func (p *Provider) DiscoverExternal(dirs []string) error {
 	return err
 }
 
-// SetExternalOrigins records the mounted external roots so discovered skills
-// carry their external OriginRoot and ro/rw Mode across reloads.
-func (p *Provider) SetExternalOrigins(origins []ExternalOrigin) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+func (p *Provider) setOriginsLocked(origins []ExternalOrigin) {
 	out := make([]ExternalOrigin, 0, len(origins))
 	raw := make([]string, 0, len(origins))
 	for _, o := range origins {
@@ -190,9 +186,68 @@ func (p *Provider) SetExternalOrigins(origins []ExternalOrigin) {
 	}
 	p.origins = out
 	p.rawOrigins = raw
+}
+
+func (p *Provider) setDirsLocked(dirs []string) {
+	p.dirs = make([]string, 0, len(dirs))
+	for _, d := range dirs {
+		if d != "" && !slices.Contains(p.dirs, d) {
+			p.dirs = append(p.dirs, d)
+		}
+	}
+}
+
+func (p *Provider) pruneRemovedOriginDirsLocked(prevOrigins []ExternalOrigin, prevRaw []string) {
+	if len(prevOrigins) == 0 || len(p.dirs) == 0 {
+		return
+	}
+	kept := p.dirs[:0]
+	for _, d := range p.dirs {
+		expanded := config.ExpandHome(d)
+		oldOrigin, _ := matchExternalOrigin(prevOrigins, prevRaw, expanded)
+		newOrigin, _ := matchExternalOrigin(p.origins, p.rawOrigins, expanded)
+		if oldOrigin != "" && newOrigin == "" {
+			continue
+		}
+		kept = append(kept, d)
+	}
+	p.dirs = kept
+}
+
+// SetExternalOrigins records the mounted external roots so discovered skills
+// carry their external OriginRoot and ro/rw Mode across reloads.
+func (p *Provider) SetExternalOrigins(origins []ExternalOrigin) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	prevOrigins, prevRaw := p.origins, p.rawOrigins
+	p.setOriginsLocked(origins)
+	p.pruneRemovedOriginDirsLocked(prevOrigins, prevRaw)
 	p.versionGen++
 	clear(p.byDir)
 	p.reconfineSkillsLocked(false)
+	p.stamps = p.stampsLocked(p.dirs)
+}
+
+// SetExternalContext atomically updates external-root confinement, origins, and
+// search directories under a single lock so concurrent readers never observe
+// mismatched dirs and origins during live context reload. When dirs is nil,
+// existing discovered skills are re-confined without changing non-removed dirs.
+func (p *Provider) SetExternalContext(origins []ExternalOrigin, blocked func(string) bool, dirs []string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	prevOrigins, prevRaw := p.origins, p.rawOrigins
+	p.blocked = blocked
+	p.setOriginsLocked(origins)
+	p.versionGen++
+	clear(p.byDir)
+	if dirs == nil {
+		p.pruneRemovedOriginDirsLocked(prevOrigins, prevRaw)
+		p.reconfineSkillsLocked(true)
+		p.stamps = p.stampsLocked(p.dirs)
+		return nil
+	}
+	p.setDirsLocked(dirs)
+	return p.rediscover(p.stampsLocked(p.dirs))
 }
 
 // SetDirs replaces the external search directories in exact precedence order
@@ -201,12 +256,7 @@ func (p *Provider) SetExternalOrigins(origins []ExternalOrigin) {
 func (p *Provider) SetDirs(dirs []string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.dirs = make([]string, 0, len(dirs))
-	for _, d := range dirs {
-		if d != "" && !slices.Contains(p.dirs, d) {
-			p.dirs = append(p.dirs, d)
-		}
-	}
+	p.setDirsLocked(dirs)
 	return p.rediscover(p.stampsLocked(p.dirs))
 }
 
@@ -215,6 +265,11 @@ func matchExternalOrigin(origins []ExternalOrigin, rawOrigins []string, hostDir 
 		return "", ""
 	}
 	rawCand := filepath.Clean(hostDir)
+	if !filepath.IsAbs(rawCand) {
+		if abs, err := filepath.Abs(rawCand); err == nil {
+			rawCand = abs
+		}
+	}
 	realCand := config.EvalPathOrClean(rawCand)
 	bestRoot, bestMode := "", ""
 	for i, o := range origins {
@@ -560,7 +615,7 @@ func (p *Provider) versionOf(agent, name string) (*Skill, bool) {
 		origin, mode := matchExternalOrigin(origins, rawOrigins, dir)
 		var err error
 		if origin != "" {
-			s, err = loadConfinedFolder(dir, origin, origin, blocked)
+			s, err = loadConfinedFolder(dir, origin, blocked)
 			if err == nil {
 				s.OriginRoot, s.Mode = origin, mode
 			}

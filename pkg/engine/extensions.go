@@ -94,7 +94,7 @@ func (w *Workspace) Skill(name string) (api.SkillInfo, bool) {
 }
 
 // LoadExternalSkillFolder loads dir under external root confinement when dir
-// lies inside any attached external directory of this workspace.
+// lies inside any context-enabled external directory of this workspace.
 func (w *Workspace) LoadExternalSkillFolder(dir string) (*skills.Skill, bool, error) {
 	return w.skills.LoadExternalFolder(dir)
 }

@@ -53,7 +53,7 @@ func (p *Provider) LoadExternalFolder(dir string) (*Skill, bool, error) {
 	if origin == "" {
 		return nil, false, nil
 	}
-	s, err := loadConfinedFolder(dir, origin, origin, blocked)
+	s, err := loadConfinedFolder(dir, origin, blocked)
 	if err != nil {
 		return nil, true, err
 	}
@@ -71,12 +71,7 @@ func (p *Provider) reconfineSkillsLocked(forceReload bool) {
 			if s.OriginRoot == "" && s.Mode == "" && !s.confined {
 				continue
 			}
-			reloaded, err := LoadFolder(s.hostDir)
-			if err != nil || reloaded.Name != name {
-				delete(p.skills, name)
-				continue
-			}
-			p.skills[name] = reloaded
+			delete(p.skills, name)
 			continue
 		}
 		if !forceReload && s.confined && s.OriginRoot == origin {
@@ -88,7 +83,7 @@ func (p *Provider) reconfineSkillsLocked(forceReload bool) {
 			p.skills[name] = &cp
 			continue
 		}
-		reloaded, err := loadConfinedFolder(s.hostDir, origin, origin, p.blocked)
+		reloaded, err := loadConfinedFolder(s.hostDir, origin, p.blocked)
 		if err != nil || reloaded.Name != name {
 			delete(p.skills, name)
 			continue
@@ -98,46 +93,67 @@ func (p *Provider) reconfineSkillsLocked(forceReload bool) {
 	}
 }
 
-func loadConfinedFolder(dir, extRoot, extReal string, blocked func(string) bool) (*Skill, error) {
-	dirClean, extClean := filepath.Clean(dir), filepath.Clean(extRoot)
-	if extReal == "" {
-		extReal = config.EvalPathOrClean(extClean)
-	}
-	relDir, ok := config.RelWithinRoot(extClean, dirClean)
-	rootBase := extClean
-	if !ok {
-		relDir, ok = config.RelWithinRoot(extReal, config.EvalPathOrClean(dirClean))
-		if !ok {
-			return nil, fmt.Errorf("%w: %q is outside external root", ErrBadPath, dir)
+func findRootAliasPrefix(dirClean, extReal string) (string, string, bool) {
+	for cur := dirClean; ; cur = filepath.Dir(cur) {
+		if rel, ok := config.RelWithinRoot(extReal, config.EvalPathOrClean(cur)); ok && rel == "." {
+			sub, okSub := config.RelWithinRoot(cur, dirClean)
+			return cur, sub, okSub
 		}
-		rootBase = extReal
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", "", false
+		}
+	}
+}
+
+func lstatNoSymlinks(root *os.Root, cleanRel string) (fs.FileInfo, bool) {
+	cur := ""
+	var last fs.FileInfo
+	for _, part := range strings.Split(cleanRel, "/") {
+		if cur == "" {
+			cur = part
+		} else {
+			cur += "/" + part
+		}
+		info, err := root.Lstat(filepath.FromSlash(cur))
+		if err != nil || info.Mode()&fs.ModeSymlink != 0 {
+			return nil, true
+		}
+		last = info
+	}
+	return last, false
+}
+
+func loadConfinedFolder(dir, extReal string, blocked func(string) bool) (*Skill, error) {
+	dirClean := filepath.Clean(dir)
+	if !filepath.IsAbs(dirClean) {
+		if abs, err := filepath.Abs(dirClean); err == nil {
+			dirClean = abs
+		}
+	}
+	extReal = config.EvalPathOrClean(extReal)
+	prefix, relDir, ok := findRootAliasPrefix(dirClean, extReal)
+	if !ok {
+		return nil, fmt.Errorf("%w: %q is outside external root", ErrBadPath, dir)
 	}
 	relDirSlash := path.Clean(filepath.ToSlash(relDir))
 	if config.HasGitPathComponent(relDirSlash) {
 		return nil, fmt.Errorf("%w: %q is under .git", ErrBadPath, dir)
 	}
-	root, err := os.OpenRoot(rootBase)
+	skillRelSlash := path.Join(relDirSlash, "SKILL.md")
+	skillRelOS := filepath.FromSlash(skillRelSlash)
+	absPath := filepath.Join(extReal, skillRelOS)
+	if isTreeBlocked(blocked, filepath.Join(dirClean, "SKILL.md"), prefix) || isTreeBlocked(blocked, absPath, extReal) {
+		return nil, fmt.Errorf("%w: %q is blocked", ErrBadPath, dir)
+	}
+	root, err := os.OpenRoot(extReal)
 	if err != nil {
 		return nil, err
 	}
 	defer root.Close()
-	skillRelSlash := path.Join(relDirSlash, "SKILL.md")
-	skillRelOS := filepath.FromSlash(skillRelSlash)
-	linfo, err := root.Lstat(skillRelOS)
-	if err != nil {
-		return nil, err
-	}
-	if linfo.Mode()&fs.ModeSymlink != 0 || !linfo.Mode().IsRegular() {
+	linfo, bad := lstatNoSymlinks(root, skillRelSlash)
+	if bad || !linfo.Mode().IsRegular() {
 		return nil, fmt.Errorf("%w: %q isn't a regular file", ErrBadPath, skillRelSlash)
-	}
-	absPath := filepath.Join(rootBase, skillRelOS)
-	real, err := filepath.EvalSymlinks(absPath)
-	if err != nil {
-		return nil, err
-	}
-	realRel, inRoot := config.RelWithinRoot(extReal, real)
-	if !inRoot || config.HasGitPathComponent(filepath.ToSlash(realRel)) || isTreeBlocked(blocked, absPath, rootBase) || isTreeBlocked(blocked, real, extReal) {
-		return nil, fmt.Errorf("%w: %q is blocked", ErrBadPath, dir)
 	}
 	data, err := root.ReadFile(skillRelOS)
 	if err != nil {
@@ -149,7 +165,7 @@ func loadConfinedFolder(dir, extRoot, extReal string, blocked func(string) bool)
 	}
 	skillDir := filepath.Dir(absPath)
 	s.fsys, s.root, s.hostDir = os.DirFS(skillDir), ".", skillDir
-	s.confined, s.extRoot, s.extReal, s.blocked = true, extClean, extReal, blocked
+	s.confined, s.extRoot, s.extReal, s.blocked = true, extReal, extReal, blocked
 	s.scanBundle()
 	return s, nil
 }
@@ -189,9 +205,6 @@ func (p *Provider) matchOriginLocked(expandedDir string) (extRoot, extReal, subR
 			continue
 		}
 		subSlash := path.Clean(filepath.ToSlash(rel))
-		if config.HasGitPathComponent(subSlash) {
-			continue
-		}
 		if len(candRoot) > bestLen {
 			extRoot, extReal, subRel, ok, bestLen = candRoot, candReal, subSlash, true, len(candRoot)
 		}
@@ -200,6 +213,9 @@ func (p *Provider) matchOriginLocked(expandedDir string) (extRoot, extReal, subR
 }
 
 func confinedFolderStamp(extRoot, extReal, subRel string, blocked func(string) bool) string {
+	if config.HasGitPathComponent(path.Clean(subRel)) {
+		return ""
+	}
 	dirTarget := filepath.Join(extRoot, filepath.FromSlash(subRel))
 	if _, err := os.Stat(dirTarget); err != nil {
 		return ""
@@ -216,12 +232,15 @@ func confinedFolderStamp(extRoot, extReal, subRel string, blocked func(string) b
 }
 
 func walkConfinedSkillFiles(extRoot, extReal, subRel string, blocked func(string) bool, readBytes bool, found func(absPath string, info fs.FileInfo, data []byte)) error {
+	walkSub := path.Clean(subRel)
+	if config.HasGitPathComponent(walkSub) {
+		return nil
+	}
 	root, err := os.OpenRoot(extRoot)
 	if err != nil {
 		return nil
 	}
 	defer root.Close()
-	walkSub := path.Clean(subRel)
 	return fs.WalkDir(root.FS(), walkSub, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			if p == walkSub && errors.Is(walkErr, fs.ErrNotExist) {
@@ -294,20 +313,24 @@ func (s *Skill) isBlockedBundlePath(rel string) bool {
 	if s.pathTreeBlocked(abs, s.hostDir) {
 		return true
 	}
+	hostRoot, err := os.OpenRoot(s.hostDir)
+	if err != nil {
+		return true
+	}
+	_, bad := lstatNoSymlinks(hostRoot, cleanRel)
+	_ = hostRoot.Close()
+	if bad {
+		return true
+	}
 	real, err := filepath.EvalSymlinks(abs)
 	if err != nil {
 		return true
 	}
 	hostReal := config.EvalPathOrClean(s.hostDir)
 	realHostRel, okHost := config.RelWithinRoot(hostReal, real)
-	extReal := s.extReal
-	if extReal == "" && s.extRoot != "" {
-		extReal = config.EvalPathOrClean(s.extRoot)
-	}
-	okExt := true
-	realExtRel := ""
-	if extReal != "" {
-		realExtRel, okExt = config.RelWithinRoot(extReal, real)
+	okExt, realExtRel := true, ""
+	if s.extReal != "" {
+		realExtRel, okExt = config.RelWithinRoot(s.extReal, real)
 	}
 	if !okHost || !okExt || config.HasGitPathComponent(filepath.ToSlash(realHostRel)) || config.HasGitPathComponent(filepath.ToSlash(realExtRel)) {
 		return true

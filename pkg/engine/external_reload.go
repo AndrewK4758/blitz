@@ -219,15 +219,14 @@ func (w *Workspace) ReloadExternalContext(ctx context.Context) (needsReopen bool
 	states := w.externalDirStatesFrom(&cfgCopy, ws)
 	blockedFn := blockedFromToolsWorkspace(ws)
 	if w.skills != nil {
-		w.skills.SetBlocked(blockedFn)
-		w.skills.SetExternalOrigins(externalSkillOrigins(states))
+		var dirs []string
 		if cfgCopy.Skills.Enabled {
-			_ = w.skills.SetDirs(skillSearchDirs(&cfgCopy, w.baseSkillPaths, w.pluginSkillDirs, states))
+			dirs = skillSearchDirs(&cfgCopy, w.baseSkillPaths, w.pluginSkillDirs, states)
 		}
+		_ = w.skills.SetExternalContext(externalSkillOrigins(states), blockedFn, dirs)
 	}
 	if w.agents != nil {
-		w.agents.SetExternalConfinement(externalRootDirs(states), blockedFn)
-		_ = w.agents.SetExternalDirs(agentSearchDirs(&cfgCopy, states)...)
+		_ = w.agents.SetExternalContext(externalRootDirs(states), blockedFn, agentSearchDirs(&cfgCopy, states)...)
 	}
 
 	w.syncSkillTrustLocked(&cfgCopy, states)

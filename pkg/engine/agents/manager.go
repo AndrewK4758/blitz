@@ -129,6 +129,23 @@ func (r *Registry) LoadExternalAgents(dirs ...string) error {
 func (r *Registry) SetExternalDirs(dirs ...string) error {
 	r.reload.Lock()
 	defer r.reload.Unlock()
+	r.mu.RLock()
+	roots := append([]string(nil), r.confinedRoots...)
+	blocked := r.blocked
+	r.mu.RUnlock()
+	return r.setExternalDirsLocked(roots, blocked, false, dirs...)
+}
+
+// SetExternalContext atomically updates external root confinement, blocked-path
+// filtering, and search directories under r.reload so Refresh never observes
+// mismatched dirs and confinedRoots during live context reload.
+func (r *Registry) SetExternalContext(roots []string, blocked func(string) bool, dirs ...string) error {
+	r.reload.Lock()
+	defer r.reload.Unlock()
+	return r.setExternalDirsLocked(cleanConfinedRoots(roots), blocked, true, dirs...)
+}
+
+func (r *Registry) setExternalDirsLocked(roots []string, blocked func(string) bool, updateConfinement bool, dirs ...string) error {
 	expanded := make([]string, 0, len(dirs))
 	for _, d := range dirs {
 		if d != "" {
@@ -142,12 +159,13 @@ func (r *Registry) SetExternalDirs(dirs ...string) error {
 			agents[name] = spec
 		}
 	}
-	roots := append([]string(nil), r.confinedRoots...)
-	blocked := r.blocked
 	r.mu.RUnlock()
 	now := stamp(expanded, roots, blocked)
 	errs := r.load(agents, expanded, roots, blocked)
 	r.mu.Lock()
+	if updateConfinement {
+		r.confinedRoots, r.blocked = roots, blocked
+	}
 	r.dirs, r.agents, r.stamp = expanded, agents, now
 	r.mu.Unlock()
 	return errors.Join(errs...)

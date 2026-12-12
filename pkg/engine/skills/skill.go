@@ -375,7 +375,7 @@ func (s *Skill) ContentHash() (string, error) {
 		if !d.Type().IsRegular() {
 			return nil // directories, and symbolic links, which could point anywhere
 		}
-		if rel != "SKILL.md" && s.isBlockedBundlePath(rel) {
+		if s.isBlockedBundlePath(rel) {
 			return nil
 		}
 		info, err := d.Info()
@@ -500,7 +500,7 @@ func (s *Skill) CopyTo(dir string) error {
 		if !d.Type().IsRegular() {
 			return nil
 		}
-		if rel != "SKILL.md" && s.isBlockedBundlePath(rel) {
+		if s.isBlockedBundlePath(rel) {
 			return nil
 		}
 		target := filepath.Join(dir, filepath.FromSlash(rel))

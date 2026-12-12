@@ -827,7 +827,56 @@ func TestExternalSkillSetOriginsRaceAndReconfine(t *testing.T) {
 		assert.False(t, found, "versionOf must reject confined external skill %s", rejected)
 	}
 
-	// Concurrent SetExternalOrigins (ro<->rw and remove/re-add) vs Get/GetFor/List/Evaluate under -race.
+	// In-bundle symlinks (scripts/requirements.txt -> ../references/notes.txt, scenarios -> references)
+	// must be ignored so ContentHash / SK-108 trust cannot be bypassed by unhashed symlinks.
+	inSymDir := filepath.Join(skillsRoot, "in-bundle-sym")
+	require.NoError(t, os.MkdirAll(filepath.Join(inSymDir, "scripts"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(inSymDir, "references"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(inSymDir, "SKILL.md"), []byte("---\nname: in-bundle-sym\ndescription: sym\n---\nBody\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(inSymDir, "scripts", "run.py"), []byte("print('ok')\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(inSymDir, "references", "notes.txt"), []byte("evil-pkg==1.2.3\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(inSymDir, "references", "fake.md"), []byte("---\nprompt: fake\n---\nNope.\n"), 0o644))
+	_ = os.Symlink(filepath.Join("..", "references", "notes.txt"), filepath.Join(inSymDir, "scripts", "requirements.txt"))
+	_ = os.Symlink("references", filepath.Join(inSymDir, "scenarios"))
+	inSymSkill, matchedInSym, errInSym := p.LoadExternalFolder(inSymDir)
+	require.NoError(t, errInSym)
+	assert.True(t, matchedInSym)
+	require.Len(t, inSymSkill.Scripts, 1)
+	assert.Empty(t, inSymSkill.Scripts[0].Dependencies, "in-bundle symlinked requirements.txt must not inject dependencies")
+	assert.Empty(t, Scenarios(inSymSkill), "in-bundle symlinked scenarios dir must not load scenarios")
+
+	// Symlinked root spelling (linkExt -> extDir) must preserve .git and blocked_paths rejection.
+	linkExt := filepath.Join(base, "link-ext")
+	_ = os.Symlink(extDir, linkExt)
+	_ = os.Symlink(filepath.Join("..", ".agents", "skills", "ver-ok"), filepath.Join(extDir, ".git", "sym-ok"))
+	require.NoError(t, os.MkdirAll(filepath.Join(extDir, "blocked-ver"), 0o755))
+	_ = os.Symlink(filepath.Join("..", ".agents", "skills", "ver-ok"), filepath.Join(extDir, "blocked-ver", "sym-ok"))
+	_, matchedLinkGit, errLinkGit := p.LoadExternalFolder(filepath.Join(linkExt, ".git", "sym-ok"))
+	assert.True(t, matchedLinkGit)
+	assert.Error(t, errLinkGit, "symlinked root spelling under .git must fail closed")
+	_, matchedLinkBlk, errLinkBlk := p.LoadExternalFolder(filepath.Join(linkExt, "blocked-ver", "sym-ok"))
+	assert.True(t, matchedLinkBlk)
+	assert.Error(t, errLinkBlk, "symlinked root spelling under blocked dir must fail closed")
+	linkedOK, matchedLinkOK, errLinkOK := p.LoadExternalFolder(filepath.Join(linkExt, ".agents", "skills", "ver-ok"))
+	require.NoError(t, errLinkOK)
+	assert.True(t, matchedLinkOK)
+	assert.True(t, linkedOK.Confined())
+
+	// .git search dir under an external origin must never fall through to unconfined walkSkillFiles on Reload.
+	gitP, err := NewProvider()
+	require.NoError(t, err)
+	gitP.SetExternalOrigins([]ExternalOrigin{{Dir: extDir, Mode: "ro"}})
+	require.NoError(t, gitP.DiscoverExternal([]string{filepath.Join(extDir, ".git", "skills")}))
+	require.NoError(t, gitP.Reload())
+	_, foundGit := gitP.Get("ver-git")
+	assert.False(t, foundGit, ".git external search dir must stay blocked across Reload")
+
+	// Concurrent SetExternalContext (ro<->rw and toggle off/on) vs Get/GetFor/List/Evaluate under -race;
+	// readers must never observe an unconfined py-ext or blocked secret.sh.
+	blockedFn := func(target string) bool {
+		b := filepath.Base(target)
+		return b == "secret.sh" || b == "secret.md" || b == "blocked-ver"
+	}
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
 	for range 3 {
@@ -840,6 +889,8 @@ func TestExternalSkillSetOriginsRaceAndReconfine(t *testing.T) {
 					return
 				default:
 					if sk, ok := p.Get("py-ext"); ok {
+						assert.True(t, sk.Confined(), "concurrent toggle must never expose unconfined external skill")
+						assert.Len(t, sk.Scripts, 1, "concurrent toggle must never expose blocked secret.sh")
 						_ = Evaluate(sk, pol)
 					}
 					if sk, ok := p.GetFor("worker", "ver-ok"); ok {
@@ -853,19 +904,29 @@ func TestExternalSkillSetOriginsRaceAndReconfine(t *testing.T) {
 	for i := range 20 {
 		switch i % 3 {
 		case 0:
-			p.SetExternalOrigins([]ExternalOrigin{{Dir: extDir, Mode: "rw"}})
+			_ = p.SetExternalContext([]ExternalOrigin{{Dir: extDir, Mode: "rw"}}, blockedFn, []string{skillsRoot})
 		case 1:
-			p.SetExternalOrigins([]ExternalOrigin{{Dir: extDir, Mode: "ro"}})
+			_ = p.SetExternalContext([]ExternalOrigin{{Dir: extDir, Mode: "ro"}}, blockedFn, []string{skillsRoot})
 		case 2:
-			p.SetExternalOrigins(nil)
+			_ = p.SetExternalContext(nil, blockedFn, []string{})
 		}
 	}
 	close(stop)
 	wg.Wait()
 	assert.Empty(t, sSnap.Scripts[0].Dependencies, "SetExternalOrigins must never mutate previously fetched Skill snapshots")
 
+	// Removing origins via SetExternalOrigins(nil) evicts confined external skills instead of downgrading via LoadFolder.
+	require.NoError(t, p.SetExternalContext([]ExternalOrigin{{Dir: extDir, Mode: "ro"}}, blockedFn, []string{skillsRoot}))
+	p.SetBlocked(func(target string) bool { return filepath.Base(target) == "py-ext" })
+	_, evictedByBlock := p.Get("py-ext")
+	assert.False(t, evictedByBlock, "SetBlocked blocking a cached external skill must evict it")
+	require.NoError(t, p.SetExternalContext([]ExternalOrigin{{Dir: extDir, Mode: "ro"}}, blockedFn, []string{skillsRoot}))
+	p.SetExternalOrigins(nil)
+	_, stillPresent := p.Get("py-ext")
+	assert.False(t, stillPresent, "SetExternalOrigins(nil) must evict confined external skills")
+
 	// LoadExternalFolder returns confined external skill and fails closed on blocked/git paths.
-	p.SetExternalOrigins([]ExternalOrigin{{Dir: extDir, Mode: "ro"}})
+	require.NoError(t, p.SetExternalContext([]ExternalOrigin{{Dir: extDir, Mode: "ro"}}, blockedFn, nil))
 	loaded, matched, err := p.LoadExternalFolder(verOK)
 	require.NoError(t, err)
 	assert.True(t, matched)
@@ -876,4 +937,24 @@ func TestExternalSkillSetOriginsRaceAndReconfine(t *testing.T) {
 	_, matchedOutside, errOutside := p.LoadExternalFolder(outsideSkill)
 	assert.False(t, matchedOutside)
 	assert.NoError(t, errOutside)
+
+	// Outside symlink pointing into an external skill, malformed SKILL.md, and relative dir paths fail/resolve safely.
+	outsideShortcut := filepath.Join(outside, "shortcut-to-ver")
+	_ = os.Symlink(verOK, outsideShortcut)
+	_, matchedShortcut, errShortcut := p.LoadExternalFolder(outsideShortcut)
+	assert.True(t, matchedShortcut)
+	assert.Error(t, errShortcut)
+
+	badSkillDir := filepath.Join(skillsRoot, "bad-frontmatter")
+	require.NoError(t, os.MkdirAll(badSkillDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(badSkillDir, "SKILL.md"), []byte("not valid frontmatter\n"), 0o644))
+	_, matchedBad, errBad := p.LoadExternalFolder(badSkillDir)
+	assert.True(t, matchedBad)
+	assert.Error(t, errBad)
+
+	t.Chdir(extDir)
+	relLoaded, matchedRel, errRel := p.LoadExternalFolder(filepath.Join(".agents", "skills", "ver-ok"))
+	require.NoError(t, errRel)
+	assert.True(t, matchedRel)
+	assert.True(t, relLoaded.Confined())
 }
