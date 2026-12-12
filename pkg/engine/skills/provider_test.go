@@ -1034,4 +1034,42 @@ func TestExternalSkillSetOriginsRaceAndReconfine(t *testing.T) {
 	require.NoError(t, errRel)
 	assert.True(t, matchedRel)
 	assert.True(t, relLoaded.Confined())
+
+	// Empty rootRaw in MatchConfinedSubdir must not match CWD, empty ExternalOrigin.Dir must be ignored,
+	// and relative ExternalOrigin.Dir must resolve to canonical absolute paths so absolute blocked_paths work.
+	workDir := filepath.Join(base, "local-cwd")
+	localSk := filepath.Join(workDir, ".agents", "skills", "local-sk")
+	require.NoError(t, os.MkdirAll(localSk, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(localSk, "SKILL.md"), []byte("---\nname: local-sk\ndescription: local\n---\nBody\n"), 0o644))
+	t.Chdir(workDir)
+	_, _, matchedEmptyRaw, _ := config.MatchConfinedSubdir(localSk, "", extDir)
+	assert.False(t, matchedEmptyRaw, "empty rootRaw must not expand to CWD")
+
+	emptyOrigP, err := NewProvider()
+	require.NoError(t, err)
+	require.NoError(t, emptyOrigP.DiscoverExternal([]string{filepath.Join(workDir, ".agents", "skills")}))
+	emptyOrigP.SetExternalOrigins([]ExternalOrigin{{Dir: "", Mode: "ro"}})
+	lsk, ok := emptyOrigP.Get("local-sk")
+	require.True(t, ok)
+	assert.False(t, lsk.Confined(), "empty ExternalOrigin.Dir must not hijack CWD skills")
+	emptyOrigP.SetExternalOrigins(nil)
+	_, stillLocal := emptyOrigP.Get("local-sk")
+	assert.True(t, stillLocal)
+
+	t.Chdir(base)
+	relOrigP, err := NewProvider()
+	require.NoError(t, err)
+	absBlocked := filepath.Join(pyDir, "scripts", "secret.sh")
+	_ = relOrigP.SetExternalContext(
+		[]ExternalOrigin{{Dir: "ext", Mode: "ro"}},
+		func(target string) bool { return filepath.Clean(target) == absBlocked },
+		[]string{skillsRoot},
+	)
+	rsk, ok := relOrigP.Get("py-ext")
+	require.True(t, ok)
+	assert.True(t, filepath.IsAbs(rsk.HostDir()))
+	assert.True(t, filepath.IsAbs(rsk.OriginRoot))
+	require.Len(t, rsk.Scripts, 1, "absolute blocked predicate must still block scripts/secret.sh under relative ExternalOrigin.Dir")
+	_, rerr = rsk.ReadScript("scripts/secret.sh")
+	assert.Error(t, rerr)
 }

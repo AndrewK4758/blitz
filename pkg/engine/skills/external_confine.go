@@ -94,13 +94,8 @@ func (p *Provider) reconfineSkillsLocked(forceReload bool) {
 }
 
 func loadConfinedFolder(dir, extReal string, blocked func(string) bool) (*Skill, error) {
-	dirClean := filepath.Clean(dir)
-	if !filepath.IsAbs(dirClean) {
-		if abs, err := filepath.Abs(dirClean); err == nil {
-			dirClean = abs
-		}
-	}
-	extReal = config.EvalPathOrClean(extReal)
+	dirClean := config.AbsCleanPath(dir)
+	extReal = config.AbsEvalPath(extReal)
 	prefix, relDir, ok := config.OutermostRootAlias(dirClean, extReal)
 	if !ok {
 		return nil, fmt.Errorf("%w: %q is outside external root", ErrBadPath, dir)
@@ -162,7 +157,7 @@ func (p *Provider) matchOriginLocked(expandedDir string) (extRoot, extReal, subR
 		if i < len(p.rawOrigins) && p.rawOrigins[i] != "" {
 			rawRoot = p.rawOrigins[i]
 		}
-		oReal := config.EvalPathOrClean(o.Dir)
+		oReal := config.AbsEvalPath(o.Dir)
 		prefix, subSlash, matched, _ := config.MatchConfinedSubdir(expandedDir, rawRoot, oReal)
 		if !matched {
 			continue

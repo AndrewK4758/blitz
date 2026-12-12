@@ -176,12 +176,12 @@ func (p *Provider) setOriginsLocked(origins []ExternalOrigin) {
 	out := make([]ExternalOrigin, 0, len(origins))
 	raw := make([]string, 0, len(origins))
 	for _, o := range origins {
-		dir := filepath.Clean(config.ExpandHome(o.Dir))
-		raw = append(raw, dir)
-		if real, err := filepath.EvalSymlinks(dir); err == nil {
-			dir = real
+		if strings.TrimSpace(o.Dir) == "" {
+			continue
 		}
-		out = append(out, ExternalOrigin{Dir: filepath.Clean(dir), Mode: o.Mode})
+		dir := config.AbsCleanPath(o.Dir)
+		raw = append(raw, dir)
+		out = append(out, ExternalOrigin{Dir: config.AbsEvalPath(dir), Mode: o.Mode})
 	}
 	p.origins = out
 	p.rawOrigins = raw
@@ -270,7 +270,7 @@ func matchExternalOrigin(origins []ExternalOrigin, rawOrigins []string, hostDir 
 		if i < len(rawOrigins) && rawOrigins[i] != "" {
 			rawRoot = rawOrigins[i]
 		}
-		oReal := config.EvalPathOrClean(o.Dir)
+		oReal := config.AbsEvalPath(o.Dir)
 		if _, _, matched, _ := config.MatchConfinedSubdir(hostDir, rawRoot, oReal); !matched {
 			continue
 		}

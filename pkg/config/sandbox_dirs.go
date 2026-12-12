@@ -579,7 +579,8 @@ func RelWithinRoot(root, abs string) (string, bool) {
 	return rel, true
 }
 
-func absCleanPath(p string) string {
+// AbsCleanPath expands ~, cleans p, and converts relative paths to absolute.
+func AbsCleanPath(p string) string {
 	clean := filepath.Clean(ExpandHome(p))
 	if !filepath.IsAbs(clean) {
 		if abs, err := filepath.Abs(clean); err == nil {
@@ -587,6 +588,11 @@ func absCleanPath(p string) string {
 		}
 	}
 	return clean
+}
+
+// AbsEvalPath returns the absolute, symlink-resolved canonical form of p.
+func AbsEvalPath(p string) string {
+	return EvalPathOrClean(AbsCleanPath(p))
 }
 
 // OutermostRootAlias finds the outermost (shortest) ancestor of dir whose
@@ -597,8 +603,8 @@ func OutermostRootAlias(dir, extReal string) (prefix, rel string, ok bool) {
 	if strings.TrimSpace(dir) == "" || strings.TrimSpace(extReal) == "" {
 		return "", "", false
 	}
-	dirClean := absCleanPath(dir)
-	extCanon := EvalPathOrClean(absCleanPath(extReal))
+	dirClean := AbsCleanPath(dir)
+	extCanon := AbsEvalPath(extReal)
 	for cur := dirClean; ; cur = filepath.Dir(cur) {
 		if r, same := RelWithinRoot(extCanon, EvalPathOrClean(cur)); same && r == "." {
 			if sub, within := RelWithinRoot(cur, dirClean); within {
@@ -621,13 +627,16 @@ func MatchConfinedSubdir(dir, rootRaw, rootReal string) (aliasPrefix, subSlash s
 	if strings.TrimSpace(dir) == "" || strings.TrimSpace(rootReal) == "" {
 		return "", "", false, false
 	}
-	dirClean := absCleanPath(dir)
-	rawClean, realClean := absCleanPath(rootRaw), EvalPathOrClean(absCleanPath(rootReal))
+	dirClean := AbsCleanPath(dir)
+	realClean := AbsEvalPath(rootReal)
 	if prefix, sub, ok := OutermostRootAlias(dirClean, realClean); ok {
 		return prefix, path.Clean(filepath.ToSlash(sub)), true, false
 	}
-	if sub, ok := RelWithinRoot(rawClean, dirClean); ok {
-		return rawClean, path.Clean(filepath.ToSlash(sub)), true, false
+	if strings.TrimSpace(rootRaw) != "" {
+		rawClean := AbsCleanPath(rootRaw)
+		if sub, ok := RelWithinRoot(rawClean, dirClean); ok {
+			return rawClean, path.Clean(filepath.ToSlash(sub)), true, false
+		}
 	}
 	if _, within := RelWithinRoot(realClean, EvalPathOrClean(dirClean)); within {
 		return realClean, ".git", true, true

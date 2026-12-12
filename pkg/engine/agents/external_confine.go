@@ -32,7 +32,7 @@ func cleanConfinedRoots(roots []string) []string {
 		if strings.TrimSpace(root) == "" {
 			continue
 		}
-		cleaned = append(cleaned, filepath.Clean(config.ExpandHome(root)))
+		cleaned = append(cleaned, config.AbsCleanPath(root))
 	}
 	return cleaned
 }
@@ -107,8 +107,8 @@ func matchConfinedRoot(roots []string, dir string) (ownerRoot, ownerReal, subRel
 	}
 	bestLen := -1
 	for _, rt := range roots {
-		rtClean := filepath.Clean(config.ExpandHome(rt))
-		rtReal := config.EvalPathOrClean(rtClean)
+		rtClean := config.AbsCleanPath(rt)
+		rtReal := config.AbsEvalPath(rtClean)
 		prefix, subSlash, matched, _ := config.MatchConfinedSubdir(dir, rtClean, rtReal)
 		if !matched {
 			continue
