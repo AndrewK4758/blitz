@@ -80,6 +80,12 @@ func WithOrgLookup(fn func() config.OrgLayer) Option {
 	return func(e *Engine) { e.orgLookup = fn }
 }
 
+// WithPluginAgentDirsLookup provides a synchronized reader for the workspace's
+// live plugin agent directories across hot plugin reloads.
+func WithPluginAgentDirsLookup(fn func() []string) Option {
+	return func(e *Engine) { e.pluginAgentDirsLookup = fn }
+}
+
 // WithNotice sets where the engine reports events the user should know
 // about, such as a fallback model taking over (default: nowhere).
 func WithNotice(f func(string)) Option { return func(e *Engine) { e.notice = f } }

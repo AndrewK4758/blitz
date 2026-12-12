@@ -241,3 +241,55 @@ func TestMayLoosenConcurrentOrgLookupRaceFree(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestMayLoosenLivePluginAgentDirsLookup(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	plugDir := filepath.Join(t.TempDir(), "plugin-agents")
+	require.NoError(t, os.MkdirAll(plugDir, 0o755))
+
+	var mu sync.RWMutex
+	var liveDirs []string
+
+	f := newEngineWith(t, fixtureOpts{
+		cfg: func(cfg *config.Config) {
+			cfg.Blitz.AutoApprove, cfg.Blitz.PermissionMode = false, "default"
+		},
+		opts: []Option{
+			WithPluginAgentDirsLookup(func() []string {
+				mu.RLock()
+				defer mu.RUnlock()
+				return append([]string(nil), liveDirs...)
+			}),
+		},
+	})
+	agentFile(t, f.eng, plugDir, "hot-plug", "permission_mode: accept-edits")
+
+	tryCreate := func(fileName string) bool {
+		t.Helper()
+		createCall := &genai.Content{
+			Role:  genai.RoleModel,
+			Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{Name: "create_file", Args: map[string]any{"path": fileName, "content": "ok\n"}}}},
+		}
+		require.NoError(t, f.eng.PinModel(context.Background(), "hot-plug", NewMockLLM("sub", createCall, textContent("done"))))
+		ctx := context.WithValue(context.Background(), runStateKey{}, &runState{sessionID: fileName, maxTurns: 10})
+		_, err := f.eng.InvokeSubagent(ctx, "hot-plug", "make file")
+		require.NoError(t, err)
+		_, statErr := os.Stat(filepath.Join(f.cfg.Tools.WorkspaceDir, fileName))
+		return statErr == nil
+	}
+
+	assert.False(t, tryCreate("before.txt"), "unregistered plugin dir must be refused permission loosening")
+
+	mu.Lock()
+	liveDirs = []string{plugDir}
+	mu.Unlock()
+	assert.True(t, tryCreate("active.txt"), "hot-reloaded plugin dir must be allowed to loosen permission_mode")
+
+	mu.Lock()
+	liveDirs = nil
+	mu.Unlock()
+	assert.False(t, tryCreate("removed.txt"), "removed plugin dir must lose permission loosening immediately")
+}

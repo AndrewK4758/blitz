@@ -289,6 +289,7 @@ go_test(
         "export_test.go",
         "extensions_test.go",
         "external_context_test.go",
+        "external_plugins_test.go",
         "external_reload_test.go",
         "files_external_test.go",
         "files_test.go",

@@ -100,7 +100,11 @@ func (e *Engine) mayLoosen(spec *agents.AgentSpec) bool {
 			allowedDirs = append(allowedDirs, filepath.Join(org.PolicyDir, "agents"))
 		}
 	}
-	allowedDirs = append(allowedDirs, e.pluginAgentDirs...)
+	if e.pluginAgentDirsLookup != nil {
+		allowedDirs = append(allowedDirs, e.pluginAgentDirsLookup()...)
+	} else {
+		allowedDirs = append(allowedDirs, e.pluginAgentDirs...)
+	}
 	for _, dir := range allowedDirs {
 		if dir == "" {
 			continue

@@ -80,65 +80,75 @@ func (w *Workspace) ReloadPlugins(ctx context.Context) {
 	if w == nil || w.cfg == nil {
 		return
 	}
-	w.pluginReloadMu.Lock()
-	defer w.pluginReloadMu.Unlock()
-
-	scratch, skillsEnabled, baseMCPCount := w.buildPluginScratchConfig()
-	loaded, problems := plugins.Apply(&scratch, w.pluginStoreOrDefault())
-
-	newSkillDirs := slices.Clone(scratch.Skills.Paths[len(w.pluginState.baseSkillPaths):])
-	newAgentDirs := slices.Clone(scratch.PluginAgentDirs[len(w.pluginState.baseAgentDirs):])
-	newMCPNames := mcpServerNames(scratch.MCP.Servers[baseMCPCount:])
-
-	w.pluginsMu.Lock()
-	w.plugins = loaded
-	w.pluginsMu.Unlock()
-
-	w.cfgMu.Lock()
-	w.cfg.PluginAgentDirs = scratch.PluginAgentDirs
-	w.cfg.PluginCommandDirs = scratch.PluginCommandDirs
-	w.cfgMu.Unlock()
-
 	warn := func(msg string) {
 		if w.warn != nil {
 			w.warn(msg)
 		}
 	}
-	for _, p := range problems {
-		warn(p)
-	}
-	if skillsEnabled && w.skills != nil && (len(w.pluginState.skillDirs) > 0 || len(newSkillDirs) > 0) {
-		if err := w.skills.ReplaceExternalDirs(w.pluginState.skillDirs, newSkillDirs); err != nil {
-			warn(err.Error())
-		}
-	}
-	agentsChanged := w.agents != nil && (len(w.pluginState.agentDirs) > 0 || len(newAgentDirs) > 0)
-	if agentsChanged {
-		w.agents.ReplaceExternalDirs(w.pluginState.agentDirs, newAgentDirs)
-	}
-	if w.tools != nil && w.tools.ScriptHooks() != nil {
-		if err := w.tools.ScriptHooks().Reload(scratch.Hooks); err != nil {
-			warn(err.Error())
-		}
-	}
-	if w.tools != nil && (len(w.pluginState.mcpNames) > 0 || len(newMCPNames) > 0) {
-		if _, err := w.replaceMCP(scratch.MCP); err != nil {
-			warn(err.Error())
-		}
-	}
+	skillsChanged, agentsChanged := func() (bool, bool) {
+		w.pluginReloadMu.Lock()
+		defer w.pluginReloadMu.Unlock()
 
-	w.pluginState.skillDirs = newSkillDirs
-	w.pluginState.agentDirs = newAgentDirs
-	w.pluginState.mcpNames = newMCPNames
+		scratch, skillsEnabled, baseMCPCount := w.buildPluginScratchConfig()
+		loaded, problems := plugins.Apply(&scratch, w.pluginStoreOrDefault())
 
-	if agentsChanged {
-		if w.engine != nil {
-			if err := w.refreshAgents(ctx); err != nil {
+		newSkillDirs := slices.Clone(scratch.Skills.Paths[len(w.pluginState.baseSkillPaths):])
+		newAgentDirs := slices.Clone(scratch.PluginAgentDirs[len(w.pluginState.baseAgentDirs):])
+		newMCPNames := mcpServerNames(scratch.MCP.Servers[baseMCPCount:])
+
+		w.pluginsMu.Lock()
+		w.plugins = loaded
+		w.pluginsMu.Unlock()
+
+		w.cfgMu.Lock()
+		w.cfg.PluginAgentDirs = scratch.PluginAgentDirs
+		w.cfg.PluginCommandDirs = scratch.PluginCommandDirs
+		cfgCopy := *w.cfg
+		w.cfgMu.Unlock()
+
+		for _, p := range problems {
+			warn(p)
+		}
+		extStates := w.externalDirStatesFrom(&cfgCopy, w.toolsWorkspace())
+		sChanged := skillsEnabled && w.skills != nil && (len(w.pluginState.skillDirs) > 0 || len(newSkillDirs) > 0)
+		if sChanged {
+			if err := w.skills.SetDirs(skillSearchDirs(&cfgCopy, w.pluginState.baseSkillPaths, newSkillDirs, extStates)); err != nil {
 				warn(err.Error())
 			}
-		} else if _, err := w.agents.Refresh(); err != nil {
+		}
+		aChanged := w.agents != nil && (len(w.pluginState.agentDirs) > 0 || len(newAgentDirs) > 0)
+		if aChanged {
+			if err := w.agents.SetExternalDirs(agentSearchDirs(&cfgCopy, extStates)...); err != nil {
+				warn(err.Error())
+			}
+		}
+		if w.tools != nil && w.tools.ScriptHooks() != nil {
+			if err := w.tools.ScriptHooks().Reload(scratch.Hooks); err != nil {
+				warn(err.Error())
+			}
+		}
+		if w.tools != nil && (len(w.pluginState.mcpNames) > 0 || len(newMCPNames) > 0) {
+			if _, err := w.replaceMCP(scratch.MCP); err != nil {
+				warn(err.Error())
+			}
+		}
+
+		w.pluginState.skillDirs = newSkillDirs
+		w.pluginState.agentDirs = newAgentDirs
+		w.pluginState.mcpNames = newMCPNames
+		return sChanged, aChanged
+	}()
+
+	if skillsChanged {
+		w.RefreshSkillPolicy()
+	}
+	if agentsChanged && w.engine != nil {
+		w.rebuildMu.Lock()
+		w.syncAgentModelPinsLocked(ctx)
+		if err := w.engine.Rebuild(ctx); err != nil {
 			warn(err.Error())
 		}
+		w.rebuildMu.Unlock()
 	}
 	w.rebuildAfterPluginTrustChange(ctx)
 }

@@ -243,8 +243,9 @@ type Engine struct {
 	projectTrusted atomic.Bool
 	// orgLookup reads the live OrgLayer under the workspace config lock so
 	// concurrent ReloadMCP calls never race with mayLoosen.
-	orgLookup       func() config.OrgLayer
-	pluginAgentDirs []string
+	orgLookup             func() config.OrgLayer
+	pluginAgentDirsLookup func() []string
+	pluginAgentDirs       []string
 	// reviewModel reviews actions in the auto mode (nil: e.llm).
 	reviewModel model.LLM
 	agentReg    *agents.Registry

@@ -504,6 +504,11 @@ func Open(ctx context.Context, cfg *config.Config, o Options) (*Workspace, error
 		runtime.WithTaskDone(w.taskEnded),
 		runtime.WithProjectTrusted(w.project.Loaded || w.forRunTrust),
 		runtime.WithOrgLookup(func() config.OrgLayer { return w.settings().Org }),
+		runtime.WithPluginAgentDirsLookup(func() []string {
+			w.cfgMu.RLock()
+			defer w.cfgMu.RUnlock()
+			return slices.Clone(w.cfg.PluginAgentDirs)
+		}),
 		runtime.WithSecrets(w.expandSecrets),
 		runtime.WithGuard(guard{w}), // guardrails at every step (spec_041_gates)
 		runtime.WithTierBuilder(func(ctx context.Context, ref string) (model.LLM, error) {
