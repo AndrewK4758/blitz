@@ -324,4 +324,23 @@ func TestExternalAgentConfinementAndListFilesConfined(t *testing.T) {
 	gitConfined, err := ListFilesConfined(extDir, filepath.Join(extDir, ".git"), blocked, isBuiltin)
 	require.NoError(t, err)
 	assert.Empty(t, gitConfined)
+
+	// Clearing confinement via SetExternalConfinement(nil, blocked) must prune external dirs and not fall back to unconfined Refresh.
+	_ = reg.SetExternalContext([]string{extDir}, blocked, extAg)
+	reg.SetExternalConfinement(nil, blocked)
+	reg.Invalidate()
+	_, _ = reg.Refresh()
+	_, foundEsc := reg.Get("escape")
+	assert.False(t, foundEsc, "clearing confinement must not fall through to unconfined Refresh")
+
+	// Symlinked root spellings under .git/blocked and relative .git/agents must stay confined.
+	if err := os.Symlink(filepath.Join("..", ".agents", "agents"), filepath.Join(extDir, ".git", "sym-agents")); err == nil {
+		linkGitAg, err := ListFilesConfined(extDir, filepath.Join(extLink, ".git", "sym-agents"), blocked, isBuiltin)
+		require.NoError(t, err)
+		assert.Empty(t, linkGitAg)
+	}
+	t.Chdir(extDir)
+	require.NoError(t, reg.SetExternalContext([]string{extDir}, blocked, filepath.Join(".git", "agents")))
+	_, foundGitAg := reg.Get("git-agent")
+	assert.False(t, foundGitAg)
 }

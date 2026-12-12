@@ -522,13 +522,18 @@ func TestExternalContextLiveReloadExternalAgentsSkillsSpecsAndTrust(t *testing.T
 	assert.Equal(t, "SKILL_NOT_FOUND", reasonOf(err))
 
 	linkExt := filepath.Join(t.TempDir(), "link-ext")
-	_ = os.Symlink(extDir, linkExt)
-	_ = os.Symlink(filepath.Join("..", ".agents", "skills", "ext-check"), filepath.Join(extDir, ".git", "sym-check"))
-	_, err = cfgCli.GetSkillReview(ctx, connect.NewRequest(&pb.GetSkillReviewRequest{
-		Dir: filepath.Join(linkExt, ".git", "sym-check"),
-	}))
-	require.Error(t, err)
-	assert.Equal(t, "SKILL_NOT_FOUND", reasonOf(err))
+	if err := os.Symlink(extDir, linkExt); err == nil {
+		_ = os.Symlink(filepath.Join("..", ".agents", "skills", "ext-check"), filepath.Join(extDir, ".git", "sym-check"))
+		_ = os.Symlink("..", filepath.Join(extDir, ".git", "loop"))
+		for _, rej := range []string{
+			filepath.Join(linkExt, ".git", "sym-check"),
+			filepath.Join(extDir, ".git", "loop", ".agents", "skills", "ext-check"),
+		} {
+			_, err = cfgCli.GetSkillReview(ctx, connect.NewRequest(&pb.GetSkillReviewRequest{Dir: rej}))
+			require.Error(t, err)
+			assert.Equal(t, "SKILL_NOT_FOUND", reasonOf(err))
+		}
+	}
 
 	blockedOnlyRev, err := cfgCli.GetSkillReview(ctx, connect.NewRequest(&pb.GetSkillReviewRequest{
 		Dir: filepath.Join(extDir, "extra-skills", "ext-blocked-only"),
@@ -583,6 +588,16 @@ func TestExternalContextLiveReloadExternalAgentsSkillsSpecsAndTrust(t *testing.T
 	specOff, err := w.ListSpecs(ctx, connect.NewRequest(&pb.ListSpecsRequest{Workspace: ws}))
 	require.NoError(t, err)
 	assert.Empty(t, specOff.Msg.Specs)
+
+	// Files-only attached external dirs must fail closed in GetSkillReview instead of falling back to unconfined LoadFolder.
+	for _, foDir := range []string{
+		extSkill.Dir,
+		filepath.Join(extDir, ".agents", "skills", ".git", "hidden-skill"),
+	} {
+		_, err = cfgCli.GetSkillReview(ctx, connect.NewRequest(&pb.GetSkillReviewRequest{Dir: foDir}))
+		require.Error(t, err)
+		assert.Equal(t, "SKILL_NOT_FOUND", reasonOf(err))
+	}
 
 	// SaveConfigFile clearing files_only_paths while preserving mounts reloads live without closing workspace.
 	saveOn, err := cfgCli.SaveConfigFile(ctx, connect.NewRequest(&pb.SaveConfigFileRequest{

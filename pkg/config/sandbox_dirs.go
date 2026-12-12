@@ -17,6 +17,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -576,4 +577,97 @@ func RelWithinRoot(root, abs string) (string, bool) {
 		return cleanAbs[len(cleanAbs)-len(rel):], true
 	}
 	return rel, true
+}
+
+// OutermostRootAlias finds the outermost (shortest) ancestor of dir whose
+// resolved path equals extReal, returning that ancestor and dir's unresolved
+// lexical path relative to it. Returning the outermost ancestor preserves any
+// inner symlink, .git, or blocked prefix instead of collapsing it.
+func OutermostRootAlias(dir, extReal string) (prefix, rel string, ok bool) {
+	dirClean := filepath.Clean(dir)
+	if !filepath.IsAbs(dirClean) {
+		if abs, err := filepath.Abs(dirClean); err == nil {
+			dirClean = abs
+		}
+	}
+	extCanon := EvalPathOrClean(extReal)
+	for cur := dirClean; ; cur = filepath.Dir(cur) {
+		if r, same := RelWithinRoot(extCanon, EvalPathOrClean(cur)); same && r == "." {
+			if sub, within := RelWithinRoot(cur, dirClean); within {
+				prefix, rel, ok = cur, sub, true
+			}
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return prefix, rel, ok
+		}
+	}
+}
+
+// MatchConfinedSubdir checks whether dir belongs to an external root (raw or
+// canonical). When dir shares an alias prefix with rootReal it returns that
+// prefix and the unresolved slash subpath; when dir is an outside symlink
+// pointing inside rootReal it returns matched=true, denied=true so callers
+// fail closed without falling through to unconfined walks.
+func MatchConfinedSubdir(dir, rootRaw, rootReal string) (aliasPrefix, subSlash string, matched, denied bool) {
+	dirClean := filepath.Clean(ExpandHome(dir))
+	if !filepath.IsAbs(dirClean) {
+		if abs, err := filepath.Abs(dirClean); err == nil {
+			dirClean = abs
+		}
+	}
+	rawClean, realClean := filepath.Clean(rootRaw), EvalPathOrClean(rootReal)
+	if prefix, sub, ok := OutermostRootAlias(dirClean, realClean); ok {
+		return prefix, path.Clean(filepath.ToSlash(sub)), true, false
+	}
+	if sub, ok := RelWithinRoot(rawClean, dirClean); ok {
+		return rawClean, path.Clean(filepath.ToSlash(sub)), true, false
+	}
+	if _, within := RelWithinRoot(realClean, EvalPathOrClean(dirClean)); within {
+		return realClean, ".git", true, true
+	}
+	return "", "", false, false
+}
+
+// LstatNoSymlinks checks cleanRel (a slash-separated path relative to root)
+// component by component via root.Lstat, rejecting any missing component or
+// symbolic link anywhere along the path.
+func LstatNoSymlinks(root *os.Root, cleanRel string) (fs.FileInfo, bool) {
+	cur := ""
+	var last fs.FileInfo
+	for _, part := range strings.Split(cleanRel, "/") {
+		if cur == "" {
+			cur = part
+		} else {
+			cur += "/" + part
+		}
+		info, err := root.Lstat(filepath.FromSlash(cur))
+		if err != nil || info.Mode()&fs.ModeSymlink != 0 {
+			return nil, true
+		}
+		last = info
+	}
+	return last, false
+}
+
+// IsTreeBlocked reports whether target or any ancestor directory strictly
+// beneath stopRoot is matched by blocked.
+func IsTreeBlocked(blocked func(string) bool, target, stopRoot string) bool {
+	if blocked == nil {
+		return false
+	}
+	if blocked(target) {
+		return true
+	}
+	stopClean := filepath.Clean(stopRoot)
+	for dir := filepath.Dir(target); ; dir = filepath.Dir(dir) {
+		relDir, ok := RelWithinRoot(stopClean, dir)
+		if !ok || relDir == "." {
+			break
+		}
+		if blocked(dir) {
+			return true
+		}
+	}
+	return false
 }

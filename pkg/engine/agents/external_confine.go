@@ -38,15 +38,33 @@ func cleanConfinedRoots(roots []string) []string {
 }
 
 // SetExternalConfinement records the external root directories and blocked-path
-// predicate used to confine external agent discovery to each owning os.Root.
+// predicate used to confine external agent discovery to each owning os.Root,
+// pruning removed external search dirs and reloading affected agents atomically.
 func (r *Registry) SetExternalConfinement(roots []string, blocked func(string) bool) {
 	r.reload.Lock()
 	defer r.reload.Unlock()
 	cleaned := cleanConfinedRoots(roots)
-	r.mu.Lock()
-	r.confinedRoots = cleaned
-	r.blocked = blocked
-	r.mu.Unlock()
+	r.mu.RLock()
+	prevRoots := append([]string(nil), r.confinedRoots...)
+	prevDirs := append([]string(nil), r.dirs...)
+	r.mu.RUnlock()
+	if len(prevDirs) == 0 {
+		r.mu.Lock()
+		r.confinedRoots = cleaned
+		r.blocked = blocked
+		r.mu.Unlock()
+		return
+	}
+	kept := make([]string, 0, len(prevDirs))
+	for _, d := range prevDirs {
+		_, _, _, wasConfined := matchConfinedRoot(prevRoots, d)
+		_, _, _, stillConfined := matchConfinedRoot(cleaned, d)
+		if wasConfined && !stillConfined {
+			continue
+		}
+		kept = append(kept, d)
+	}
+	_ = r.setExternalDirsLocked(cleaned, blocked, true, kept...)
 }
 
 // ListFilesConfined behaves like ListFiles for dirs rooted under ownerRoot,
@@ -87,23 +105,16 @@ func matchConfinedRoot(roots []string, dir string) (ownerRoot, ownerReal, subRel
 	if len(roots) == 0 || strings.TrimSpace(dir) == "" {
 		return "", "", "", false
 	}
-	dirClean := filepath.Clean(config.ExpandHome(dir))
-	dirReal := config.EvalPathOrClean(dirClean)
 	bestLen := -1
 	for _, rt := range roots {
 		rtClean := filepath.Clean(config.ExpandHome(rt))
 		rtReal := config.EvalPathOrClean(rtClean)
-		candRoot, candReal, rel := "", "", ""
-		if r, within := config.RelWithinRoot(rtClean, dirClean); within {
-			candRoot, candReal, rel = rtClean, rtReal, r
-		} else if r, within := config.RelWithinRoot(rtReal, dirReal); within {
-			candRoot, candReal, rel = rtReal, rtReal, r
-		} else {
+		prefix, subSlash, matched, _ := config.MatchConfinedSubdir(dir, rtClean, rtReal)
+		if !matched {
 			continue
 		}
-		subSlash := path.Clean(filepath.ToSlash(rel))
-		if len(candRoot) > bestLen {
-			ownerRoot, ownerReal, subRel, ok, bestLen = candRoot, candReal, subSlash, true, len(candRoot)
+		if len(rtReal) > bestLen {
+			ownerRoot, ownerReal, subRel, ok, bestLen = prefix, rtReal, subSlash, true, len(rtReal)
 		}
 	}
 	return ownerRoot, ownerReal, subRel, ok
@@ -114,11 +125,20 @@ func walkConfinedAgentFiles(ownerRoot, ownerReal, subRel string, blocked func(st
 	if config.HasGitPathComponent(walkSub) {
 		return nil
 	}
-	root, err := os.OpenRoot(ownerRoot)
+	walkSubOS := filepath.FromSlash(walkSub)
+	if config.IsTreeBlocked(blocked, filepath.Join(ownerRoot, walkSubOS), ownerRoot) || config.IsTreeBlocked(blocked, filepath.Join(ownerReal, walkSubOS), ownerReal) {
+		return nil
+	}
+	root, err := os.OpenRoot(ownerReal)
 	if err != nil {
 		return nil
 	}
 	defer root.Close()
+	if walkSub != "." {
+		if _, bad := config.LstatNoSymlinks(root, walkSub); bad {
+			return nil
+		}
+	}
 	_ = fs.WalkDir(root.FS(), walkSub, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if p == walkSub && errors.Is(err, fs.ErrNotExist) {
@@ -132,18 +152,18 @@ func walkConfinedAgentFiles(ownerRoot, ownerReal, subRel string, blocked func(st
 			}
 			return nil
 		}
-		if config.HasGitPathComponent(p) || !strings.HasSuffix(strings.ToLower(d.Name()), ".md") {
+		if d.Type()&fs.ModeSymlink != 0 || !d.Type().IsRegular() || config.HasGitPathComponent(p) || !strings.HasSuffix(strings.ToLower(d.Name()), ".md") {
 			return nil
 		}
 		relOS := filepath.FromSlash(p)
 		info, statErr := root.Stat(relOS)
-		absPath := filepath.Join(ownerRoot, relOS)
+		absPath := filepath.Join(ownerReal, relOS)
 		real, realErr := filepath.EvalSymlinks(absPath)
 		if statErr != nil || !info.Mode().IsRegular() || realErr != nil {
 			return nil
 		}
 		realRel, inRoot := config.RelWithinRoot(ownerReal, real)
-		if !inRoot || config.HasGitPathComponent(filepath.ToSlash(realRel)) || (blocked != nil && (blocked(absPath) || blocked(real))) {
+		if !inRoot || config.HasGitPathComponent(filepath.ToSlash(realRel)) || config.IsTreeBlocked(blocked, filepath.Join(ownerRoot, relOS), ownerRoot) || config.IsTreeBlocked(blocked, real, ownerReal) {
 			return nil
 		}
 		if !readBytes {

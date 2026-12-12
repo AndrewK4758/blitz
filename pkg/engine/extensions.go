@@ -16,6 +16,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -94,9 +95,21 @@ func (w *Workspace) Skill(name string) (api.SkillInfo, bool) {
 }
 
 // LoadExternalSkillFolder loads dir under external root confinement when dir
-// lies inside any context-enabled external directory of this workspace.
+// lies inside any attached external directory of this workspace, failing closed
+// for files-only external directories so callers never fall back to unconfined loading.
 func (w *Workspace) LoadExternalSkillFolder(dir string) (*skills.Skill, bool, error) {
-	return w.skills.LoadExternalFolder(dir)
+	if s, matched, err := w.skills.LoadExternalFolder(dir); matched {
+		return s, true, err
+	}
+	for _, st := range w.externalDirStatesFrom(w.settings(), w.tools.Workspace()) {
+		if st.Dir == "" {
+			continue
+		}
+		if _, _, matched, _ := config.MatchConfinedSubdir(dir, st.Dir, st.Dir); matched {
+			return nil, true, fmt.Errorf("%w: %q is in a files-only external directory", skills.ErrBadPath, dir)
+		}
+	}
+	return nil, false, nil
 }
 
 func (w *Workspace) pyEnvs() (*tools.PyEnvs, error) {

@@ -211,6 +211,7 @@ func (p *Provider) pruneRemovedOriginDirsLocked(prevOrigins []ExternalOrigin, pr
 		}
 		kept = append(kept, d)
 	}
+	clear(p.dirs[len(kept):])
 	p.dirs = kept
 }
 

@@ -77,8 +77,9 @@ func (h configService) skillTrust() *config.HashTrust {
 }
 
 // loadSkillForDir loads dir under external root confinement whenever any open
-// workspace owns dir as a context-enabled external directory, failing closed if
-// confined loading rejects dir instead of falling back to unconfined LoadFolder.
+// workspace owns dir as an attached external directory (failing closed for
+// files-only external directories and confined rejections instead of falling
+// back to unconfined LoadFolder).
 func (h configService) loadSkillForDir(dir, expectedHash string) (*skills.Skill, error) {
 	if h.s != nil {
 		var firstSkill *skills.Skill
