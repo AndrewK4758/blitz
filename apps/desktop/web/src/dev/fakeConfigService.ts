@@ -42,6 +42,7 @@ import {
 } from "./fakeConfigData";
 import { fakeConfigEnterpriseHandlers } from "./fakeConfigEnterprise";
 import { fakeAlertsState, fakeInvalid, fakeOrg, fakeParam, fakeSignIn, fakeSignedIn, now, sleep, state } from "./fakeHelpers";
+import { fakeConfigPluginHandlers } from "./fakePlugins";
 import { fakeConnectorCalls, fakeConnectorCategory, fakeConnectorKinds, fakeConnectorMsg, fakeConnectors, fakeInstalledSkills, fakeRegistries, fakeRegistrySkills, fakeTrusted } from "./fakeStudioData";
 import { setFakeVoice } from "./fakeVoice";
 
@@ -49,6 +50,7 @@ import { setFakeVoice } from "./fakeVoice";
 export function fakeConfigService(): ServiceImpl<typeof ConfigService> {
   const impl: Partial<ServiceImpl<typeof ConfigService>> = {
     ...fakeConfigEnterpriseHandlers(),
+    ...fakeConfigPluginHandlers(),
     trustSkillScripts: ({ dir, hash }) => (fakeTrusted.set(dir.split("/").pop()!, hash), {}),
     getSkillReview: () => ({}),
     listSkillRegistries: () => ({ registries: fakeRegistries, installed: fakeInstalledSkills }),

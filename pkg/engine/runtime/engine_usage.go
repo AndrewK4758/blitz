@@ -242,6 +242,12 @@ func (e *Engine) webRulesApply() string {
 		}
 	}
 	for _, event := range []string{"pre_tool", "post_tool"} {
+		if e.toolReg != nil && e.toolReg.ScriptHooks() != nil {
+			if e.toolReg.ScriptHooks().MatchesTool(event, "web_fetch", "web_search") {
+				return "a " + event + " hook"
+			}
+			continue
+		}
 		for _, h := range e.cfg.Hooks.ByEvent()[event] {
 			for _, name := range []string{"web_fetch", "web_search"} {
 				if ok, _ := path.Match(cmp.Or(h.Match, "*"), name); ok {

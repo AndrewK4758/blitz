@@ -28,11 +28,12 @@ import (
 // HashTrust keeps what the person reviewed and trusted, by path (symbolic
 // links resolved) and at which content (a hash): something changed since
 // needs review again. It holds skills' scripts (skill-trust.json,
-// spec_013_skills SK-108) and workspace connection files
-// (connector-trust.json, spec_047_connectors CON-09).
+// spec_013_skills SK-108), workspace connection files
+// (connector-trust.json, spec_047_connectors CON-09), and global plugin
+// trust (plugin-trust.json, spec_033_plugins PLG-52).
 type HashTrust struct {
 	path string
-	// key names the decisions in the file: skills, or connections.
+	// key names the decisions in the file: skills, connections, or plugins.
 	key string
 	mu  sync.Mutex
 }
@@ -52,6 +53,14 @@ func OpenSkillTrust(dir string) *HashTrust {
 // person trusted, by file, in the settings directory dir.
 func OpenConnectorTrust(dir string) *HashTrust {
 	return &HashTrust{path: filepath.Join(dir, "connector-trust.json"), key: "connections"}
+}
+
+// OpenPluginTrust is the global store of plugins the person reviewed and
+// trusted, by canonical plugin directory, in the settings directory dir
+// (spec_033_plugins PLG-52).
+// Implements: PLG-52
+func OpenPluginTrust(dir string) *HashTrust {
+	return &HashTrust{path: filepath.Join(dir, "plugin-trust.json"), key: "plugins"}
 }
 
 // Reviewed reports whether path was trusted with content hash. It reads

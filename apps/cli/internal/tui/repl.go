@@ -79,6 +79,9 @@ type App struct {
 	// FirstPrompt, when set, is sent as the first prompt once the banner
 	// is up, as if typed (blitz -i "prompt"); the session stays open.
 	FirstPrompt string
+	// pendingPrompt is set by a slash command (e.g. /plugin next_prompt) when
+	// the user explicitly confirms running a suggested follow-up prompt.
+	pendingPrompt string
 	// Printer configures output rendering.
 	Printer PrinterOptions
 	// Locales are the interface's translation catalogs (nil: the built-in
@@ -509,7 +512,12 @@ func RunREPL(ctx context.Context, app *App) error {
 				continue
 			}
 			if handled {
-				continue
+				if app.pendingPrompt != "" {
+					line = app.pendingPrompt
+					app.pendingPrompt = ""
+				} else {
+					continue
+				}
 			}
 		}
 

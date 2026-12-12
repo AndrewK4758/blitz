@@ -17,7 +17,6 @@ package server
 import (
 	"context"
 	"errors"
-	"sync"
 
 	"connectrpc.com/connect"
 	"github.com/retail-cortex/blitz/pkg/config"
@@ -54,14 +53,12 @@ func (h configService) GetSignIn(ctx context.Context, r req[pb.GetSignInRequest]
 	// At once: each check may wait on its cloud, briefly.
 	statuses := make([]*pb.SignInStatus, len(names))
 	errs := make([]error, len(names))
-	var wg sync.WaitGroup
+	var wg workGroup
 	for i, name := range names {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go("signin-status:"+name, func() {
 			s, err := signin.StatusOf(ctx, cfg, name, r.Msg.Profile)
 			statuses[i], errs[i] = statusMsg(s), err
-		}()
+		})
 	}
 	wg.Wait()
 	if err := errors.Join(errs...); err != nil {

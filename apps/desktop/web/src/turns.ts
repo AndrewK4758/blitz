@@ -323,19 +323,29 @@ export function summarizeArgs(args: JsonObject | undefined): string {
   return "";
 }
 
+/** One line of a unified diff with optional old/new 1-based line numbers (Implements: DESK-03, DSK-120). */
+export interface DiffLine {
+  kind: "add" | "del" | "hunk" | "ctx" | "meta";
+  text: string;
+  oldLine?: number;
+  newLine?: number;
+}
+
 /** One file's part of a unified diff. */
 export interface FileDiff {
   path: string;
   added: number;
   removed: number;
-  lines: { kind: "add" | "del" | "hunk" | "ctx" | "meta"; text: string }[];
+  lines: DiffLine[];
 }
 
 /** What git's per-file header says, which the diff's lines don't. */
 const gitHeader = /^(new file mode|deleted file mode|old mode|new mode|similarity index|dissimilarity index|rename from|rename to|copy from|copy to|index) /;
+const hunkHeader = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
 
 /**
- * Splits a unified diff into files, counting what each adds and removes.
+ * Splits a unified diff into files, counting what each adds and removes and
+ * tracking old/new line numbers from hunk headers (Implements: DESK-03, DSK-120).
  * Git's "diff --git" header starts a file, so one with no lines (binary,
  * or only its mode changed) still shows; a summary before the first file
  * is skipped.
@@ -344,6 +354,8 @@ export function parseDiff(diff: string): FileDiff[] {
   const files: FileDiff[] = [];
   let cur: FileDiff | undefined;
   let header = false; // in a "diff --git" header, before its first hunk
+  let oldNum = 0;
+  let newNum = 0;
   const lines = diff.replace(/\n$/, "").split("\n");
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -351,6 +363,8 @@ export function parseDiff(diff: string): FileDiff[] {
       cur = { path: line.match(/ b\/(.*)$/)?.[1] ?? line.slice(11), added: 0, removed: 0, lines: [] };
       files.push(cur);
       header = true;
+      oldNum = 0;
+      newNum = 0;
       continue;
     }
     if (line.startsWith("--- ") && lines[i + 1]?.startsWith("+++ ")) {
@@ -360,6 +374,8 @@ export function parseDiff(diff: string): FileDiff[] {
       if (header && cur) cur.path = path;
       else files.push((cur = { path, added: 0, removed: 0, lines: [] }));
       header = false;
+      oldNum = 0;
+      newNum = 0;
       i++;
       continue;
     }
@@ -375,14 +391,29 @@ export function parseDiff(diff: string): FileDiff[] {
     }
     if (!cur) continue;
     header = false;
-    if (line.startsWith("@@")) cur.lines.push({ kind: "hunk", text: line });
-    else if (line.startsWith("+")) {
+    if (line.startsWith("@@")) {
+      const m = hunkHeader.exec(line);
+      if (m) {
+        oldNum = Number(m[1]);
+        newNum = Number(m[2]);
+      }
+      cur.lines.push({ kind: "hunk", text: line });
+    } else if (line.startsWith("+")) {
       cur.added++;
-      cur.lines.push({ kind: "add", text: line });
+      cur.lines.push({ kind: "add", text: line, ...(newNum > 0 ? { newLine: newNum++ } : {}) });
     } else if (line.startsWith("-")) {
       cur.removed++;
-      cur.lines.push({ kind: "del", text: line });
-    } else cur.lines.push({ kind: "ctx", text: line });
+      cur.lines.push({ kind: "del", text: line, ...(oldNum > 0 ? { oldLine: oldNum++ } : {}) });
+    } else if (line.startsWith("\\ ")) {
+      cur.lines.push({ kind: "meta", text: line });
+    } else {
+      cur.lines.push({
+        kind: "ctx",
+        text: line,
+        ...(oldNum > 0 ? { oldLine: oldNum++ } : {}),
+        ...(newNum > 0 ? { newLine: newNum++ } : {}),
+      });
+    }
   }
   return files;
 }

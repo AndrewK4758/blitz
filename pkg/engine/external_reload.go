@@ -211,6 +211,7 @@ func (w *Workspace) ReloadExternalContext(ctx context.Context) (needsReopen bool
 		}
 	}
 
+	w.pluginReloadMu.Lock()
 	w.cfgMu.Lock()
 	w.cfg.Sandbox.FilesOnlyPaths = slices.Clone(fresh.Sandbox.FilesOnlyPaths)
 	cfgCopy := *w.cfg
@@ -221,13 +222,14 @@ func (w *Workspace) ReloadExternalContext(ctx context.Context) (needsReopen bool
 	if w.skills != nil {
 		var dirs []string
 		if cfgCopy.Skills.Enabled {
-			dirs = skillSearchDirs(&cfgCopy, w.baseSkillPaths, w.pluginSkillDirs, states)
+			dirs = skillSearchDirs(&cfgCopy, w.pluginState.baseSkillPaths, w.pluginState.skillDirs, states)
 		}
 		_ = w.skills.SetExternalContext(externalSkillOrigins(states), blockedFn, dirs)
 	}
 	if w.agents != nil {
 		_ = w.agents.SetExternalContext(externalRootDirs(states), blockedFn, agentSearchDirs(&cfgCopy, states)...)
 	}
+	w.pluginReloadMu.Unlock()
 
 	w.syncSkillTrustLocked(&cfgCopy, states)
 

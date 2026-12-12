@@ -108,6 +108,9 @@ func HandleCommand(ctx context.Context, input string, app *App) (bool, error) {
 	case "skills":
 		handleSkillsCommand(ctx, args, app)
 
+	case "plugin":
+		handlePluginCommand(ctx, args, app)
+
 	case "session":
 		handleSessionCommand(args, app)
 

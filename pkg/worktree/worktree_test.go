@@ -230,3 +230,104 @@ func TestCopyIncluded(t *testing.T) {
 		})
 	}
 }
+
+// cleanRepo creates a git repository without untracked files in .worktreeinclude,
+// so newly created worktrees start clean for Settle tests.
+func cleanRepo(t *testing.T) string {
+	t.Helper()
+	dir, _ := filepath.EvalSymlinks(t.TempDir())
+	runGit(t, dir, "init", "-q")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n"), 0o644))
+	runGit(t, dir, "add", ".")
+	runGit(t, dir, "commit", "-q", "-m", "initial")
+	return dir
+}
+
+func runGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=main"}, args...)...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "git %v: %s", args, out)
+	return string(out)
+}
+
+// Implements: DESK-07, SRV-06, SES-60, SES-61
+func TestSettle(t *testing.T) {
+	t.Run("not a repository", func(t *testing.T) {
+		err := Settle(t.TempDir(), "wt-1", false)
+		assert.ErrorIs(t, err, ErrNotRepo)
+	})
+
+	t.Run("unknown worktree", func(t *testing.T) {
+		dir := cleanRepo(t)
+		err := Settle(dir, "missing", false)
+		assert.ErrorIs(t, err, ErrNotFound)
+	})
+
+	t.Run("dirty worktree refused", func(t *testing.T) {
+		dir := cleanRepo(t)
+		w, err := Create(dir, "dirty-wt", "")
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(w.Path, "main.go"), []byte("package main // dirty\n"), 0o644))
+
+		err = Settle(dir, "dirty-wt", true)
+		assert.ErrorIs(t, err, ErrDirty)
+		assert.DirExists(t, w.Path)
+	})
+
+	t.Run("clean worktree keep branch", func(t *testing.T) {
+		dir := cleanRepo(t)
+		w, err := Create(dir, "keep-branch", "")
+		require.NoError(t, err)
+
+		require.NoError(t, Settle(dir, "keep-branch", false))
+		assert.NoDirExists(t, w.Path)
+		branches := runGit(t, dir, "branch", "--list", w.Branch)
+		assert.Contains(t, branches, w.Branch)
+	})
+
+	t.Run("clean worktree delete merged branch", func(t *testing.T) {
+		dir := cleanRepo(t)
+		w, err := Create(dir, "merged-wt", "")
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(w.Path, "feature.go"), []byte("package main\n"), 0o644))
+		runGit(t, w.Path, "add", "feature.go")
+		runGit(t, w.Path, "commit", "-q", "-m", "feature")
+		runGit(t, dir, "merge", "--ff-only", w.Branch)
+
+		require.NoError(t, Settle(dir, "merged-wt", true))
+		assert.NoDirExists(t, w.Path)
+		branches := runGit(t, dir, "branch", "--list", w.Branch)
+		assert.Empty(t, strings.TrimSpace(branches))
+	})
+
+	t.Run("unmerged branch refused on deleteBranch", func(t *testing.T) {
+		dir := cleanRepo(t)
+		w, err := Create(dir, "unmerged-wt", "")
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(w.Path, "unmerged.go"), []byte("package main\n"), 0o644))
+		runGit(t, w.Path, "add", "unmerged.go")
+		runGit(t, w.Path, "commit", "-q", "-m", "unmerged commit")
+
+		err = Settle(dir, "unmerged-wt", true)
+		assert.Error(t, err)
+		assert.NoDirExists(t, w.Path)
+		branches := runGit(t, dir, "branch", "--list", w.Branch)
+		assert.Contains(t, branches, w.Branch)
+	})
+
+	t.Run("missing worktree directory pruned and merged branch deleted", func(t *testing.T) {
+		dir := cleanRepo(t)
+		w, err := Create(dir, "gone-wt", "")
+		require.NoError(t, err)
+		require.NoError(t, os.RemoveAll(w.Path))
+
+		require.NoError(t, Settle(dir, "gone-wt", true))
+		list, err := List(dir)
+		require.NoError(t, err)
+		assert.Empty(t, list)
+		branches := runGit(t, dir, "branch", "--list", w.Branch)
+		assert.Empty(t, strings.TrimSpace(branches))
+	})
+}

@@ -160,7 +160,10 @@ type projectFile struct {
 		Disable []string `toml:"disable" json:"-"`
 	} `toml:"plugins" json:"plugins"`
 	Hooks HooksConfig `toml:"hooks" json:"hooks"`
-	MCP   struct {
+	// Worktree holds optional worktree lifecycle hooks gated by project trust
+	// (PAR-CFG-03; Implements: DESK-07, SRV-06).
+	Worktree WorktreeConfig `toml:"worktree" json:"worktree,omitzero"`
+	MCP      struct {
 		Servers []projectMCPServer `toml:"servers" json:"servers,omitempty"`
 	} `toml:"mcp" json:"mcp"`
 	// Referenced are the workspace files the hooks and MCP servers name
@@ -196,6 +199,8 @@ var neverFromProject = []string{
 	"mcp.servers.auto_approve", "mcp.servers.sandbox",
 	"skills.policy.trusted_hashes", "skills.policy.allow_hitl_bypass", "skills.policy.network",
 	"skills.policy.network_allow", "skills.policy.env_passthrough", "skills.policy.sandbox",
+	// Plugin trust and installed.toml global preferences are never settable from a project (PAR-CFG-03; Implements: PLG-52).
+	"plugins.review_writes", "plugins.allow_agent_tools", "plugins.trusted_hashes", "plugins.trust", "plugins.dirs",
 	"workers.policy.max_concurrent", "workers.paths", "workers.notify", "workers.notify_on", "skills.paths",
 	"health", "harness", "suggestions.model", "search.embedding_model", "search.enrich", "search.enrich_model", "search.enrich_daily_limit",
 }
@@ -368,6 +373,12 @@ func pendingItems(workspace string, pf *projectFile) []ProjectItem {
 			add(ProjectHook, e, h.Describe())
 		}
 	}
+	if cmd := strings.TrimSpace(pf.Worktree.SetupCommand); cmd != "" {
+		add(ProjectHook, "worktree.setup_command", cmd)
+	}
+	if cmd := strings.TrimSpace(pf.Worktree.SettleCommand); cmd != "" {
+		add(ProjectHook, "worktree.settle_command", cmd)
+	}
 	for _, s := range pf.MCP.Servers {
 		v := s.URL
 		if s.Command != "" {
@@ -433,6 +444,12 @@ func referencedFiles(workspace string, pf *projectFile) map[string]string {
 		for _, h := range hooks {
 			words = append(append(words, strings.Fields(h.Command)...), h.Args...)
 		}
+	}
+	if pf.Worktree.SetupCommand != "" {
+		words = append(words, strings.Fields(pf.Worktree.SetupCommand)...)
+	}
+	if pf.Worktree.SettleCommand != "" {
+		words = append(words, strings.Fields(pf.Worktree.SettleCommand)...)
 	}
 	for _, s := range pf.MCP.Servers {
 		words = append(append(words, strings.Fields(s.Command)...), s.Args...)
@@ -584,8 +601,24 @@ func (p *Project) ApplyTrusted(cfg *Config) {
 	}
 	userModel := cfg.Blitz.DefaultModel
 	userPins := cfg.AgentModels
+	userWorktreeSetup := cfg.Worktree.SetupCommand
+	userWorktreeSettle := cfg.Worktree.SettleCommand
 	for _, pf := range p.trusted {
 		cfg.Hooks = AppendHooks(cfg.Hooks, WithSource(pf.Hooks, pf.file))
+		if cmd := strings.TrimSpace(pf.Worktree.SetupCommand); cmd != "" {
+			if userWorktreeSetup != "" {
+				ignore(pf, ProjectHook, "worktree.setup_command", cmd, ReasonUserSet)
+			} else {
+				cfg.Worktree.SetupCommand = cmd
+			}
+		}
+		if cmd := strings.TrimSpace(pf.Worktree.SettleCommand); cmd != "" {
+			if userWorktreeSettle != "" {
+				ignore(pf, ProjectHook, "worktree.settle_command", cmd, ReasonUserSet)
+			} else {
+				cfg.Worktree.SettleCommand = cmd
+			}
+		}
 		for _, s := range pf.MCP.Servers {
 			err := cfg.AddMCPServer(MCPServerConfig{
 				Name: s.Name, Command: s.Command, Args: s.Args, Env: s.Env, URL: s.URL, Headers: s.Headers, Tools: s.Tools,

@@ -485,19 +485,23 @@ func (h configService) WatchServiceRuns(ctx context.Context, _ req[pb.WatchServi
 	for {
 		wctx, cancel := context.WithCancel(ctx)
 		ended := make(chan error, 1)
-		go func() {
-			ended <- c.WatchRuns(wctx, func(ch enterprise.RunChange) {
+		var wg workGroup
+		wg.Go("watch-service-runs", func() {
+			watchErr := errors.New("watch runs failed unexpectedly")
+			defer func() { ended <- watchErr }()
+			watchErr = c.WatchRuns(wctx, func(ch enterprise.RunChange) {
 				select {
 				case changes <- ch:
 				default: // the next change sends the list anyway
 				}
 			})
-		}()
+		})
 	follow:
 		for {
 			select {
 			case <-ctx.Done():
 				cancel()
+				wg.Wait()
 				return nil
 			case ch := <-changes:
 				if !enterprise.ValidHandle(ch.Workspace) {
@@ -507,6 +511,7 @@ func (h configService) WatchServiceRuns(ctx context.Context, _ req[pb.WatchServi
 				_ = send(&pb.ServiceRunChange{JobId: ch.Job})
 			case err := <-ended:
 				cancel()
+				wg.Wait()
 				var ref *enterprise.Refusal
 				if errors.Is(err, enterprise.ErrNotSignedIn) || (errors.As(err, &ref) && ref.Status/100 == 4) {
 					return enterpriseError(err)

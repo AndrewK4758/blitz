@@ -4,3 +4,4 @@ apps/vscode/node_modules
 apps/electron/node_modules
 pkg/webui/node_modules
 .claude
+.blitz

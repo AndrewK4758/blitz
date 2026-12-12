@@ -101,6 +101,16 @@ func isSetup(text string) bool {
 // the people working there aren't moved to it. started gets the session's
 // ID before the turn begins.
 func (w *Workspace) RunDetached(ctx context.Context, t api.Turn, started func(sessionID string), on func(api.Event)) (api.TurnResult, error) {
+	return w.runDetached(ctx, t, "", "", "", started, on)
+}
+
+// RunDetachedWorktree runs a detached turn in a new session bound to a git
+// worktree (Implements: DESK-07, SRV-06, SES-60).
+func (w *Workspace) RunDetachedWorktree(ctx context.Context, t api.Turn, name, path, branch string, started func(sessionID string), on func(api.Event)) (api.TurnResult, error) {
+	return w.runDetached(ctx, t, name, path, branch, started, on)
+}
+
+func (w *Workspace) runDetached(ctx context.Context, t api.Turn, wtName, wtPath, wtBranch string, started func(sessionID string), on func(api.Event)) (api.TurnResult, error) {
 	st, err := session.NewStorage(w.cfg.Session.StorageDir)
 	if err != nil {
 		return api.TurnResult{}, err
@@ -112,6 +122,11 @@ func (w *Workspace) RunDetached(ctx context.Context, t api.Turn, started func(se
 		return api.TurnResult{}, err
 	}
 	rec.Origin = session.OriginBackground
+	if wtName != "" || wtPath != "" || wtBranch != "" {
+		if err := st.SetWorktree(rec.ID, wtName, wtPath, wtBranch); err != nil {
+			return api.TurnResult{}, err
+		}
+	}
 	if started != nil {
 		started(rec.ID)
 	}

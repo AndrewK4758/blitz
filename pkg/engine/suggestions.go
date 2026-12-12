@@ -238,9 +238,7 @@ func (w *Workspace) writeIdeas(recent []*session.SessionRecord, stamp string) bo
 		return false
 	}
 	w.ideasRunning = true
-	w.bg.Add(1)
-	go func() {
-		defer w.bg.Done()
+	w.bg.Go("write-ideas", func() {
 		defer func() {
 			w.ideasMu.Lock()
 			w.ideasRunning = false
@@ -259,7 +257,7 @@ func (w *Workspace) writeIdeas(recent []*session.SessionRecord, stamp string) bo
 		if w.bgCtx.Err() == nil {
 			w.saveIdeas(c)
 		}
-	}()
+	})
 	return true
 }
 

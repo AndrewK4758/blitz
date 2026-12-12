@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { memo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import type { JsonObject } from "@bufbuild/protobuf";
 import {
   mdiCheck,
@@ -25,6 +25,7 @@ import {
   mdiContentCopy,
   mdiDotsHorizontal,
   mdiFileEditOutline,
+  mdiFormatQuoteClose,
   mdiLanguageMarkdownOutline,
   mdiLoading,
   mdiMessageReplyTextOutline,
@@ -37,9 +38,10 @@ import {
   mdiUndoVariant,
   mdiWaveform,
 } from "@mdi/js";
-import { Icon, IconButton, Menu, useSnackbar } from "@blitz/webui";
+import { Button, Icon, IconButton, Menu, useSnackbar, type MenuEntry } from "@blitz/webui";
 import { copyRendered, copyText } from "../clipboard";
 import { message } from "../errors";
+import { addCitation } from "../events";
 import { useOpenPath } from "../files/links";
 import { t, tn, useLanguage } from "../i18n";
 import { Markdown } from "../Markdown";
@@ -48,27 +50,54 @@ import { useAdvanced } from "../state";
 import { failed, summarizeArgs, type Citation, type Entry, type ToolEntry, type UserEntry } from "../turns";
 import { kindIcon, kindOfName, toolIcon, webIcon } from "./icons";
 
+/**
+ * Returns the trimmed selected text when the active DOM selection lies entirely
+ * within container; empty string otherwise (Implements: DESK-08, DSK-116).
+ */
+export function selectedTextIn(container: Node | null, selection: Selection | null): string {
+  if (!container || !selection || selection.isCollapsed) return "";
+  const text = selection.toString().trim();
+  if (!text) return "";
+  if (selection.rangeCount > 0) {
+    const range = selection.getRangeAt(0);
+    if (!container.contains(range.startContainer) || !container.contains(range.endContainer)) return "";
+    return text;
+  }
+  if (!selection.anchorNode || !selection.focusNode) return "";
+  if (!container.contains(selection.anchorNode) || !container.contains(selection.focusNode)) return "";
+  return text;
+}
+
 /** Renders one entry of the conversation transcript (user, model, thought, tool, spoken, notice). */
 export const EntryView = memo(function EntryView({
   entry,
   turn,
+  dir,
+  turnTitle,
   running,
   onRewind,
   onEdit,
+  onCite,
 }: {
   entry: Entry;
   /** The whole turn's answer, when it has more than one part. */
   turn?: string;
+  /** Workspace directory for dispatching reply citations (Implements: DESK-08, DSK-116). */
+  dir?: string;
+  /** Session or turn title carried on reply citations. */
+  turnTitle?: string;
   running: boolean;
   onRewind: (index: number, mode: string) => void;
   onEdit: (text: string) => void;
+  /** Optional override for citing selected assistant text (defaults to dispatching addCitation). */
+  onCite?: (text: string, title?: string) => void;
 }) {
   useLanguage();
   switch (entry.kind) {
     case "user":
       return <UserBubble entry={entry} running={running} onRewind={onRewind} onEdit={onEdit} />;
     case "model":
-      return <ModelAnswer entry={entry} turn={turn} />;
+      return <ModelAnswer entry={entry} turn={turn} dir={dir} turnTitle={turnTitle} onCite={onCite} />;
     case "thought":
       return <Thought text={entry.text} open={entry.open} />;
     case "tool":
@@ -105,18 +134,55 @@ function sourcesMarkdown(cites: Citation[]): string {
 }
 
 /**
- * Model text, with actions to copy it as shown or as its Markdown, and the
- * whole turn's answer when it came in parts. They show once it's complete.
+ * Model text, with actions to copy it as shown or as its Markdown, the whole
+ * turn's answer when it came in parts, and a Cite button when text inside the
+ * reply is selected (Implements: DESK-08, DSK-116).
  */
-function ModelAnswer({ entry, turn }: { entry: Extract<Entry, { kind: "model" }>; turn?: string }) {
+function ModelAnswer({
+  entry,
+  turn,
+  dir,
+  turnTitle,
+  onCite,
+}: {
+  entry: Extract<Entry, { kind: "model" }>;
+  turn?: string;
+  dir?: string;
+  turnTitle?: string;
+  onCite?: (text: string, title?: string) => void;
+}) {
   const advanced = useAdvanced(); // copy as Markdown and the whole turn: advanced
   const snack = useSnackbar();
   const body = useRef<HTMLDivElement>(null);
+  const [selectedText, setSelectedText] = useState("");
+
+  const syncSelection = useCallback(() => {
+    setSelectedText(selectedTextIn(body.current, window.getSelection?.() ?? null));
+  }, []);
+
+  useEffect(() => {
+    document.addEventListener("selectionchange", syncSelection);
+    return () => document.removeEventListener("selectionchange", syncSelection);
+  }, [syncSelection]);
+
+  const cite = () => {
+    const quote = selectedText.trim();
+    if (!quote) return;
+    const title = turnTitle || (entry.author && entry.author !== "blitz" ? entry.author : undefined);
+    if (onCite) onCite(quote, title);
+    else if (dir) addCitation({ dir, text: quote, title });
+    window.getSelection?.()?.removeAllRanges();
+    setSelectedText("");
+    snack(t("desktop.cite.added"));
+  };
+
   const copy = (f: () => Promise<void>, done: string) =>
     f().then(
       () => snack(done),
       (e) => snack(t("desktop.copy_failed", { error: message(e) }), { error: true }),
     );
+  const showCopy = !entry.open && !!entry.text.trim();
+  const showCite = !!selectedText && (!!onCite || !!dir);
   return (
     <div className="turn-model">
       {entry.author && entry.author !== "blitz" && (
@@ -124,7 +190,7 @@ function ModelAnswer({ entry, turn }: { entry: Extract<Entry, { kind: "model" }>
           <Icon path={mdiRobotOutline} size="sm" /> {entry.author}
         </span>
       )}
-      <div ref={body}>
+      <div ref={body} onMouseUp={syncSelection} onKeyUp={syncSelection}>
         <Markdown text={entry.text} />
       </div>
       {!!entry.citations?.length && (
@@ -132,11 +198,23 @@ function ModelAnswer({ entry, turn }: { entry: Extract<Entry, { kind: "model" }>
           <Markdown text={sourcesMarkdown(entry.citations)} />
         </div>
       )}
-      {!entry.open && entry.text.trim() && (
-        <div className="bubble-actions answer-actions">
-          <IconButton icon={mdiContentCopy} label={t("desktop.copy")} small onClick={() => body.current && copy(() => copyRendered(body.current!), t("desktop.copied"))} />
-          {advanced && <IconButton icon={mdiLanguageMarkdownOutline} label={t("desktop.copy_markdown")} small onClick={() => copy(() => copyText(entry.text), t("desktop.copied_markdown"))} />}
-          {advanced && turn && <IconButton icon={mdiTextBoxMultipleOutline} label={t("desktop.copy_turn")} small onClick={() => copy(() => copyText(turn), t("desktop.copied_turn"))} />}
+      {(showCopy || showCite) && (
+        <div className={`bubble-actions answer-actions ${showCite ? "has-selection" : ""}`}>
+          {showCite && (
+            <Button
+              small
+              variant="tonal"
+              icon={mdiFormatQuoteClose}
+              className="cite-btn"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={cite}
+            >
+              {t("desktop.cite.action")}
+            </Button>
+          )}
+          {showCopy && <IconButton icon={mdiContentCopy} label={t("desktop.copy")} small onClick={() => body.current && copy(() => copyRendered(body.current!), t("desktop.copied"))} />}
+          {showCopy && advanced && <IconButton icon={mdiLanguageMarkdownOutline} label={t("desktop.copy_markdown")} small onClick={() => copy(() => copyText(entry.text), t("desktop.copied_markdown"))} />}
+          {showCopy && advanced && turn && <IconButton icon={mdiTextBoxMultipleOutline} label={t("desktop.copy_turn")} small onClick={() => copy(() => copyText(turn), t("desktop.copied_turn"))} />}
         </div>
       )}
     </div>
@@ -145,7 +223,8 @@ function ModelAnswer({ entry, turn }: { entry: Extract<Entry, { kind: "model" }>
 
 function UserBubble({ entry, running, onRewind, onEdit }: { entry: UserEntry; running: boolean; onRewind: (index: number, mode: string) => void; onEdit: (text: string) => void }) {
   const snack = useSnackbar();
-  // The rewind menu's finer choices are advanced; Edit goes back as it says.
+  // Implements: DESK-08, DSK-117 — first-class inline rewind mode picker for every user;
+  // summarize rewind modes remain under advanced settings.
   const advanced = useAdvanced();
   if (entry.sub === "hook" || entry.sub === "plan") {
     return (
@@ -156,6 +235,21 @@ function UserBubble({ entry, running, onRewind, onEdit }: { entry: UserEntry; ru
     );
   }
   const canRewind = entry.index !== undefined && !running;
+  const rewindItems: MenuEntry[] = [
+    { heading: t("desktop.rewind.heading") },
+    { label: t("desktop.rewind.both"), detail: t("desktop.rewind.both.detail"), icon: mdiUndoVariant, onSelect: () => onRewind(entry.index!, "both") },
+    { label: t("desktop.rewind.conversation"), detail: t("desktop.rewind.conversation.detail"), icon: mdiMessageReplyTextOutline, onSelect: () => onRewind(entry.index!, "conversation") },
+    { label: t("desktop.rewind.code"), detail: t("desktop.rewind.code.detail"), icon: mdiFileEditOutline, onSelect: () => onRewind(entry.index!, "code") },
+    ...(advanced
+      ? ([
+          "divider",
+          { label: t("desktop.rewind.from"), detail: t("desktop.rewind.from.detail"), icon: mdiPlaylistEdit, onSelect: () => onRewind(entry.index!, "summarize_from") },
+          { label: t("desktop.rewind.upto"), detail: t("desktop.rewind.upto.detail"), icon: mdiPlaylistEdit, onSelect: () => onRewind(entry.index!, "summarize_up_to") },
+        ] as MenuEntry[])
+      : []),
+    "divider",
+    { label: t("desktop.rewind.copy"), icon: mdiContentCopy, onSelect: () => onEdit(entry.text) },
+  ];
   return (
     <div className={`turn-user ${entry.sub === "steer" ? "steer" : ""}`} data-prompt={entry.sub ? undefined : ""}>
       <div className="bubble-actions">
@@ -163,23 +257,11 @@ function UserBubble({ entry, running, onRewind, onEdit }: { entry: UserEntry; ru
         {canRewind && (
           <>
             <IconButton icon={mdiPencilOutline} label={t("desktop.prompt.edit")} small onClick={() => onRewind(entry.index!, "both")} />
-            {advanced && (
-              <Menu
-                placement="down end"
-                trigger={(p) => <IconButton icon={mdiDotsHorizontal} label={t("desktop.prompt.rewind")} small {...p} />}
-                items={[
-                  { heading: t("desktop.rewind.heading") },
-                  { label: t("desktop.rewind.both"), detail: t("desktop.rewind.both.detail"), icon: mdiUndoVariant, onSelect: () => onRewind(entry.index!, "both") },
-                  { label: t("desktop.rewind.conversation"), detail: t("desktop.rewind.conversation.detail"), icon: mdiMessageReplyTextOutline, onSelect: () => onRewind(entry.index!, "conversation") },
-                  { label: t("desktop.rewind.code"), detail: t("desktop.rewind.code.detail"), icon: mdiFileEditOutline, onSelect: () => onRewind(entry.index!, "code") },
-                  "divider",
-                  { label: t("desktop.rewind.from"), detail: t("desktop.rewind.from.detail"), icon: mdiPlaylistEdit, onSelect: () => onRewind(entry.index!, "summarize_from") },
-                  { label: t("desktop.rewind.upto"), detail: t("desktop.rewind.upto.detail"), icon: mdiPlaylistEdit, onSelect: () => onRewind(entry.index!, "summarize_up_to") },
-                  "divider",
-                  { label: t("desktop.rewind.copy"), icon: mdiContentCopy, onSelect: () => onEdit(entry.text) },
-                ]}
-              />
-            )}
+            <Menu
+              placement="down end"
+              trigger={(p) => <IconButton icon={mdiDotsHorizontal} label={t("desktop.prompt.rewind")} small {...p} />}
+              items={rewindItems}
+            />
           </>
         )}
       </div>

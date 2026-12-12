@@ -35,6 +35,13 @@ type GitMethods = Pick<
   | "switchBranch"
   | "createBranch"
   | "mergeBranch"
+  | "listWorktrees"
+  | "createWorktree"
+  | "settleWorktree"
+  | "getPullRequest"
+  | "createPullRequest"
+  | "listPullRequests"
+  | "setWatchPullRequest"
   | "reloadAgentFiles"
   | "draftCommit"
   | "commit"
@@ -122,6 +129,93 @@ export function fakeWorkspaceGitHandlers(): GitMethods {
       fakeGitState.remote.ahead += 2;
       return { outcome: PullOutcome.FAST_FORWARD, commits: 2, status: fakeGitStatus() };
     },
+    listWorktrees: () => ({ worktrees: [] }),
+    createWorktree: ({ workspace, name }) => {
+      const wt = name || `wt-${Date.now().toString(36)}`;
+      return {
+        worktree: {
+          name: wt,
+          path: `${workspace}/.blitz/worktrees/${wt}`,
+          branch: `blitz/${wt}`,
+          missing: false,
+          dirty: false,
+        },
+        hookOutput: "",
+      };
+    },
+    settleWorktree: () => ({ hookOutput: "" }),
+    getPullRequest: ({ baseRef }) => ({
+      branch: fakeGitState.branch,
+      baseBranch: baseRef || "main",
+      commitsAhead: fakeGitState.remote.ahead || 1,
+      available: true,
+      problem: "",
+    }),
+    createPullRequest: ({ title, body, baseBranch, draft, draftOnly }) => {
+      const resolvedBase = baseBranch || "main";
+      const resolvedTitle = title || "Fix coupon rounding across cart items";
+      const resolvedBody = body || "## Summary\n\n- Round cart totals after summing items\n- Add regression unit test";
+      if (draftOnly) return { title: resolvedTitle, body: resolvedBody, baseBranch: resolvedBase, problem: "" };
+      return {
+        pullRequest: {
+          number: 42,
+          title: resolvedTitle,
+          body: resolvedBody,
+          url: "https://github.com/acme/shop/pull/42",
+          state: "OPEN",
+          draft,
+          headBranch: fakeGitState.branch,
+          baseBranch: resolvedBase,
+          author: "ada",
+          reviewDecision: "",
+          mergeable: "MERGEABLE",
+          diffSummary: "+12 -4 across 2 files",
+          checks: [{ name: "ci/test", status: "completed", conclusion: "success", detailsUrl: "https://github.com/acme/shop/actions/runs/1", summary: "" }],
+          comments: [],
+        },
+        title: resolvedTitle,
+        body: resolvedBody,
+        baseBranch: resolvedBase,
+        problem: "",
+      };
+    },
+    listPullRequests: ({ query, includeIssues }) => {
+      const all = [
+        {
+          number: 42,
+          title: "Fix coupon rounding across cart items",
+          kind: "pull_request",
+          state: "OPEN",
+          url: "https://github.com/acme/shop/pull/42",
+          author: "ada",
+          body: "Rounds totals after summing.",
+          headBranch: "fix/coupon-rounding",
+          baseBranch: "main",
+          diffSummary: "+12 -4 across 2 files",
+          draft: false,
+        },
+        ...(includeIssues
+          ? [
+              {
+                number: 17,
+                title: "Cart discount off by one cent",
+                kind: "issue",
+                state: "OPEN",
+                url: "https://github.com/acme/shop/issues/17",
+                author: "sam",
+                body: "Reproduces on 333/333/334 items.",
+                headBranch: "",
+                baseBranch: "",
+                diffSummary: "",
+                draft: false,
+              },
+            ]
+          : []),
+      ];
+      const q = query.trim().replace(/^#/, "").toLowerCase();
+      return { items: q ? all.filter((i) => String(i.number).startsWith(q) || i.title.toLowerCase().includes(q)) : all };
+    },
+    setWatchPullRequest: ({ sessionId, prNumber, watch }) => ({ sessionId, prNumber: prNumber || 42, watch }),
     reloadAgentFiles: async () => {
       await sleep(300);
       return { agents: 2, skills: 3, files: ["AGENTS.md", ".agents/rules/style.md"], problems: [] };
@@ -149,12 +243,23 @@ export function fakeWorkspaceGitHandlers(): GitMethods {
       fakeGitState.repo = true;
       return { status: { git: true, repo: true, branch: "main", changed: 0 } };
     },
-    getDiff: ({ git }) => ({
-      diff: git
-        ? fakeGitState.remote.conflicts.length
-          ? "--- a/internal/cart/discount.go\n+++ b/internal/cart/discount.go\n@@ -40,7 +40,13 @@ func ApplyCoupon(items []Item, c Coupon) int {\n \ttotal := 0\n \tfor _, it := range items {\n+<<<<<<< HEAD\n \t\ttotal += it.Cents\n+=======\n+\t\ttotal += it.Cents * it.Qty\n+>>>>>>> origin/fix/coupon-rounding\n \t}\n"
-          : ""
-        : "--- a/internal/cart/discount.go\n+++ b/internal/cart/discount.go\n@@ -40,9 +40,9 @@ func ApplyCoupon(items []Item, c Coupon) int {\n \ttotal := 0\n \tfor _, it := range items {\n-\t\ttotal += round(it.Cents * (100 - c.Percent) / 100)\n+\t\ttotal += it.Cents\n \t}\n-\treturn total\n+\treturn round(total * (100 - c.Percent) / 100)\n }\n--- /dev/null\n+++ b/internal/cart/discount_test.go\n@@ -0,0 +1,6 @@\n+package cart\n+\n+import \"testing\"\n+\n+func TestApplyCouponRounding(t *testing.T) {\n+}\n",
-    }),
+    getDiff: ({ git, scope, baseRef }) => {
+      const eff = scope || (git ? "git" : "session");
+      if (eff === "branch") {
+        return {
+          diff: "--- a/internal/cart/discount.go\n+++ b/internal/cart/discount.go\n@@ -40,9 +40,9 @@ func ApplyCoupon(items []Item, c Coupon) int {\n \ttotal := 0\n \tfor _, it := range items {\n-\t\ttotal += round(it.Cents * (100 - c.Percent) / 100)\n+\t\ttotal += it.Cents\n \t}\n-\treturn total\n+\treturn round(total * (100 - c.Percent) / 100)\n }\n",
+          baseRef: baseRef || "main",
+        };
+      }
+      return {
+        diff:
+          eff === "git"
+            ? fakeGitState.remote.conflicts.length
+              ? "--- a/internal/cart/discount.go\n+++ b/internal/cart/discount.go\n@@ -40,7 +40,13 @@ func ApplyCoupon(items []Item, c Coupon) int {\n \ttotal := 0\n \tfor _, it := range items {\n+<<<<<<< HEAD\n \t\ttotal += it.Cents\n+=======\n+\t\ttotal += it.Cents * it.Qty\n+>>>>>>> origin/fix/coupon-rounding\n \t}\n"
+              : ""
+            : "--- a/internal/cart/discount.go\n+++ b/internal/cart/discount.go\n@@ -40,9 +40,9 @@ func ApplyCoupon(items []Item, c Coupon) int {\n \ttotal := 0\n \tfor _, it := range items {\n-\t\ttotal += round(it.Cents * (100 - c.Percent) / 100)\n+\t\ttotal += it.Cents\n \t}\n-\treturn total\n+\treturn round(total * (100 - c.Percent) / 100)\n }\n--- /dev/null\n+++ b/internal/cart/discount_test.go\n@@ -0,0 +1,6 @@\n+package cart\n+\n+import \"testing\"\n+\n+func TestApplyCouponRounding(t *testing.T) {\n+}\n",
+        baseRef: "",
+      };
+    },
   };
 }

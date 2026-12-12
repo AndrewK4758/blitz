@@ -19,6 +19,7 @@ import {
   mdiBookOpenPageVariantOutline,
   mdiAutoFix,
   mdiCalendarClock,
+  mdiChartBar,
   mdiFullscreen,
   mdiMicrophoneOff,
   mdiMicrophoneOutline,
@@ -42,7 +43,7 @@ import {
 import { files, sessions, workspaces } from "./api";
 import { allCommands, listedCommands, paletteResults, shortcutLabel, searchesFiles, terminalShortcut, type CommandSpec, type PaletteItem } from "./commands";
 import { hideTerminals, showTerminals, termDrawer } from "./terminal/drawer";
-import { compose, findInFile, loadSession, openDocs, openFile, openTerminal, openWeb, searchWorkspace, showView, startSetup, talk } from "./events";
+import { compose, findInFile, loadSession, openDocs, openFile, openTerminal, openWeb, searchWorkspace, showUsage, showView, startSetup, talk } from "./events";
 import { forgetSkills } from "./skillMention";
 import { useOnConfigChanged } from "./workspaceSettings";
 import { endConversation, useConversation } from "./voice/voice";
@@ -265,6 +266,7 @@ export function CommandPalette({ onClose, onOpenWorkspace, onSettings }: { onClo
       out.push({ group: t("desktop.palette.group.workspaces"), label: t("desktop.palette.reopen", { name: displayName(w) }), detail: w.dir, icon: mdiFolderOutline, run: done(() => update((p) => openWorkspace(p, w.dir))) });
     for (const d of docPages) out.push({ group: t("desktop.palette.group.docs"), label: d.title, detail: d.path, icon: mdiBookOpenPageVariantOutline, run: done(() => openDocs({ page: d.path })) });
     out.push(
+      { group: t("desktop.palette.group.view"), label: t("desktop.usage_history.title"), detail: t("desktop.usage_history.open"), icon: mdiChartBar, run: done(() => showUsage({ dir: dir ?? "" })) },
       { group: t("desktop.palette.group.workspaces"), label: t("desktop.palette.open_workspace"), icon: mdiFolderOpenOutline, run: done(onOpenWorkspace) },
       { group: t("desktop.palette.group.settings"), label: t("desktop.settings"), icon: mdiCogOutline, run: done(() => onSettings()) },
       { group: t("desktop.palette.group.settings"), label: t("desktop.palette.theme_system"), icon: mdiMonitor, run: done(() => update((p) => ({ ...p, theme: "system" }))) },

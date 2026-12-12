@@ -209,3 +209,36 @@ func TestHTTPHookHeadersScrubbedInTheRegistry(t *testing.T) {
 	assert.Equal(t, "${ANTHROPIC_API_KEY}", h.Get("X-Key"), "a scrubbed key was sent")
 	assert.Equal(t, "t0ken", h.Get("X-Token"))
 }
+
+func TestScriptHooksReloadAndMatchesTool(t *testing.T) {
+	var nilHooks *ScriptHooks
+	assert.NoError(t, nilHooks.Reload(config.HooksConfig{}))
+	assert.False(t, nilHooks.MatchesTool("pre_tool", "web_fetch"))
+
+	h, _ := newHooks(t, config.HooksConfig{})
+	assert.True(t, h.Empty())
+	assert.False(t, h.MatchesTool("pre_tool", "web_fetch", "web_search"))
+
+	// Reload adds hooks and MatchesTool detects web hook.
+	require.NoError(t, h.Reload(config.HooksConfig{
+		PreTool: []config.HookConfig{{Match: "web_*", Command: "true", Source: "plugin kit"}},
+	}))
+	assert.False(t, h.Empty())
+	assert.True(t, h.Has("pre_tool"))
+	assert.True(t, h.MatchesTool("pre_tool", "web_fetch"))
+	assert.False(t, h.MatchesTool("pre_tool", "read_file"))
+	require.Len(t, h.List(), 1)
+	assert.Equal(t, "plugin kit", h.List()[0].Source)
+
+	// Invalid reload returns error and keeps existing hooks intact.
+	err := h.Reload(config.HooksConfig{
+		PreTool: []config.HookConfig{{Type: "bogus"}},
+	})
+	require.Error(t, err)
+	assert.True(t, h.Has("pre_tool"))
+
+	// Reload with empty config clears hooks.
+	require.NoError(t, h.Reload(config.HooksConfig{}))
+	assert.True(t, h.Empty())
+	assert.False(t, h.MatchesTool("pre_tool", "web_fetch"))
+}

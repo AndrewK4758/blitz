@@ -215,7 +215,7 @@ func TestSchedulerWaitsOncePerWorkerAndStops(t *testing.T) {
 	s.Close()
 	err = <-waited
 	assert.ErrorIs(t, err, errStopped, "waiting run after Close: %v", err)
-	assert.False(t, sc.track(), "a stopped scheduler started a run")
+	assert.False(t, sc.goTracked("stopped-check", func() {}), "a stopped scheduler started a run")
 }
 
 // A worker made from a form over the API: created when valid, its

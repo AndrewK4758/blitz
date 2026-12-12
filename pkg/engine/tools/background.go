@@ -84,8 +84,9 @@ type ProcessManager struct {
 	limits     ProcessLimits
 	sessions   map[string]*sessionActivity
 	monitoring bool
-	monitor    sync.WaitGroup // the monitor's goroutine
-	quit       chan struct{}  // closed by Shutdown
+	monitor    WorkGroup     // the monitor's goroutine
+	wg         WorkGroup     // background process wait goroutines
+	quit       chan struct{} // closed by Shutdown
 	subs       map[chan struct{}]struct{}
 	listeners  map[int]func()
 	nextSubID  int
@@ -271,19 +272,22 @@ func (m *ProcessManager) start(execEnv *ExecEnv, session, command, cwd string, w
 	m.startMonitorLocked()
 	m.notifyChangeLocked()
 
-	go func() {
+	m.wg.Go(fmt.Sprintf("bg-proc-%d", bp.ID), func() {
+		defer cancel()
+		defer close(bp.done)
 		_ = cmd.Wait()
 		expired := ctx.Err() == context.DeadlineExceeded // the lifetime ended it
 		cancel()
 		m.mu.Lock()
 		bp.finished = true
-		bp.exitCode = cmd.ProcessState.ExitCode()
+		if cmd.ProcessState != nil {
+			bp.exitCode = cmd.ProcessState.ExitCode()
+		}
 		bp.endTime = time.Now()
 		code, took := bp.exitCode, bp.endTime.Sub(bp.StartTime).Round(time.Second)
 		notice := m.Notice
 		m.notifyChangeLocked()
 		m.mu.Unlock()
-		close(bp.done)
 		if lines != nil {
 			lines.flush()
 		}
@@ -299,7 +303,7 @@ func (m *ProcessManager) start(execEnv *ExecEnv, session, command, cwd string, w
 			notice(session, fmt.Sprintf("Background process %d (`%s`) %s. Its last output:\n%s",
 				bp.ID, textutil.Ellipsize(command, 80), how, tail))
 		}
-	}()
+	})
 	return bp, nil
 }
 
@@ -459,14 +463,7 @@ func (m *ProcessManager) Shutdown() {
 	for _, p := range procs {
 		p.cancel()
 	}
-	deadline := time.After(shellWaitDelay + time.Second)
-	for _, p := range procs {
-		select {
-		case <-p.done:
-		case <-deadline:
-			return
-		}
-	}
+	m.wg.Wait()
 }
 
 // ManageBackgroundInput defines arguments for manage_background_process.

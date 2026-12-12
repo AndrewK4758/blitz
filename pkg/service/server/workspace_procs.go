@@ -15,6 +15,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -25,6 +26,7 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/retail-cortex/blitz/pkg/api"
+	"github.com/retail-cortex/blitz/pkg/engine"
 	pb "github.com/retail-cortex/blitz/proto/blitz/v1"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -55,19 +57,48 @@ func (h workspaceService) Undo(ctx context.Context, r req[pb.UndoRequest]) (*con
 	return ok(&pb.UndoResponse{Label: res.Label, Restored: res.Restored, Error: errorInfo(err)})
 }
 
+// GetDiff returns a unified diff for the requested scope ("session", "git",
+// "branch", or "commit") (Implements: DESK-03, DSK-118).
 func (h workspaceService) GetDiff(ctx context.Context, r req[pb.GetDiffRequest]) (*connect.Response[pb.GetDiffResponse], error) {
 	w, err := h.s.workspace(ctx, r.Msg.Workspace)
 	if err != nil {
 		return nil, err
 	}
-	if !r.Msg.Git {
+	scope := strings.TrimSpace(r.Msg.Scope)
+	if scope == "" {
+		if r.Msg.Git {
+			scope = "git"
+		} else {
+			scope = "session"
+		}
+	}
+	switch scope {
+	case "session":
 		return ok(&pb.GetDiffResponse{Diff: w.SessionDiff()})
+	case "git":
+		out, err := w.GitDiff(ctx, r.Msg.Color)
+		if err != nil {
+			return nil, apiError(connect.CodeFailedPrecondition, "GIT_FAILED", fmt.Errorf("%w: %s", err, out))
+		}
+		return ok(&pb.GetDiffResponse{Diff: out})
+	case "branch":
+		out, baseRef, err := w.BranchDiff(ctx, r.Msg.BaseRef)
+		if err != nil {
+			return nil, apiError(connect.CodeFailedPrecondition, "GIT_FAILED", fmt.Errorf("%w: %s", err, out))
+		}
+		return ok(&pb.GetDiffResponse{Diff: out, BaseRef: baseRef})
+	case "commit":
+		if strings.TrimSpace(r.Msg.Commit) == "" {
+			return nil, invalid(errors.New("commit is required for commit diff scope"))
+		}
+		diff, _, err := w.RevisionDiff(ctx, "", r.Msg.Commit, "", engine.AgainstParent)
+		if err != nil {
+			return nil, fileError(err)
+		}
+		return ok(&pb.GetDiffResponse{Diff: diff})
+	default:
+		return nil, invalid(fmt.Errorf("unknown diff scope %q", scope))
 	}
-	out, err := w.GitDiff(ctx, r.Msg.Color)
-	if err != nil {
-		return nil, apiError(connect.CodeFailedPrecondition, "GIT_FAILED", fmt.Errorf("%w: %s", err, out))
-	}
-	return ok(&pb.GetDiffResponse{Diff: out})
 }
 
 func (h workspaceService) ListApprovals(ctx context.Context, r req[pb.ListApprovalsRequest]) (*connect.Response[pb.ListApprovalsResponse], error) {
@@ -105,6 +136,9 @@ func (h workspaceService) ListProcesses(ctx context.Context, r req[pb.ListProces
 	for _, p := range w.ListProcesses(r.Msg.SessionIds) {
 		out.Processes = append(out.Processes, processMsg(p))
 	}
+	for _, p := range h.s.threads.listIn(w.Dir(), r.Msg.SessionIds) {
+		out.Processes = append(out.Processes, processMsg(p))
+	}
 	return ok(out)
 }
 
@@ -113,12 +147,16 @@ func (h workspaceService) GetProcessOutput(ctx context.Context, r req[pb.GetProc
 	if err != nil {
 		return nil, err
 	}
+	id := int(r.Msg.Id)
 	var text string
 	var p api.ProcessInfo
-	if r.Msg.AnySession {
-		text, p, err = w.AnyProcessOutput(int(r.Msg.Id))
-	} else {
-		text, p, err = w.ProcessOutput(r.Msg.SessionIds, int(r.Msg.Id))
+	switch {
+	case id >= threadProcIDBase:
+		text, p, err = h.s.threads.output(w.Dir(), id, r.Msg.SessionIds, r.Msg.AnySession)
+	case r.Msg.AnySession:
+		text, p, err = w.AnyProcessOutput(id)
+	default:
+		text, p, err = w.ProcessOutput(r.Msg.SessionIds, id)
 	}
 	if err != nil {
 		return nil, toAPI(err)
@@ -131,11 +169,15 @@ func (h workspaceService) KillProcess(ctx context.Context, r req[pb.KillProcessR
 	if err != nil {
 		return nil, err
 	}
+	id := int(r.Msg.Id)
 	var p api.ProcessInfo
-	if r.Msg.AnySession {
-		p, err = w.StopProcess(int(r.Msg.Id))
-	} else {
-		p, err = w.KillProcess(r.Msg.SessionIds, int(r.Msg.Id))
+	switch {
+	case id >= threadProcIDBase:
+		p, err = h.s.threads.kill(ctx, w.Dir(), id, r.Msg.SessionIds, r.Msg.AnySession)
+	case r.Msg.AnySession:
+		p, err = w.StopProcess(id)
+	default:
+		p, err = w.KillProcess(r.Msg.SessionIds, id)
 	}
 	if err != nil {
 		return nil, toAPI(err)
@@ -147,9 +189,13 @@ func (h workspaceService) ListRunningProcesses(_ context.Context, _ req[pb.ListR
 	return ok(&pb.ListRunningProcessesResponse{Processes: h.s.runningProcesses("")})
 }
 
-// runningProcesses are the background processes still running in the
-// open workspaces (dir's alone, unless ""), by workspace then ID.
+// runningProcesses are the background processes and active threads still
+// running in the open workspaces (dir's alone, unless ""), by workspace then
+// ID (Implements: PR-02).
 func (s *Server) runningProcesses(dir string) []*pb.WorkspaceProcess {
+	if s == nil {
+		return nil
+	}
 	if dir != "" {
 		if real, err := canonical(dir); err == nil {
 			dir = real
@@ -170,6 +216,13 @@ func (s *Server) runningProcesses(dir string) []*pb.WorkspaceProcess {
 			out = append(out, &pb.WorkspaceProcess{Workspace: w.Dir(), Process: processMsg(p)})
 		}
 	}
+	out = append(out, s.threads.running(dir)...)
+	slices.SortFunc(out, func(a, b *pb.WorkspaceProcess) int {
+		if c := strings.Compare(a.Workspace, b.Workspace); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Process.Id, b.Process.Id)
+	})
 	return out
 }
 
@@ -178,6 +231,9 @@ var watchProcessesEvery = 2 * time.Second
 
 func (s *Server) subscribeProcWatchers() (<-chan struct{}, func()) {
 	ch := make(chan struct{}, 1)
+	if s == nil {
+		return ch, func() {}
+	}
 	s.procWatchMu.Lock()
 	if s.procWatchers == nil {
 		s.procWatchers = map[chan struct{}]struct{}{}
@@ -192,6 +248,9 @@ func (s *Server) subscribeProcWatchers() (<-chan struct{}, func()) {
 }
 
 func (s *Server) notifyProcWatchers() {
+	if s == nil {
+		return
+	}
 	s.procWatchMu.Lock()
 	for ch := range s.procWatchers {
 		select {
@@ -216,7 +275,7 @@ func (h workspaceService) WatchProcesses(ctx context.Context, r req[pb.WatchProc
 		var b strings.Builder
 		for _, wp := range procs {
 			p := wp.Process
-			fmt.Fprintf(&b, "%s:%d:%v:%.0f:%d|", wp.Workspace, p.Id, p.Flags, p.CpuPercent, p.MemoryBytes>>20)
+			fmt.Fprintf(&b, "%s:%d:%s:%s:%v:%.0f:%d|", wp.Workspace, p.Id, p.SessionId, p.Command, p.Flags, p.CpuPercent, p.MemoryBytes>>20)
 		}
 		if sig := b.String(); sig != last {
 			last = sig

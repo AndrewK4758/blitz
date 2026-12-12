@@ -165,9 +165,7 @@ func (w *Workspace) summarizeLater(ids ...string) {
 	if len(todo) == 0 {
 		return
 	}
-	w.bg.Add(1)
-	go func() {
-		defer w.bg.Done()
+	w.bg.Go("summarize-sessions", func() {
 		for _, id := range todo {
 			if w.bgCtx.Err() == nil {
 				ctx, cancel := context.WithTimeout(w.bgCtx, summaryTimeout)
@@ -180,7 +178,7 @@ func (w *Workspace) summarizeLater(ids ...string) {
 			delete(w.summaryQueued, id)
 			w.hookCtxMu.Unlock()
 		}
-	}()
+	})
 }
 
 // summaryLeft brings a session's summary up to date once the person has

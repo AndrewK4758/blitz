@@ -140,3 +140,89 @@ func (h configService) OpenBrowserProfile(_ context.Context, r req[pb.OpenBrowse
 	}
 	return ok(&pb.OpenBrowserProfileResponse{Browser: path})
 }
+
+// resolveTargetProfile selects or creates the destination Blitz browser profile
+// for a cookie import request: explicit profile_name, else the workspace's
+// non-anonymous profile, else the default isolated "preview" profile.
+func resolveTargetProfile(s *config.BrowserProfiles, profileName, workspace string, now time.Time) (string, error) {
+	if target := strings.TrimSpace(profileName); target != "" {
+		if !config.ValidBrowserProfileName(target) {
+			return "", invalid(errors.New("invalid profile_name"))
+		}
+		if _, exists := s.Get(target); !exists {
+			return "", profileError(config.ErrNoBrowserProfile)
+		}
+		return target, nil
+	}
+	if ws := strings.TrimSpace(workspace); ws != "" {
+		if p := s.ForWorkspace(ws); p != "" && p != config.AnonymousBrowserProfile {
+			if _, exists := s.Get(p); exists {
+				return p, nil
+			}
+		}
+	}
+	const defaultTarget = "preview"
+	if _, exists := s.Get(defaultTarget); !exists {
+		if _, err := s.Create(defaultTarget, now); err != nil {
+			return "", profileError(err)
+		}
+	}
+	return defaultTarget, nil
+}
+
+func importedCookieMsgs(cookies []localCookie) []*pb.ImportedCookie {
+	out := make([]*pb.ImportedCookie, 0, len(cookies))
+	for _, c := range cookies {
+		item := &pb.ImportedCookie{
+			Domain:   c.Domain,
+			Name:     c.Name,
+			Path:     c.Path,
+			Secure:   c.Secure,
+			HttpOnly: c.HTTPOnly,
+		}
+		if !c.Expires.IsZero() {
+			item.Expires = timestamppb.New(c.Expires)
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+// ImportBrowserCookies imports domain cookies from a local Chrome, Safari, or
+// Firefox profile into an isolated Blitz preview browser profile
+// (Implements: DESK-11, DSK-125).
+func (h workspaceService) ImportBrowserCookies(ctx context.Context, r req[pb.ImportBrowserCookiesRequest]) (*connect.Response[pb.ImportBrowserCookiesResponse], error) {
+	browser := strings.ToLower(strings.TrimSpace(r.Msg.SourceBrowser))
+	if browser != "chrome" && browser != "safari" && browser != "firefox" {
+		return nil, invalid(errors.New("source_browser must be chrome, safari, or firefox"))
+	}
+	domains := normalizeCookieDomains(r.Msg.Domains)
+	if len(domains) == 0 {
+		return nil, invalid(errors.New("at least one domain is required"))
+	}
+
+	s := config.OpenBrowserProfiles(config.ConfigDir(h.s.configDir))
+	now := time.Now()
+	target, err := resolveTargetProfile(s, r.Msg.ProfileName, r.Msg.Workspace, now)
+	if err != nil {
+		return nil, err
+	}
+
+	cookies, warnings, err := readLocalBrowserCookies(ctx, browser, strings.TrimSpace(r.Msg.SourceProfile), domains, now)
+	if err != nil {
+		return nil, invalid(err)
+	}
+	importedDomains, err := writeProfileCookies(ctx, s.Dir(target), browser, cookies, now)
+	if err != nil {
+		return nil, err
+	}
+
+	return ok(&pb.ImportBrowserCookiesResponse{
+		ProfileName:   target,
+		SourceBrowser: browser,
+		Imported:      int32(len(cookies)),
+		Domains:       importedDomains,
+		Warnings:      warnings,
+		Cookies:       importedCookieMsgs(cookies),
+	})
+}

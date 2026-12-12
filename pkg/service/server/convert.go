@@ -41,6 +41,9 @@ func sessionMsg(s api.SessionInfo) *pb.SessionInfo {
 	out := &pb.SessionInfo{
 		Id: s.ID, Title: s.Title, Agent: s.Agent, Workspace: s.Workspace, Snapshot: s.Snapshot, From: s.From,
 		MovedFrom: s.MovedFrom, MovedAt: int32(s.MovedAt), Origin: s.Origin, Model: s.Model,
+		Worktree: s.Worktree, WorktreePath: s.WorktreePath, WorktreeBranch: s.WorktreeBranch,
+		PrNumber: int32(s.PRNumber), WatchPr: s.WatchPR,
+		Pinned: s.Pinned, Lifecycle: s.Lifecycle, SnoozeUntil: timestamp(s.SnoozeUntil),
 		MessageCount: int32(s.MessageCount), Created: timestamp(s.Created), Updated: timestamp(s.Updated),
 	}
 	for _, m := range s.Messages {
@@ -173,6 +176,9 @@ func acceptedMediaMsg(list []runtime.Accept) []*pb.AcceptedMedia {
 }
 
 func imageMsg(img *images.Image) *pb.Image {
+	if img == nil {
+		return nil
+	}
 	return &pb.Image{
 		Id: img.SHA256, Name: img.Name, MimeType: img.MIME, Width: int32(img.Width), Height: int32(img.Height),
 		Size: int64(max(len(img.Data), img.Size)), Resized: img.Resized, Pages: int32(img.Pages),
@@ -303,6 +309,9 @@ func approvalRequestMsg(id string, req api.ApprovalRequest) *pb.ApprovalRequest 
 func contextBlocks(list []*pb.ContextBlock) []api.ContextBlock {
 	var out []api.ContextBlock
 	for _, c := range list {
+		if c == nil {
+			continue
+		}
 		out = append(out, api.ContextBlock{Kind: c.Kind, URL: c.Url, Title: c.Title, HTML: c.Html, Text: c.Text, Connection: c.Connection, Statement: c.Statement})
 	}
 	return out

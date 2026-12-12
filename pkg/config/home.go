@@ -51,12 +51,48 @@ func UserEvalsDir(prefixDir string) string {
 // IsHomeWorkspace reports whether dir is the home workspace, symlinks
 // resolved.
 func IsHomeWorkspace(prefixDir, dir string) bool {
-	home := HomeWorkspace(prefixDir)
-	if real, err := filepath.EvalSymlinks(home); err == nil {
-		home = real
+	return sameDir(HomeWorkspace(prefixDir), dir)
+}
+
+// ScratchWorkspace is the folder project-less Desktop scratch threads run in
+// (~/.blitz/scratch-workspace; Implements: DESK-10, DSK-124).
+func ScratchWorkspace(prefixDir string) string {
+	return filepath.Join(ConfigDir(prefixDir), "scratch-workspace")
+}
+
+// EnsureScratchWorkspace creates the scratch workspace directory when missing
+// and returns its symlink-resolved path (Implements: DESK-10, DSK-124).
+func EnsureScratchWorkspace(prefixDir string) (string, error) {
+	dir := ScratchWorkspace(prefixDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
 	}
-	if real, err := filepath.EvalSymlinks(dir); err == nil {
-		dir = real
+	return filepath.EvalSymlinks(dir)
+}
+
+// IsScratchWorkspace reports whether dir is the scratch workspace directory
+// (Implements: DESK-10, DSK-124). Relative paths always return false.
+func IsScratchWorkspace(prefixDir, dir string) bool {
+	if !filepath.IsAbs(dir) {
+		return false
 	}
-	return dir != "" && filepath.Clean(dir) == filepath.Clean(home)
+	return sameDir(ScratchWorkspace(prefixDir), dir)
+}
+
+func sameDir(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	resolve := func(p string) string {
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			return filepath.Clean(real)
+		}
+		// Resolve the parent when the leaf directory has not been created yet
+		// (e.g. macOS /var -> /private/var).
+		if parent, err := filepath.EvalSymlinks(filepath.Dir(p)); err == nil {
+			return filepath.Clean(filepath.Join(parent, filepath.Base(p)))
+		}
+		return filepath.Clean(p)
+	}
+	return resolve(a) == resolve(b)
 }

@@ -16,9 +16,12 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/retail-cortex/blitz/pkg/api"
 
@@ -33,6 +36,9 @@ func sessionInfo(r *session.SessionRecord) api.SessionInfo {
 	info := api.SessionInfo{
 		ID: r.ID, Title: r.Title, Agent: r.Agent, Workspace: r.Workspace, Snapshot: r.Name, From: r.From,
 		MovedFrom: r.MovedFrom, MovedAt: r.MovedAt, Origin: origin(r), Model: r.Model,
+		Worktree: r.Worktree, WorktreePath: r.WorktreePath, WorktreeBranch: r.WorktreeBranch,
+		PRNumber: r.PRNumber, WatchPR: r.WatchPR,
+		Pinned: r.Pinned, Lifecycle: r.Lifecycle, SnoozeUntil: r.SnoozeUntil,
 		MessageCount: r.MessageCount, Created: r.CreatedAt, Updated: r.UpdatedAt,
 	}
 	for _, m := range r.Messages {
@@ -99,6 +105,112 @@ func (w *Workspace) NewSession() (api.SessionInfo, error) {
 	}
 	w.switched(prev, r.ID, "new", "new")
 	return sessionInfo(r), nil
+}
+
+// NewWorktreeSession starts a new session bound to a git worktree and makes
+// it active (Implements: DESK-07, SRV-06, SES-60).
+func (w *Workspace) NewWorktreeSession(name, path, branch string) (api.SessionInfo, error) {
+	prev := w.storage.Active()
+	r, err := w.storage.CreateSession(session.NewSessionID(), "", w.engine.ActiveAgent())
+	if err != nil {
+		return api.SessionInfo{}, err
+	}
+	if err := w.storage.SetWorktree(r.ID, name, path, branch); err != nil {
+		return api.SessionInfo{}, err
+	}
+	w.switched(prev, r.ID, "new", "new")
+	if active, ok := w.ActiveSession(); ok {
+		return active, nil
+	}
+	return sessionInfo(r), nil
+}
+
+// RunSandboxedCommand runs command in dir (w.Dir() when "") strictly inside
+// the workspace's OS sandbox (Implements: DESK-07, SRV-06).
+func (w *Workspace) RunSandboxedCommand(ctx context.Context, dir, command string) (string, error) {
+	return w.tools.RunSandboxed(ctx, dir, command)
+}
+
+// SessionPullRequest returns the associated PR number and watch flag for
+// sessionID (or the active session when sessionID is empty)
+// (Implements: DESK-09, SRV-07, SES-64, SES-65).
+func (w *Workspace) SessionPullRequest(sessionID string) (string, int, bool, error) {
+	id, err := w.resolveSessionID(sessionID)
+	if err != nil {
+		return "", 0, false, err
+	}
+	num, watch, err := w.storage.PullRequest(id)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", 0, false, fmt.Errorf("%w: %s", api.ErrSessionNotFound, id)
+		}
+		return "", 0, false, err
+	}
+	return id, num, watch, nil
+}
+
+// SetSessionPullRequest records the associated GitHub PR number and watch flag
+// for sessionID (or the active session when sessionID is empty), returning the
+// resolved session ID and effective PR number
+// (Implements: DESK-09, SRV-07, SES-64, SES-65).
+func (w *Workspace) SetSessionPullRequest(sessionID string, prNumber int, watch bool) (string, int, error) {
+	id, err := w.resolveSessionID(sessionID)
+	if err != nil {
+		return "", 0, err
+	}
+	if err := w.storage.SetPullRequest(id, prNumber, watch); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", 0, fmt.Errorf("%w: %s", api.ErrSessionNotFound, id)
+		}
+		return "", 0, err
+	}
+	num, _, err := w.storage.PullRequest(id)
+	if err != nil {
+		return id, prNumber, nil
+	}
+	return id, num, nil
+}
+
+// UpdateSessionLifecycle updates a session's pinned state, lifecycle state
+// ("", "snoozed", "settled"), and optional snooze wake timestamp
+// (Implements: DESK-10, SES-62, SES-63).
+func (w *Workspace) UpdateSessionLifecycle(sessionID string, pinned *bool, lifecycle *string, snoozeUntil *time.Time) (api.SessionInfo, error) {
+	id, err := w.resolveSessionID(sessionID)
+	if err != nil {
+		return api.SessionInfo{}, err
+	}
+	rec, err := w.storage.SetLifecycle(id, session.LifecycleUpdate{
+		Pinned:      pinned,
+		Lifecycle:   lifecycle,
+		SnoozeUntil: snoozeUntil,
+	})
+	if err != nil {
+		return api.SessionInfo{}, err
+	}
+	return sessionInfo(rec), nil
+}
+
+// WakeSnoozedSession wakes sessionID (or the active session when empty) from
+// "snoozed" back to active when an approval, question, or external event
+// arrives (Implements: DESK-10, SES-62).
+func (w *Workspace) WakeSnoozedSession(sessionID string) bool {
+	id, err := w.resolveSessionID(sessionID)
+	if err != nil {
+		return false
+	}
+	woke, err := w.storage.Wake(id)
+	return err == nil && woke
+}
+
+func (w *Workspace) resolveSessionID(sessionID string) (string, error) {
+	if id := strings.TrimSpace(sessionID); id != "" {
+		return id, nil
+	}
+	active := w.storage.Active()
+	if active == nil {
+		return "", api.ErrNoActiveSession
+	}
+	return active.ID, nil
 }
 
 // switched runs session_end for the session that was active (if another)
@@ -258,9 +370,12 @@ func selectSession(st *session.Storage, resume string, cont bool, title, agent s
 		if err != nil {
 			return nil, false, err
 		}
-		// Snapshots are saved copies, and runs (a job's, a background or
-		// workflow run, an eval's) aren't conversations to carry on.
-		list = slices.DeleteFunc(list, func(r *session.SessionRecord) bool { return !personal(r) })
+		// Snapshots are saved copies, runs (a job's, a background or workflow
+		// run, an eval's) aren't conversations to carry on, and settled
+		// sessions are omitted from default resume (Implements: SES-63).
+		list = slices.DeleteFunc(list, func(r *session.SessionRecord) bool {
+			return !personal(r) || r.Lifecycle == session.LifecycleSettled
+		})
 		if len(list) == 0 {
 			return nil, false, &api.ResumeError{Err: errNoSavedSessions(st.Workspace())}
 		}

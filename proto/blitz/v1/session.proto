@@ -90,6 +90,9 @@ service SessionService {
   // Carries a session into this workspace from the one it was in, and
   // makes it active there (/cd).
   rpc MoveSession(MoveSessionRequest) returns (MoveSessionResponse);
+  // Updates a session's sidebar lifecycle metadata: pin/unpin, active,
+  // snoozed (with optional wake timestamp), or settled (DESK-10, SES-62, SES-63).
+  rpc UpdateSessionLifecycle(UpdateSessionLifecycleRequest) returns (UpdateSessionLifecycleResponse);
 
   // Runs one turn in a session and streams its events, ending with
   // TurnFinished. Cancelling the call interrupts the turn. While it runs,
@@ -115,6 +118,9 @@ service SessionService {
 
   // Returns the active session's usage and context size.
   rpc GetUsage(GetUsageRequest) returns (GetUsageResponse);
+  // Aggregates historical usage across saved session ledgers (<id>.usage.jsonl)
+  // over a time window ("24h", "7d", "30d", or "90d"; SRV-08).
+  rpc AggregateUsage(AggregateUsageRequest) returns (AggregateUsageResponse);
   // Summarises the active session's older turns to shrink the model's
   // context (NOTHING_TO_COMPACT when it is too short).
   rpc Compact(CompactRequest) returns (CompactResponse);
@@ -181,6 +187,23 @@ message SessionInfo {
   // The conversation's own model (a model reference), "" when it runs on
   // the workspace's (spec_056_conversation_adapters CA-100).
   string model = 14;
+  // Worktree short name when the session runs in an isolated git worktree
+  // (e.g. "wt-1211-1420-a1b2"; DESK-07, SRV-06, SES-60).
+  string worktree = 15;
+  // Canonical worktree directory (<repo>/.blitz/worktrees/<name>).
+  string worktree_path = 16;
+  // Dedicated git branch (blitz/<name>) for the worktree session.
+  string worktree_branch = 17;
+  // Associated GitHub pull request number for this session (DESK-09, SRV-07, SES-64).
+  int32 pr_number = 18;
+  // Whether daemon PR watch polling is enabled for this session (SRV-07, SES-64, SES-65).
+  bool watch_pr = 19;
+  // Whether this session is pinned at the top of sidebar listings (DESK-10, SES-62).
+  bool pinned = 20;
+  // Thread lifecycle state: "" (active), "snoozed", or "settled" (DESK-10, SES-62, SES-63).
+  string lifecycle = 21;
+  // When a snoozed session wakes automatically; unset when not snoozed (DESK-10, SES-62).
+  google.protobuf.Timestamp snooze_until = 22;
 }
 
 // Message is one message in a transcript.
@@ -220,6 +243,12 @@ message GetActiveSessionResponse {
 // Request message for SessionService.NewSession.
 message NewSessionRequest {
   string workspace = 1;
+  // Create an isolated git worktree for this session (DESK-07, SRV-06, SES-60).
+  bool worktree = 2;
+  // Optional short name for the worktree; generated when empty.
+  string worktree_name = 3;
+  // Optional git ref to branch the worktree from (HEAD when empty).
+  string worktree_ref = 4;
 }
 
 // Response message for SessionService.NewSession.
@@ -458,6 +487,24 @@ message MoveSessionResponse {
   SessionInfo session = 1;
 }
 
+// Request message for SessionService.UpdateSessionLifecycle (DESK-10, SES-62, SES-63).
+message UpdateSessionLifecycleRequest {
+  string workspace = 1;
+  // Target session ID; empty targets the workspace's active session.
+  string session_id = 2;
+  // Set to update whether the session is pinned.
+  optional bool pinned = 3;
+  // Set to update lifecycle state: "" (active), "snoozed", or "settled".
+  optional string lifecycle = 4;
+  // Optional wake timestamp when lifecycle is "snoozed" (cleared for other states).
+  google.protobuf.Timestamp snooze_until = 5;
+}
+
+// Response message for SessionService.UpdateSessionLifecycle.
+message UpdateSessionLifecycleResponse {
+  SessionInfo session = 1;
+}
+
 // Request message for SessionService.RunTurn.
 message RunTurnRequest {
   string workspace = 1;
@@ -582,6 +629,55 @@ message Price {
   double cached_input = 2;
   double cache_write = 3;
   double output = 4;
+}
+
+// Request message for SessionService.AggregateUsage (SRV-08).
+message AggregateUsageRequest {
+  // Optional workspace directory to scope aggregation; empty aggregates across
+  // all sessions in storage (or when all is true).
+  string workspace = 1;
+  // Time window: "24h", "7d", "30d", or "90d" (defaults to "7d" when empty).
+  string window = 2;
+  // Aggregate every saved session across all workspaces, ignoring workspace filter.
+  bool all = 3;
+}
+
+// One time bucket's aggregated usage in AggregateUsageResponse (SRV-08).
+message UsageBucket {
+  // Bucket label in UTC: "2006-01-02" for 7d/30d/90d, or "2006-01-02T15:00Z" for 24h.
+  string label = 1;
+  Usage usage = 2;
+}
+
+// Response message for SessionService.AggregateUsage (SRV-08).
+message AggregateUsageResponse {
+  // Normalized window applied ("24h", "7d", "30d", or "90d").
+  string window = 1;
+  // Window start and end timestamps (UTC).
+  google.protobuf.Timestamp since = 2;
+  google.protobuf.Timestamp until = 3;
+  // Number of distinct sessions with at least one ledger call in the window.
+  int32 sessions = 4;
+  // Total usage across all matched calls.
+  Usage total = 5;
+  // Breakdown by model, costliest first.
+  repeated UsageGroup by_model = 6;
+  // Breakdown by purpose (turn, compaction, review, task, speech, image, search), costliest first.
+  repeated UsageGroup by_purpose = 7;
+  // Time-series buckets (hourly for 24h, daily for 7d/30d/90d), oldest first.
+  repeated UsageBucket buckets = 8;
+  // Prompt cache hit rate (0.0 to 1.0): cached / input when input > 0.
+  double cache_hit_rate = 9;
+  // Estimated USD saved by prompt caching relative to uncached input pricing.
+  double cache_savings_usd = 10;
+  // Estimated USD saved by model tiering (routing calls to lower-cost tiers
+  // instead of the frontier tier baseline).
+  double tier_savings_usd = 11;
+  // What the matched calls would have cost if every priced model call had run
+  // on the frontier baseline model.
+  double frontier_baseline_usd = 12;
+  // Name of the frontier baseline model used to compute tier_savings_usd ("" if none).
+  string frontier_model = 13;
 }
 
 // ContextPart is one category of what a prompt carries.
@@ -728,6 +824,14 @@ message BackgroundRun {
 message StartBackgroundRequest {
   string workspace = 1;
   Turn turn = 2;
+  // Run the background turn in a new isolated git worktree (DESK-07, SRV-06, SES-60).
+  bool worktree = 3;
+  // Optional short name for the worktree; generated when empty.
+  string worktree_name = 4;
+  // Optional git ref to branch the worktree from (HEAD when empty).
+  string worktree_ref = 5;
+  // Optional existing session ID to run the background turn in (SRV-08).
+  string session_id = 6;
 }
 
 // Response message for SessionService.StartBackground.

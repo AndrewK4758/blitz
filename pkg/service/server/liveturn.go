@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -63,6 +64,7 @@ type liveTurn struct {
 	id, workspace string
 	cancel        context.CancelCauseFunc
 	done          chan struct{} // closed when it has ended
+	proc          *threadProc   // entry in Server.threads (PR-02)
 
 	mu       sync.Mutex
 	events   []*pb.TurnEvent // the latest; the i-th has seq dropped+i+1
@@ -71,16 +73,21 @@ type liveTurn struct {
 	watchers int
 	lease    *time.Timer // running while it has no watcher
 	ended    bool
+
+	cleanup *time.Timer // guarded by liveTurns.mu: forgets ended turn after keptTurnEnd
 }
 
 // liveTurns are the service's turns with an ID, running or just ended.
 type liveTurns struct {
-	mu   sync.Mutex
-	byID map[string]*liveTurn
+	mu      sync.Mutex
+	stopped bool
+	byID    map[string]*liveTurn
+	wg      workGroup
 }
 
 // add records an event and wakes the watchers.
 func (t *liveTurn) add(ev *pb.TurnEvent) {
+	t.proc.recordEvent(ev)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.events = append(t.events, ev)
@@ -192,6 +199,14 @@ func (s *Server) liveTurn(ctx context.Context, w *workspace, m *pb.RunTurnReques
 	if err != nil {
 		return nil, err
 	}
+	sid, title, wt, prNum := sessionMeta(w, m.SessionId)
+	kind := threadKindLive
+	if strings.HasPrefix(m.TurnId, "prwatch-") {
+		kind = threadKindPRWatch
+		if prNum == 0 {
+			prNum = parsePRNumber(turn.Text)
+		}
+	}
 
 	// Checked and added in one step, as a background run is: Close's
 	// stopTurns must see it.
@@ -206,53 +221,95 @@ func (s *Server) liveTurn(ctx context.Context, w *workspace, m *pb.RunTurnReques
 		return t, err // the same request, sent twice at once
 	}
 	runCtx, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
-	t = &liveTurn{id: m.TurnId, workspace: w.Dir(), cancel: cancel, done: make(chan struct{}), notify: map[chan struct{}]struct{}{}}
+	tp := s.threads.start(threadProcSpec{
+		workspace: w.Dir(),
+		sessionID: sid,
+		prompt:    turn.Text,
+		title:     title,
+		worktree:  wt,
+		prNumber:  prNum,
+		kind:      kind,
+		cancel:    func() { cancel(errTurnStopped) },
+	})
+	t = &liveTurn{id: m.TurnId, workspace: w.Dir(), cancel: cancel, done: make(chan struct{}), notify: map[chan struct{}]struct{}{}, proc: tp}
 	if s.turns.byID == nil {
 		s.turns.byID = map[string]*liveTurn{}
 	}
 	s.turns.byID[t.id] = t
-	go func() {
-		runCtx := withSink(runCtx, t.add)
-		turn.OnAccepted = func() { t.add(&pb.TurnEvent{Kind: &pb.TurnEvent_Accepted{Accepted: &pb.Accepted{}}}) }
-		res, runErr := w.Run(runCtx, m.SessionId, turn, func(e api.Event) { t.add(eventMsg(e)) })
-		cancel(nil) // its context's done with
-		t.mu.Lock()
-		t.ended = true
-		if t.lease != nil {
-			t.lease.Stop()
-			t.lease = nil
-		}
-		t.mu.Unlock()
-		close(t.done)
-		t.add(&pb.TurnEvent{Kind: &pb.TurnEvent_Finished{Finished: &pb.TurnFinished{
-			Output: res.Output, Before: usageMsg(res.Before), After: usageMsg(res.After), Leftover: res.Leftover, Error: errorInfo(runErr),
-		}}})
-		time.AfterFunc(keptTurnEnd, func() {
-			s.turns.mu.Lock()
-			defer s.turns.mu.Unlock()
-			if s.turns.byID[t.id] == t {
-				delete(s.turns.byID, t.id)
+	s.notifyProcWatchers()
+	s.turns.wg.Go("live-turn:"+t.id, func() {
+		var res api.TurnResult
+		var runErr error
+		completed := false
+		defer func() {
+			cancel(nil) // its context's done with
+			if !completed {
+				runErr = errors.New("turn failed unexpectedly")
 			}
+			status := "done"
+			if runCtx.Err() != nil {
+				status = "stopped"
+			} else if runErr != nil {
+				status = "failed"
+			}
+			t.mu.Lock()
+			t.ended = true
+			if t.lease != nil {
+				t.lease.Stop()
+				t.lease = nil
+			}
+			t.mu.Unlock()
+			t.add(&pb.TurnEvent{Kind: &pb.TurnEvent_Finished{Finished: &pb.TurnFinished{
+				Output: res.Output, Before: usageMsg(res.Before), After: usageMsg(res.After), Leftover: res.Leftover, Error: errorInfo(runErr),
+			}}})
+			if s.threads.finish(tp, status, runErr) {
+				s.notifyProcWatchers()
+			}
+			close(t.done)
+			s.turns.mu.Lock()
+			if !s.turns.stopped && s.turns.byID[t.id] == t {
+				t.cleanup = time.AfterFunc(keptTurnEnd, func() {
+					s.turns.mu.Lock()
+					defer s.turns.mu.Unlock()
+					if s.turns.byID[t.id] == t {
+						delete(s.turns.byID, t.id)
+					}
+				})
+			}
+			s.turns.mu.Unlock()
+		}()
+		sinkCtx := withSink(runCtx, func(ev *pb.TurnEvent) {
+			// Auto-wake a snoozed session when a live turn raises a pending approval or question (Implements: DESK-10, SES-62).
+			if requestID(ev) != "" {
+				w.WakeSnoozedSession(m.SessionId)
+			}
+			t.add(ev)
 		})
-	}()
+		turn.OnAccepted = func() { t.add(&pb.TurnEvent{Kind: &pb.TurnEvent_Accepted{Accepted: &pb.Accepted{}}}) }
+		res, runErr = w.Run(sinkCtx, m.SessionId, turn, func(e api.Event) { t.add(eventMsg(e)) })
+		completed = true
+	})
 	return t, nil
 }
 
-// stopTurns stops every turn with an ID and waits for them to end (the
-// service is closing).
+// stopTurns stops every turn with an ID, cancels pending cleanup timers, and
+// waits for all live turn goroutines to end (the service is closing).
 func (s *Server) stopTurns() {
 	s.turns.mu.Lock()
+	s.turns.stopped = true
 	var list []*liveTurn
 	for _, t := range s.turns.byID {
+		if t.cleanup != nil {
+			t.cleanup.Stop()
+			t.cleanup = nil
+		}
 		list = append(list, t)
 	}
 	s.turns.mu.Unlock()
 	for _, t := range list {
 		t.cancel(errServerClosed)
 	}
-	for _, t := range list {
-		<-t.done
-	}
+	s.turns.wg.Wait()
 }
 
 func (h sessionService) StopTurn(ctx context.Context, r req[pb.StopTurnRequest]) (*connect.Response[pb.StopTurnResponse], error) {

@@ -16,11 +16,12 @@
 
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { openSearchPanel } from "@codemirror/search";
-import { mdiAlertCircleOutline, mdiArrowExpandHorizontal, mdiAt, mdiChevronRight, mdiClose, mdiContentSave, mdiExport, mdiFilePdfBox, mdiFileTreeOutline,mdiFileWordBoxOutline, mdiHistory, mdiLockOutline, mdiMagnify, mdiMessagePlusOutline, mdiWeb, mdiWebPlus, mdiWrap, mdiArrowCollapse, mdiArrowExpand } from "@mdi/js";
+import { mdiAlertCircleOutline, mdiArrowExpandHorizontal, mdiAt, mdiChevronRight, mdiClose, mdiCommentPlusOutline, mdiContentSave, mdiExport, mdiFilePdfBox, mdiFileTreeOutline, mdiFileWordBoxOutline, mdiHistory, mdiLockOutline, mdiMagnify, mdiMessagePlusOutline, mdiWeb, mdiWebPlus, mdiWrap, mdiArrowCollapse, mdiArrowExpand } from "@mdi/js";
 import { files } from "../api";
+import { formatLineRange } from "../attachments";
 import { canCall, canPreview, printPDF } from "../desktop";
 import { message } from "../errors";
-import { addToContext, findInFileEvent, openFile, openWeb, showHistory } from "../events";
+import { addReviewComment, addToContext, findInFileEvent, openFile, openWeb, showHistory } from "../events";
 import { FindBar } from "./FindBar";
 import { EditorView } from "@codemirror/view";
 import { formatBytes } from "../bytes";
@@ -243,15 +244,48 @@ export function EditorPane({
     return () => window.removeEventListener("keydown", key, true);
   }, [canToggle, tab, shownAs]);
 
-  // Where the cursor is, for the status bar.
+  // Where the cursor is, for the status bar, plus active code selection for
+  // "Comment in chat" inline review chips (Implements: DESK-03, DSK-120).
+  type SelectionRange = { path: string; startLine: number; endLine: number; snippet: string };
+  const [selectionRange, setSelectionRange] = useState<SelectionRange | null>(null);
+  const [commenting, setCommenting] = useState<SelectionRange | null>(null);
+  const [commentText, setCommentText] = useState("");
+  useEffect(() => {
+    setSelectionRange(null);
+    setCommenting(null);
+    setCommentText("");
+  }, [tab?.path, showPreview]);
+  const submitEditorComment = () => {
+    if (!commenting || !commentText.trim()) return;
+    addReviewComment({ dir: model.dir, ...commenting, comment: commentText.trim() });
+    snack(t("desktop.review.added"));
+    setCommenting(null);
+    setCommentText("");
+  };
   const cursorTo = useRef(onCursor);
   cursorTo.current = onCursor;
   const report = (v: EditorView) => {
     const path = shown.current;
-    if (!path) return cursorTo.current?.(undefined);
+    if (!path) {
+      setSelectionRange(null);
+      return cursorTo.current?.(undefined);
+    }
     const sel = v.state.selection.main;
     const line = v.state.doc.lineAt(sel.head);
     const ls = languageSession(model.dir).status(path);
+    if (!sel.empty) {
+      const startLine = v.state.doc.lineAt(sel.from).number;
+      const endLineObj = v.state.doc.lineAt(sel.to);
+      const endLine = endLineObj.from === sel.to && endLineObj.number > startLine ? endLineObj.number - 1 : endLineObj.number;
+      const snippet = v.state.sliceDoc(sel.from, sel.to);
+      setSelectionRange((cur) =>
+        cur && cur.path === path && cur.startLine === startLine && cur.endLine === endLine && cur.snippet === snippet
+          ? cur
+          : { path, startLine, endLine, snippet },
+      );
+    } else {
+      setSelectionRange((cur) => (cur === null ? null : null));
+    }
     cursorTo.current?.({
       line: line.number,
       column: sel.head - line.from + 1,
@@ -534,6 +568,19 @@ export function EditorPane({
           )}
           {tab.agentRule !== "blocked" && (
             <>
+              {selectionRange && selectionRange.path === tab.path && !showPreview && (
+                <Button
+                  small
+                  variant="tonal"
+                  icon={mdiCommentPlusOutline}
+                  onClick={() => {
+                    setCommenting(selectionRange);
+                    setCommentText("");
+                  }}
+                >
+                  {t("desktop.review.comment_in_chat")}
+                </Button>
+              )}
               <IconButton icon={mdiAt} label={t("desktop.files.add_to_context")} small onClick={() => addToContext({ dir: model.dir, path: tab.path })} />
               <IconButton icon={mdiMessagePlusOutline} label={t("desktop.files.new_chat_about")} small onClick={() => addToContext({ dir: model.dir, path: tab.path, fresh: true })} />
             </>
@@ -544,6 +591,50 @@ export function EditorPane({
         </div>
       )}
       {tab && !web && <Bars tab={tab} model={model} />}
+      {tab && !web && commenting && commenting.path === tab.path && (
+        <div className="diff-comment-box editor-comment-box">
+          <div className="diff-comment-head">
+            <Icon path={mdiCommentPlusOutline} size="sm" />
+            <code className="mono ellipsis">
+              {commenting.path} ({formatLineRange(commenting.startLine, commenting.endLine)})
+            </code>
+          </div>
+          <textarea
+            className="input diff-comment-input"
+            rows={2}
+            autoFocus
+            value={commentText}
+            aria-label={t("desktop.review.add_comment")}
+            placeholder={t("desktop.review.placeholder")}
+            onChange={(e) => setCommentText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                setCommenting(null);
+                setCommentText("");
+              } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                e.preventDefault();
+                submitEditorComment();
+              }
+            }}
+          />
+          <div className="diff-comment-actions">
+            <Button
+              small
+              onClick={() => {
+                setCommenting(null);
+                setCommentText("");
+              }}
+            >
+              {t("desktop.cancel")}
+            </Button>
+            <Button small variant="filled" disabled={!commentText.trim()} onClick={submitEditorComment}>
+              {t("desktop.review.submit")}
+            </Button>
+          </div>
+        </div>
+      )}
       {finding > 0 && findsPreview && <FindBar box={findBox} text={previewText ?? ""} focus={finding} onClose={() => setFinding(0)} />}
       <div className="editor-body" hidden={!!web}>
         <div className="editor-host" ref={host} hidden={!ready || showPreview} />

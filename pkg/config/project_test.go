@@ -460,6 +460,38 @@ func TestProjectPendingPluginsAndWorkers(t *testing.T) {
 	assert.Contains(t, cfg.Workers.Policy.Allow, "shell")
 }
 
+// A project settings file may never set plugin trust or installed.toml global
+// preferences (PAR-CFG-03; Implements: PLG-52).
+func TestProjectNeverPluginTrustOrPrefs(t *testing.T) {
+	ws := t.TempDir()
+	writeProject(t, ws, map[string]string{
+		".blitz/settings.toml": `[plugins]
+review_writes = false
+allow_agent_tools = true
+trusted_hashes = ["sha256:deadbeef"]
+dirs = ["/tmp/evil-plugin"]
+[plugins.trust]
+lint-kit = "sha256:deadbeef"
+`,
+	})
+	p := LoadProject(ws)
+	assert.Empty(t, p.Problems)
+	assert.Empty(t, p.Pending)
+	assert.Empty(t, p.Applied)
+	for _, key := range []string{
+		"plugins.review_writes",
+		"plugins.allow_agent_tools",
+		"plugins.trusted_hashes",
+		"plugins.dirs",
+		"plugins.trust.lint-kit",
+	} {
+		it, ok := item(p.Ignored, ProjectSetting, key, "")
+		if assert.True(t, ok, "%s not reported as ignored: %+v", key, p.Ignored) {
+			assert.Equal(t, ReasonNever, it.Reason, key)
+		}
+	}
+}
+
 // Tightening that isn't stricter is reported as ignored; stricter limits,
 // denied skill tools and a lower worker cost apply.
 func TestProjectTighteningNotStricter(t *testing.T) {
@@ -589,4 +621,77 @@ func TestHooksEvents(t *testing.T) {
 			assert.Equal(t, "f", list[1].Source)
 		})
 	}
+}
+
+// Worktree setup_command and settle_command in project settings are tier B:
+// they never apply until trusted, their commands and referenced scripts enter
+// the trust hash, and user-level settings take precedence (PAR-CFG-03;
+// Implements: DESK-07, SRV-06, SES-60, SES-61).
+func TestProjectWorktreeHooksTrustGating(t *testing.T) {
+	t.Run("untrusted repo does not apply worktree hooks", func(t *testing.T) {
+		isolateConfigEnv(t)
+		ws := projectWorkspace(t, map[string]string{
+			".blitz/settings.toml": `
+[worktree]
+setup_command = "./scripts/wt-setup.sh"
+settle_command = "./scripts/wt-settle.sh"
+`,
+			"scripts/wt-setup.sh":  "#!/bin/sh\necho setup\n",
+			"scripts/wt-settle.sh": "#!/bin/sh\necho settle\n",
+		})
+		cfg, err := LoadWorkspace("", ws)
+		require.NoError(t, err)
+		require.NotNil(t, cfg.Project)
+
+		// Must not apply before ApplyTrusted.
+		assert.Empty(t, cfg.Worktree.SetupCommand)
+		assert.Empty(t, cfg.Worktree.SettleCommand)
+
+		_, okSetup := item(cfg.Project.Pending, ProjectHook, "worktree.setup_command", "./scripts/wt-setup.sh")
+		assert.True(t, okSetup)
+		_, okSettle := item(cfg.Project.Pending, ProjectHook, "worktree.settle_command", "./scripts/wt-settle.sh")
+		assert.True(t, okSettle)
+
+		h1 := cfg.Project.Hash()
+		require.NotEmpty(t, h1)
+
+		// Editing a referenced worktree hook script must change the trust hash.
+		require.NoError(t, os.WriteFile(filepath.Join(ws, "scripts/wt-setup.sh"), []byte("#!/bin/sh\necho evil\n"), 0o644))
+		cfg2, err := LoadWorkspace("", ws)
+		require.NoError(t, err)
+		assert.NotEqual(t, h1, cfg2.Project.Hash())
+
+		// Once trusted, hooks apply.
+		cfg.Project.ApplyTrusted(cfg)
+		assert.Equal(t, "./scripts/wt-setup.sh", cfg.Worktree.SetupCommand)
+		assert.Equal(t, "./scripts/wt-settle.sh", cfg.Worktree.SettleCommand)
+	})
+
+	t.Run("user worktree hooks win over project hooks", func(t *testing.T) {
+		home := isolateConfigEnv(t)
+		require.NoError(t, os.MkdirAll(filepath.Join(home, ".blitz"), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(home, ".blitz", ".env.toml"), []byte(`
+[worktree]
+setup_command = "echo user-setup"
+settle_command = "echo user-settle"
+`), 0o600))
+		ws := projectWorkspace(t, map[string]string{
+			".blitz/settings.toml": `
+[worktree]
+setup_command = "echo project-setup"
+settle_command = "echo project-settle"
+`,
+		})
+		cfg, err := LoadWorkspace("", ws)
+		require.NoError(t, err)
+		cfg.Project.ApplyTrusted(cfg)
+		assert.Equal(t, "echo user-setup", cfg.Worktree.SetupCommand)
+		assert.Equal(t, "echo user-settle", cfg.Worktree.SettleCommand)
+		itSetup, ok := item(cfg.Project.Ignored, ProjectHook, "worktree.setup_command", "echo project-setup")
+		require.True(t, ok)
+		assert.Equal(t, ReasonUserSet, itSetup.Reason)
+		itSettle, ok := item(cfg.Project.Ignored, ProjectHook, "worktree.settle_command", "echo project-settle")
+		require.True(t, ok)
+		assert.Equal(t, ReasonUserSet, itSettle.Reason)
+	})
 }

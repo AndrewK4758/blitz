@@ -35,6 +35,7 @@ import (
 )
 
 // Installed is a plugin in the store.
+// Implements: PLG-52
 type Installed struct {
 	Name    string    `toml:"name"`
 	Version string    `toml:"version"`
@@ -42,6 +43,22 @@ type Installed struct {
 	Hash    string    `toml:"hash"`
 	Enabled bool      `toml:"enabled"`
 	Time    time.Time `toml:"installed"`
+	// ReviewWrites controls whether workspace writes from the plugin's
+	// micro-CLI stage a diff for confirmation before applying (default true).
+	ReviewWrites *bool `toml:"review_writes,omitempty"`
+	// AllowAgentTools opts in to exposing this plugin's micro-CLI commands to
+	// agents once the plugin is globally trusted (default false).
+	AllowAgentTools bool `toml:"allow_agent_tools,omitempty"`
+}
+
+// ReviewWritesEnabled reports whether workspace writes require diff review
+// before applying (true when ReviewWrites is unset).
+// Implements: PLG-52
+func (i Installed) ReviewWritesEnabled() bool {
+	if i.ReviewWrites == nil {
+		return true
+	}
+	return *i.ReviewWrites
 }
 
 // Store is where plugins are installed.
@@ -359,6 +376,11 @@ func (s *Store) Install(st *Staged) (Installed, error) {
 	for j, old := range list {
 		if old.Name == i.Name {
 			i.Enabled = old.Enabled
+			if old.ReviewWrites != nil {
+				v := *old.ReviewWrites
+				i.ReviewWrites = &v
+			}
+			i.AllowAgentTools = old.AllowAgentTools
 			if old.Version != i.Version {
 				os.RemoveAll(s.PluginDir(old))
 			}
@@ -407,6 +429,32 @@ func (s *Store) SetEnabled(name string, on bool) error {
 		}
 	}
 	return fmt.Errorf("%w: %s", ErrNotInstalled, name)
+}
+
+// SetPreferences updates per-plugin global preferences in installed.toml.
+// Nil arguments leave the corresponding preference unchanged.
+// Implements: PLG-52
+func (s *Store) SetPreferences(name string, reviewWrites *bool, allowAgentTools *bool) (Installed, error) {
+	list, err := s.List()
+	if err != nil {
+		return Installed{}, err
+	}
+	for j := range list {
+		if list[j].Name == name {
+			if reviewWrites != nil {
+				v := *reviewWrites
+				list[j].ReviewWrites = &v
+			}
+			if allowAgentTools != nil {
+				list[j].AllowAgentTools = *allowAgentTools
+			}
+			if err := s.save(list); err != nil {
+				return Installed{}, err
+			}
+			return list[j], nil
+		}
+	}
+	return Installed{}, fmt.Errorf("%w: %s", ErrNotInstalled, name)
 }
 
 // Remove deletes an installed plugin.

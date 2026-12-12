@@ -376,3 +376,48 @@ func TestExternalAgentConfinementAndListFilesConfined(t *testing.T) {
 		assert.Empty(t, linkGitAg)
 	})
 }
+
+func TestReplaceExternalDirs(t *testing.T) {
+	baseDir := t.TempDir()
+	plugV1 := t.TempDir()
+	plugV2 := t.TempDir()
+	writeAgent(t, baseDir, "base.md", "base-agent", "Base")
+	writeAgent(t, plugV1, "plug.md", "plug-agent", "V1")
+	writeAgent(t, plugV2, "plug.md", "plug-agent", "V2")
+
+	reg, err := NewRegistry()
+	require.NoError(t, err)
+	require.NoError(t, reg.LoadExternalAgents(baseDir))
+	_, ok := reg.Get("plug-agent")
+	assert.False(t, ok)
+
+	// Add plugin dir -> Refresh picks it up while keeping base agent.
+	reg.ReplaceExternalDirs(nil, []string{plugV1})
+	changed, err := reg.Refresh()
+	require.NoError(t, err)
+	assert.True(t, changed)
+	spec, ok := reg.Get("plug-agent")
+	require.True(t, ok)
+	assert.Equal(t, "V1", spec.DisplayName)
+	_, ok = reg.Get("base-agent")
+	assert.True(t, ok)
+
+	// Swap v1 -> v2 -> Refresh picks up updated agent.
+	reg.ReplaceExternalDirs([]string{plugV1}, []string{plugV2})
+	changed, err = reg.Refresh()
+	require.NoError(t, err)
+	assert.True(t, changed)
+	spec, ok = reg.Get("plug-agent")
+	require.True(t, ok)
+	assert.Equal(t, "V2", spec.DisplayName)
+
+	// Remove v2 -> Refresh removes plugin agent while keeping base agent.
+	reg.ReplaceExternalDirs([]string{plugV2}, nil)
+	changed, err = reg.Refresh()
+	require.NoError(t, err)
+	assert.True(t, changed)
+	_, ok = reg.Get("plug-agent")
+	assert.False(t, ok)
+	_, ok = reg.Get("base-agent")
+	assert.True(t, ok)
+}

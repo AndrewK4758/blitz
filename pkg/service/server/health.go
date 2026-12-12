@@ -42,7 +42,7 @@ var watchHealthEvery = 5 * time.Second
 type upkeep struct {
 	ctx    context.Context // ended by Close
 	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	wg     workGroup
 	going  atomic.Int32 // checks and reflections running, for IdleFor
 	// checks are the checks going, their stop by workspace; and progress
 	// how far each is.
@@ -59,13 +59,11 @@ func (s *Server) goUpkeep(f func(ctx context.Context)) bool {
 	if s.closed {
 		return false
 	}
-	s.upkeep.wg.Add(1)
 	s.upkeep.going.Add(1)
-	go func() {
-		defer s.upkeep.wg.Done()
+	s.upkeep.wg.Go("upkeep", func() {
 		defer s.upkeep.going.Add(-1)
 		f(s.upkeep.ctx)
-	}()
+	})
 	return true
 }
 

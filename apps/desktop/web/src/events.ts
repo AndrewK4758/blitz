@@ -17,7 +17,7 @@
 // Events between parts of the window that don't share state: the command
 // palette asks a workspace's composer to take text or run a command, or a
 // workspace to show a view.
-import type { WebBlock } from "./attachments";
+import { citationBlock, reviewCommentBlock, type WebBlock } from "./attachments";
 import type { SearchSource } from "./search";
 
 /** The event that asks a workspace's composer to take text, or run a command. */
@@ -116,6 +116,26 @@ export function addWeb(detail: AddWebDetail) {
   window.dispatchEvent(new CustomEvent(addWebEvent, { detail }));
 }
 
+/** Adds a quoted assistant reply citation chip to a workspace's composer (Implements: DESK-08, DSK-116). */
+export function addCitation(detail: { dir: string; text: string; title?: string }) {
+  const text = detail.text.trim();
+  if (!text) return;
+  addWeb({ dir: detail.dir, block: citationBlock(text, detail.title) });
+}
+
+/** Adds an inline code review comment chip to a workspace's composer (Implements: DESK-03, DSK-120). */
+export function addReviewComment(detail: {
+  dir: string;
+  path: string;
+  startLine: number;
+  endLine: number;
+  snippet: string;
+  comment: string;
+}) {
+  if (!detail.comment.trim()) return;
+  addWeb({ dir: detail.dir, block: reviewCommentBlock(detail) });
+}
+
 /** The event that adds a file or folder to a workspace's next prompt. */
 export const addToContextEvent = "blitz:add-to-context";
 /** A file or folder for a workspace's next prompt. */
@@ -141,8 +161,8 @@ export interface ViewDetail {
   studio?: string;
   /** Pictures: a first prompt, a workspace picture to start from, a folder to save in (spec_058 PIC-10). */
   picture?: { prompt?: string; reference?: string; folder?: string; session?: string };
-  /** Which changes: this session's (the default) or git's. */
-  source?: "session" | "git";
+  /** Which changes: this session's (the default), uncommitted git, branch vs base, or commits (DESK-03, DSK-118). */
+  source?: "session" | "git" | "branch" | "commits";
   /** Studio › Workflows: the workflow to open, and the run to show on it. */
   workflow?: string;
   run?: string;
@@ -313,6 +333,13 @@ export const showLicenseEvent = "blitz:show-license";
 /** Opens the Licenses dialog on one of its texts. */
 export function showLicense(detail: { which: "notice" | "full" | "third-party" }) {
   window.dispatchEvent(new CustomEvent(showLicenseEvent, { detail }));
+}
+
+// Show the historical usage & cost drawer (Implements: SRV-08).
+export const showUsageEvent = "blitz:show-usage";
+/** Opens the historical usage & cost drawer, optionally scoped to dir. */
+export function showUsage(detail: { dir?: string } = {}) {
+  window.dispatchEvent(new CustomEvent(showUsageEvent, { detail }));
 }
 
 /** The event that opens the user docs on a page (docs/DocsDrawer.tsx). */

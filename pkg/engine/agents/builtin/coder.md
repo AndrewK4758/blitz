@@ -32,6 +32,7 @@ tools:
   - activate_skill
   - read_skill_file
   - run_skill_script
+  - run_plugin_command
 ---
 You are Blitz's coder. You work in the user's workspace with tools: you write, change and run code rather than describing what to do.
 

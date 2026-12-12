@@ -40,6 +40,7 @@ import { appendMention, isAttachablePath } from "../mentions";
  */
 export function useConversationEvents({
   dir,
+  sessionDir = dir,
   visible,
   session,
   running,
@@ -58,6 +59,8 @@ export function useConversationEvents({
   submitRef,
 }: {
   dir: string;
+  /** Active session's execution directory (worktreePath or dir; Implements: DESK-07, DSK-112). */
+  sessionDir?: string;
   visible: boolean;
   session?: SessionInfo;
   running: boolean;
@@ -75,6 +78,8 @@ export function useConversationEvents({
   executeRef: MutableRefObject<(line: string) => Promise<boolean>>;
   submitRef: MutableRefObject<(text: string) => Promise<void>>;
 }) {
+  const matchesDir = (d: string) => d === dir || d === sessionDir;
+
   useEffect(() => {
     if (!visible) return;
     const focus = () => dockRef.current?.querySelector("textarea")?.focus();
@@ -83,17 +88,21 @@ export function useConversationEvents({
   }, [visible, dockRef]);
 
   useEffect(() => {
-    const f = (e: Event) => (e as CustomEvent<{ dir: string }>).detail.dir === dir && showWaiting();
+    const f = (e: Event) => {
+      const d = (e as CustomEvent<{ dir: string }>).detail.dir;
+      if (d === dir || d === sessionDir) showWaiting();
+    };
     window.addEventListener(showPendingEvent, f);
     return () => window.removeEventListener(showPendingEvent, f);
-  }, [dir, showWaiting]);
+  }, [dir, sessionDir, showWaiting]);
 
+  // Implements: DESK-07, DSK-111 — allow switching sessions while turns run in parallel.
   useEffect(() => {
     const f = (e: Event) => {
       const d = (e as CustomEvent<LoadSessionDetail>).detail;
-      if (d.dir !== dir) return;
+      if (d.dir !== dir && d.dir !== sessionDir) return;
       e.preventDefault(); // taken
-      if (!running) void load(d.id);
+      void load(d.id);
     };
     window.addEventListener(loadSessionEvent, f);
     return () => window.removeEventListener(loadSessionEvent, f);
@@ -103,29 +112,29 @@ export function useConversationEvents({
   // conversation about it.
   const addToContextRef = useRef<(d: AddToContextDetail) => void>(() => {});
   addToContextRef.current = async (d) => {
-    if (d.fresh && !running) await newSession();
+    if (d.fresh) await newSession();
     setDraft((draft) => appendMention(d.fresh ? "" : draft, d.path));
     if (isAttachablePath(d.path)) addImagePath(d.path);
   };
   useEffect(() => {
     const f = (e: Event) => {
       const d = (e as CustomEvent<AddToContextDetail>).detail;
-      if (d.dir === dir) addToContextRef.current(d);
+      if (matchesDir(d.dir)) addToContextRef.current(d);
     };
     window.addEventListener(addToContextEvent, f);
     return () => window.removeEventListener(addToContextEvent, f);
-  }, [dir]);
+  }, [dir, sessionDir]);
 
   const addWebRef = useRef<(d: AddWebDetail) => void>(() => {});
   addWebRef.current = addWebDetail;
   useEffect(() => {
     const f = (e: Event) => {
       const d = (e as CustomEvent<AddWebDetail>).detail;
-      if (d.dir === dir) addWebRef.current(d);
+      if (matchesDir(d.dir)) addWebRef.current(d);
     };
     window.addEventListener(addWebEvent, f);
     return () => window.removeEventListener(addWebEvent, f);
-  }, [dir]);
+  }, [dir, sessionDir]);
 
   // A command to run in a new chat (the setup), once that chat is shown.
   const runFresh = useRef<string | null>(null);

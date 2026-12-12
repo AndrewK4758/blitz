@@ -53,8 +53,14 @@ import { panelWidth, useWindowWidth } from "@blitz/webui";
 import { ResizeHandle } from "@blitz/webui";
 import { Brand, MenuBar } from "./MenuBar";
 import { isStudioKind, StudioDrawer, type StudioKind, type StudioOpen } from "./studio/StudioDrawer";
+import type { SessionInfo } from "./gen/blitz/v1/session_pb";
 import { intent as newIntent } from "./intent";
 import type { Section } from "./SettingsDrawer";
+
+/** Returns the active worktree directory when a worktree session is active, otherwise the workspace root (Implements: DESK-07, DSK-112). */
+export function effectiveWorkspaceDir(workspaceDir: string, session?: Pick<SessionInfo, "worktreePath">): string {
+  return session?.worktreePath || workspaceDir;
+}
 
 /**
  * One open workspace, laid out like an IDE: the top bar (the brand over
@@ -100,24 +106,27 @@ export function Workspace({
   shownKind.current = studio ? studioKind : null;
   const [modal, setModal] = useState<{ kind: "commit" } | null>(null);
   const dir = ws.dir;
+  const [activeSession, setActiveSession] = useState<SessionInfo | undefined>();
+  // Implements: DESK-07, DSK-112 — scope IDE panes to the active worktree when a worktree session is selected.
+  const effectiveDir = effectiveWorkspaceDir(ws.dir, activeSession);
   const { settings, modelProblem, settingsError, settingsReason, project, reviewing, setReviewing, refreshSettings } = useWorkspaceSettings(dir);
   const [externalRoots, setExternalRoots] = useState<ExternalRootInfo[]>([]);
-  const shownDir = useRef(dir);
-  shownDir.current = dir;
+  const shownDir = useRef(effectiveDir);
+  shownDir.current = effectiveDir;
   const refreshExternalRoots = useCallback(async () => {
     try {
-      const r = await files.listDir({ workspace: dir, path: "" });
-      if (shownDir.current !== dir) return;
+      const r = await files.listDir({ workspace: effectiveDir, path: "" });
+      if (shownDir.current !== effectiveDir) return;
       setExternalRoots(
         filterNonNestedRoots(
-          dir,
+          effectiveDir,
           (r.externalRoots ?? []).map((er) => ({ path: normalizeSlash(er.path), readOnly: er.readOnly })),
         ),
       );
     } catch {
       // Transient list error; FilesShelf and next tick retry.
     }
-  }, [dir]);
+  }, [effectiveDir]);
   useEffect(() => {
     void refreshExternalRoots();
   }, [refreshExternalRoots]);
@@ -125,6 +134,10 @@ export function Workspace({
   // Showing the workers (Studio › Jobs) sees their failed runs (BL-WK-11).
   const seeWorkers = useCallback(() => update((p) => ({ ...p, workspaces: p.workspaces.map((w) => (w.dir === dir ? { ...w, workers_seen: Date.now() } : w)) })), [dir, update]);
   useEffect(() => publishStatus(dir, { settings }), [dir, settings]);
+  useEffect(
+    () => publishStatus(dir, { effectiveDir, worktreeBranch: activeSession?.worktreeBranch || undefined }),
+    [dir, effectiveDir, activeSession?.worktreeBranch],
+  );
 
   // The command palette, the status bar and the chat ask for a view: the
   // editor (what's open beside or over it closes), or the changes,
@@ -150,7 +163,7 @@ export function Workspace({
   useEffect(() => {
     const f = (e: Event) => {
       const d = (e as CustomEvent<ViewDetail>).detail;
-      if (d.dir !== dir) return;
+      if (d.dir !== dir && d.dir !== effectiveDir) return;
       e.preventDefault(); // taken
       showView(d.view, d.source, d);
     };
@@ -159,7 +172,7 @@ export function Workspace({
     const waiting = takePendingView(dir);
     if (waiting) showView(waiting.view, waiting.source, waiting);
     return () => window.removeEventListener(viewEvent, f);
-  }, [dir, showView]);
+  }, [dir, effectiveDir, showView]);
 
   // The agent's browser in the app (spec_050_agent_browser): this
   // workspace's views, relayed while it's open; a watched one is a tab.
@@ -181,18 +194,18 @@ export function Workspace({
   // Protect against committing keys (spec_051_secret_hooks SH-03): the
   // hook goes in the repository, or the snack says why not.
   const protectRepository = () =>
-    workspaces.installSecretHook({ workspace: dir }).then(
+    workspaces.installSecretHook({ workspace: effectiveDir }).then(
       (r) => (snack(t(`desktop.secrethook.${r.status}`, { path: r.path, detail: r.detail }), { error: r.status === "other_hooks" }), setTouched((n) => n + 1)),
       (e: unknown) => snack(message(e), { error: true }),
     );
   // Include all changes, from the Changes menu: the tree and the Changes
   // view see it.
   const includeAllChanges = () =>
-    includeAll(dir).then(
+    includeAll(effectiveDir).then(
       () => (snack(t("desktop.commit.included_all")), setTouched((n) => n + 1)),
       (e: unknown) => snack(message(e), { error: true }),
     );
-  const editor = useEditor(dir, {
+  const editor = useEditor(effectiveDir, {
     // A definition outside the workspace (the standard library, a module) can't open here.
     outside: (loc) => snack(t("desktop.files.definition_outside", { path: loc.path, line: loc.line })),
     markdown: renderMarkdown,
@@ -214,51 +227,52 @@ export function Workspace({
 
   // The workspace's terminals the service still runs (a window that
   // reloaded) go back in the drawer, which stays up (TRM-26).
-  useEffect(() => void restoreTerminals(dir), [dir]);
+  useEffect(() => void restoreTerminals(effectiveDir), [effectiveDir]);
   // ⌃` puts the shown workspace's terminal drawer down or up (TRM-30b).
   useEffect(() => {
     if (!visible) return;
     const key = (e: KeyboardEvent) => {
       if (!isToggleTerminalKey(e)) return;
       e.preventDefault();
-      void toggleTerminals(dir).catch((err: unknown) => snack(message(err), { error: true }));
+      void toggleTerminals(effectiveDir).catch((err: unknown) => snack(message(err), { error: true }));
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [dir, visible, snack]);
+  }, [effectiveDir, visible, snack]);
 
   useEffect(() => {
+    const matchesDir = (d: string) => d === dir || d === effectiveDir;
     const onOpen = (e: Event) => {
       const d = (e as CustomEvent<OpenFileDetail>).detail;
-      if (d.dir === dir) open(d.path, d.line, d.column, d.find);
+      if (matchesDir(d.dir)) open(d.path, d.line, d.column, d.find);
     };
     // A web page opens in a tab of its own (EL-100).
     const onWeb = (e: Event) => {
       const d = (e as CustomEvent<OpenWebDetail>).detail;
-      if (d.dir !== dir) return;
+      if (!matchesDir(d.dir)) return;
       editorRef.current.openWeb(d.url, d.profile, d.reach);
       setWide((w) => (w === "chat" ? "" : w));
       setModal(null);
     };
     const onReveal = (e: Event) => {
       const d = (e as CustomEvent<{ dir: string; path: string }>).detail;
-      if (d.dir === dir) revealRef.current(d.path);
+      if (matchesDir(d.dir)) revealRef.current(d.path);
     };
     // A terminal opens in the drop-down drawer (TRM-30).
     const onTerminal = (e: Event) => {
       const d = (e as CustomEvent<OpenTerminalDetail>).detail;
-      if (d.dir !== dir) return;
-      void newTerminal(dir, d.folder).catch((err: unknown) => snack(message(err), { error: true }));
+      if (!matchesDir(d.dir)) return;
+      void newTerminal(effectiveDir, d.folder).catch((err: unknown) => snack(message(err), { error: true }));
       setModal(null);
     };
     const onHistory = (e: Event) => {
       const d = (e as CustomEvent<HistoryDetail>).detail;
-      if (d.dir === dir) setDrawer({ kind: "history", path: d.path, folder: d.folder });
+      if (matchesDir(d.dir)) setDrawer({ kind: "history", path: d.path, folder: d.folder });
     };
     // A tool ran or a turn ended: look again soon (tools come in bursts).
     let timer: ReturnType<typeof setTimeout> | undefined;
     const onTouched = (e: Event) => {
-      if ((e as CustomEvent<{ dir: string }>).detail.dir !== dir) return;
+      if (!matchesDir((e as CustomEvent<{ dir: string }>).detail.dir)) return;
       clearTimeout(timer);
       timer = setTimeout(() => setTouched((n) => n + 1), 300);
     };
@@ -277,7 +291,7 @@ export function Workspace({
       window.removeEventListener(historyEvent, onHistory);
       window.removeEventListener(filesTouchedEvent, onTouched);
     };
-  }, [dir, open]);
+  }, [dir, effectiveDir, open, snack]);
 
   // While files are shown, look for changes made elsewhere every 5 seconds.
   useEffect(() => {
@@ -372,14 +386,15 @@ export function Workspace({
       <div className="workspace-body" ref={bodyRef}>
         {prefs.files ? (
           <FilesShelf
-            dir={dir}
+            key={effectiveDir}
+            dir={effectiveDir}
             readOnly={settings?.readOnly ?? ""}
             width={filesWidth}
             onResize={(w) => update((p) => ({ ...p, files_width: w }))}
             showHidden={prefs.show_hidden}
             onToggleHidden={() => update((p) => ({ ...p, show_hidden: !p.show_hidden }))}
             onCommit={() => setModal({ kind: "commit" })}
-            onTerminal={(folder) => void newTerminal(dir, folder).catch((e: unknown) => snack(message(e), { error: true }))}
+            onTerminal={(folder) => void newTerminal(effectiveDir, folder).catch((e: unknown) => snack(message(e), { error: true }))}
             active={editor.active}
             refresh={touched}
             poll={tick}
@@ -394,7 +409,7 @@ export function Workspace({
         ) : (
           <nav className="files-rail" aria-label={t("desktop.files.title")}>
             <IconButton icon={mdiFileTreeOutline} label={t("desktop.files.show")} onClick={() => update((p) => ({ ...p, files: true }))} />
-            <IconButton icon={mdiMagnify} label={t("desktop.files.go_to")} onClick={() => goToFile({ dir })} />
+            <IconButton icon={mdiMagnify} label={t("desktop.files.go_to")} onClick={() => goToFile({ dir: effectiveDir })} />
           </nav>
         )}
         {/* With no file open, the chat takes the middle (center stage). */}
@@ -416,7 +431,7 @@ export function Workspace({
               onResize={(w) => update((p) => ({ ...p, chat_width: Math.max(320, w - pinnedWidth) }))}
             />
           )}
-          <FileLinksProvider dir={dir} refresh={touched + tick} externalRoots={externalRoots}>
+          <FileLinksProvider dir={effectiveDir} refresh={touched + tick} externalRoots={externalRoots}>
             <Conversation
               dir={dir}
               name={name}
@@ -427,19 +442,20 @@ export function Workspace({
               onReviewProject={() => setReviewing(true)}
               onSettingsChanged={refreshSettings}
               onOpenView={showView}
+              onActiveSessionChange={setActiveSession}
               expand={editor.tabs.length > 0 ? { expanded: chatWide, toggle: () => toggleWide("chat") } : undefined}
             />
           </FileLinksProvider>
         </aside>
       </div>
       {visible && drawer?.kind === "history" && (
-        <HistoryDrawer key={`${drawer.path}#${drawer.folder}`} dir={dir} path={drawer.path} folder={drawer.folder} onClose={() => setDrawer(null)} onRestored={() => setTouched((n) => n + 1)} />
+        <HistoryDrawer key={`${effectiveDir}#${drawer.path}#${drawer.folder}`} dir={effectiveDir} path={drawer.path} folder={drawer.folder} onClose={() => setDrawer(null)} onRestored={() => setTouched((n) => n + 1)} />
       )}
-      {visible && modal?.kind === "commit" && <CommitDialog dir={dir} onClose={() => setModal(null)} onCommitted={() => setTouched((n) => n + 1)} />}
+      {visible && modal?.kind === "commit" && <CommitDialog dir={effectiveDir} onClose={() => setModal(null)} onCommitted={() => setTouched((n) => n + 1)} />}
       {visible && drawer?.kind === "pictures" && <PicturesDrawer key={drawer.n} dir={dir} start={drawer.start} onClose={() => setDrawer(null)} />}
-      <TerminalDrawer dir={dir} visible={visible} onOpenFile={open} />
+      <TerminalDrawer dir={effectiveDir} visible={visible} onOpenFile={open} />
       {visible && drawer?.kind === "processes" && <ProcessesDrawer key={`${drawer.processIn ?? ""}#${drawer.process ?? ""}`} dir={dir} expand={drawer.process} expandIn={drawer.processIn} onClose={() => setDrawer(null)} />}
-      {visible && drawer?.kind === "changes" && <ChangesDrawer key={drawer.source} dir={dir} initial={drawer.source} onClose={() => setDrawer(null)} />}
+      {visible && drawer?.kind === "changes" && <ChangesDrawer key={`${effectiveDir}#${drawer.source}`} dir={effectiveDir} initial={drawer.source} onClose={() => setDrawer(null)} />}
       {visible && studio && <StudioDrawer key={studio.kind === "workflows" ? studio.kind : `${studio.kind}-${studio.intent?.n ?? 0}`} dir={dir} initial={studio} onClose={() => setStudio(null)} onWorkers={seeWorkers} closeRequest={studioClose} ask={studioAsk} onKind={setStudioKind} />}
       {reviewing && visible && <ProjectDialog dir={dir} onClose={() => setReviewing(false)} onDecided={refreshSettings} />}
     </section>

@@ -28,6 +28,7 @@ export function ConversationStream({
   turnStart,
   dir,
   sessionId,
+  sessionTitle,
   answers,
   stopShell,
   rewind,
@@ -38,6 +39,7 @@ export function ConversationStream({
   turnStart: number;
   dir: string;
   sessionId: string;
+  sessionTitle?: string;
   answers: Map<number, string>;
   stopShell: (id: string) => void;
   rewind: (index: number, mode: string, force?: boolean) => void;
@@ -71,7 +73,7 @@ export function ConversationStream({
         ) : g.entry.kind === "shell" ? (
           <ShellCard key={g.entry.id} entry={g.entry} onStop={stopShell} />
         ) : (
-          <EntryView key={g.at} entry={g.entry} turn={answers.get(g.at)} running={running} onRewind={rewind} onEdit={setDraft} />
+          <EntryView key={g.at} entry={g.entry} turn={answers.get(g.at)} dir={dir} turnTitle={sessionTitle} running={running} onRewind={rewind} onEdit={setDraft} />
         ),
       )}
     </>

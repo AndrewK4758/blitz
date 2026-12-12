@@ -16,6 +16,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -46,6 +47,7 @@ type liveEval struct {
 type evalRuns struct {
 	mu   sync.Mutex
 	list []*liveEval
+	wg   workGroup
 }
 
 // snapshot is the run as it stands, its results copied.
@@ -102,14 +104,25 @@ func (s *Server) startEval(ctx context.Context, w *workspace, name string, cases
 	s.evals.mu.Lock()
 	s.evals.list = append(s.evals.list, l)
 	s.evals.mu.Unlock()
-	s.mu.Unlock()
-
 	started := make(chan error, 1)
-	go func() {
-		defer close(l.done)
-		defer cancel()
+	s.evals.wg.Go("eval-run:"+name, func() {
 		var once sync.Once
-		run, err := w.RunEval(runCtx, name, api.EvalOptions{
+		var err error
+		completed := false
+		defer func() {
+			if !completed {
+				err = errors.New("eval run failed unexpectedly")
+			}
+			once.Do(func() { started <- err })
+			s.evals.mu.Lock()
+			s.evals.list = slices.DeleteFunc(s.evals.list, func(x *liveEval) bool { return x == l })
+			s.evals.mu.Unlock()
+			l.update(func(*api.EvalRun) { l.ended = true })
+			cancel()
+			close(l.done)
+		}()
+		var run api.EvalRun
+		run, err = w.RunEval(runCtx, name, api.EvalOptions{
 			Cases: cases,
 			OnStart: func(run api.EvalRun) {
 				l.update(func(r *api.EvalRun) { l.begun, *r = run, run })
@@ -119,15 +132,13 @@ func (s *Server) startEval(ctx context.Context, w *workspace, name string, cases
 				l.update(func(r *api.EvalRun) { r.Results = append(r.Results, x) })
 			},
 		})
+		completed = true
 		once.Do(func() { started <- err }) // it never started
 		if err == nil {
 			l.update(func(r *api.EvalRun) { *r = run })
 		}
-		s.evals.mu.Lock()
-		s.evals.list = slices.DeleteFunc(s.evals.list, func(x *liveEval) bool { return x == l })
-		s.evals.mu.Unlock()
-		l.update(func(*api.EvalRun) { l.ended = true })
-	}()
+	})
+	s.mu.Unlock()
 	if err := <-started; err != nil {
 		<-l.done
 		return nil, err
@@ -173,9 +184,7 @@ func (s *Server) stopEvals() {
 	for _, l := range list {
 		l.cancel()
 	}
-	for _, l := range list {
-		<-l.done
-	}
+	s.evals.wg.Wait()
 }
 
 // follow sends l's events until the run ends or ctx is done (the run

@@ -21,6 +21,10 @@ Depends on: 001-overview.md, 002-monorepo-toolchain.md, 003-security-sandboxing.
 - `SRV-03`: The service must include an approval broker that routes approval requests to the currently active front end or desktop notification.
 - `SRV-04`: Scheduled background workers configured via `WORKER.md` must execute tasks autonomously within sandboxed boundaries.
 - `SRV-05`: The service must support OS login item management via `blitz service install` (systemd user unit on Linux, launchd agent on macOS).
+- `SRV-06`: **Worktree Session Orchestration**: The daemon must manage worktree-backed sessions linked to their parent repository root while isolating each worktree's filesystem lock, checkpoints, and concurrent turns.
+- `SRV-07`: **PR Watch Poller**: The daemon must run a periodic PR check/review poller (`2m` interval) that triggers a turn in the watching session when CI fails or new review comments arrive.
+- `SRV-08`: **Daemon MCP Endpoint & Thread CLI**: The daemon must expose an authenticated `/mcp` HTTP endpoint on `blitzd` and support `blitz thread start|send --wait|show|list` CLI subcommands for external orchestrators.
+- `SRV-09`: **Plugin Management & Sandboxed Micro-CLI Execution**: The daemon must expose `ConfigService` RPCs for global plugin install, enable/disable, update, remove, marketplace management, global hash-pinned trust, and per-plugin `review_writes`/`allow_agent_tools` preferences, plus `WorkspaceService` RPCs for running trusted plugin micro-CLIs in `ScriptBox` with `wsCopy` diff staging and workspace reload.
 
 ## Done when
 `blitzd` starts as a background service, accepts client connections over Connect RPC, maintains session state during client restarts, and runs scheduled workers accurately.

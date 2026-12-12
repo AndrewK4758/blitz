@@ -96,13 +96,13 @@ func (w *Workspace) openRegistries(cfg *config.Config, dir string, extStates []c
 		w.agents.SwitchOff(off)
 		w.skills.SwitchOff(off)
 	}
-	w.baseSkillPaths = slices.Clone(cfg.Skills.Paths)
+	w.pluginState.baseSkillPaths = slices.Clone(cfg.Skills.Paths)
 	w.skills.Lock(cfg.Org.ItemDir(config.OrgRequired, "skills"))
 	w.skills.SetVersions(w.skillVersions)
 	w.skills.SetBlocked(blockedFn)
 	w.skills.SetExternalOrigins(externalSkillOrigins(extStates))
 	if cfg.Skills.Enabled {
-		if err := w.skills.DiscoverExternal(skillSearchDirs(cfg, w.baseSkillPaths, nil, extStates)); err != nil {
+		if err := w.skills.DiscoverExternal(skillSearchDirs(cfg, w.pluginState.baseSkillPaths, nil, extStates)); err != nil {
 			warn(err.Error())
 		}
 		for _, p := range cfg.Skills.Policy.Problems() {
@@ -179,28 +179,103 @@ func (w *Workspace) LoadAttachments(paths []string, prompt string, warn func(str
 	return out, nil
 }
 
+// pluginLoadState records the pre-plugin baseline and the paths/servers added
+// by the last plugin load so ReloadPlugins can cleanly swap plugin
+// contributions without restarting blitzd.
+type pluginLoadState struct {
+	baseSkillPaths  []string
+	baseAgentDirs   []string
+	baseCommandDirs []config.PluginDir
+	baseHooks       config.HooksConfig
+	skillDirs       []string
+	agentDirs       []string
+	mcpNames        []string
+}
+
+func mcpServerNames(servers []config.MCPServerConfig) []string {
+	if len(servers) == 0 {
+		return nil
+	}
+	names := make([]string, len(servers))
+	for i, s := range servers {
+		names[i] = s.Name
+	}
+	return names
+}
+
 // loadPlugins adds the enabled plugins (after the project settings, which
 // may enable or disable some): their agents and skills now, their hooks,
 // MCP servers and commands through cfg.
+// Implements: PLG-48, PLG-52
 func (w *Workspace) loadPlugins(cfg *config.Config, ws *tools.Workspace, warn func(string)) {
+	w.pluginState = pluginLoadState{
+		baseSkillPaths:  slices.Clone(cfg.Skills.Paths),
+		baseAgentDirs:   slices.Clone(cfg.PluginAgentDirs),
+		baseCommandDirs: slices.Clone(cfg.PluginCommandDirs),
+		baseHooks:       cfg.Hooks.Map(slices.Clone),
+	}
 	skillPaths := len(cfg.Skills.Paths)
-	var problems []string
-	w.plugins, problems = plugins.Apply(cfg, plugins.Default())
+	agentDirs := len(cfg.PluginAgentDirs)
+	mcpCount := len(cfg.MCP.Servers)
+	dir := settingsDir(cfg)
+	if dir != "" {
+		w.pluginStore = &plugins.Store{Dir: filepath.Join(dir, "plugins")}
+	} else {
+		w.pluginStore = plugins.Default()
+	}
+	w.pluginTrust = config.OpenPluginTrust(dir)
+	loaded, problems := plugins.Apply(cfg, w.pluginStore)
+	w.pluginsMu.Lock()
+	w.plugins = loaded
+	w.pluginsMu.Unlock()
+	w.pluginState.skillDirs = slices.Clone(cfg.Skills.Paths[skillPaths:])
+	w.pluginState.agentDirs = slices.Clone(cfg.PluginAgentDirs[agentDirs:])
+	w.pluginState.mcpNames = mcpServerNames(cfg.MCP.Servers[mcpCount:])
 	for _, p := range problems {
 		warn(p)
 	}
-	w.pluginSkillDirs = slices.Clone(cfg.Skills.Paths[skillPaths:])
 	extStates := w.externalDirStatesFrom(cfg, ws)
 	if len(cfg.PluginAgentDirs) > 0 {
 		if err := w.agents.SetExternalDirs(agentSearchDirs(cfg, extStates)...); err != nil {
 			warn(err.Error())
 		}
 	}
-	if cfg.Skills.Enabled && len(w.pluginSkillDirs) > 0 {
-		if err := w.skills.SetDirs(skillSearchDirs(cfg, w.baseSkillPaths, w.pluginSkillDirs, extStates)); err != nil {
+	if cfg.Skills.Enabled && len(w.pluginState.skillDirs) > 0 {
+		if err := w.skills.SetDirs(skillSearchDirs(cfg, w.pluginState.baseSkillPaths, w.pluginState.skillDirs, extStates)); err != nil {
 			warn(err.Error())
 		}
 	}
+}
+
+// setupPluginCLI wires the sandboxed micro-CLI runner and opt-in agent tool
+// provider onto the workspace and its tool registry (PLG-50..PLG-54).
+// Implements: PLG-50, PLG-51, PLG-53, PLG-54
+func (w *Workspace) setupPluginCLI(cfg *config.Config, box tools.ScriptBox) {
+	var envs *tools.PyEnvs
+	dir := settingsDir(cfg)
+	if ss := w.tools.SkillScripts(); ss != nil {
+		envs = ss.Envs()
+	} else {
+		envDir := ""
+		if dir != "" {
+			envDir = filepath.Join(dir, "envs")
+		}
+		envs = tools.NewPyEnvs(envDir, cfg.Skills.Policy.Packages)
+	}
+	binCache := ""
+	if dir != "" {
+		binCache = filepath.Join(dir, "plugin-bins")
+	}
+	w.pluginCLI = tools.NewPluginCLI(tools.PluginCLIConfig{
+		Workspace:   w.tools.Workspace(),
+		Hooks:       w.tools.Hooks(),
+		Envs:        envs,
+		BoxCfg:      tools.ScriptBoxConfig{Mode: cfg.Skills.Policy.Sandbox, Blocked: w.tools.Workspace().Blocked()},
+		Box:         box,
+		BinCacheDir: binCache,
+		Redactor:    SecretRedactor(cfg),
+	})
+	w.tools.SetPluginCLI(w.pluginCLI, w)
 }
 
 // instructions are the extra system instructions: project memory plus, for
@@ -221,6 +296,7 @@ func (w *Workspace) instructionsWith(mem memory.Loaded) string {
 	}
 	s += w.styleText()
 	s += harnessFolders(w.Dir())
+	s += w.pluginInstructions()
 	if states := w.contextExternalDirs(); len(states) > 0 {
 		if block := config.FormatExternalDirsSummary(states, w.externalCapabilitiesSummary(states, mem)); block != "" {
 			s += "\n\n" + block

@@ -269,3 +269,39 @@ func TestCommandPolicyFollowsTheShell(t *testing.T) {
 	assert.True(t, d.MustAsk)
 	assert.Contains(t, d.Reason, "cmd's syntax isn't checked")
 }
+
+// Implements: DESK-07, SRV-06
+func TestRegistryRunSandboxed(t *testing.T) {
+	dir := t.TempDir()
+	r := &Registry{exec: &ExecEnv{Dir: dir}}
+
+	out, err := r.RunSandboxed(context.Background(), "", "   ")
+	require.NoError(t, err)
+	assert.Empty(t, out)
+
+	out, err = r.RunSandboxed(context.Background(), dir, "echo hello-sandbox")
+	require.NoError(t, err)
+	assert.Equal(t, "hello-sandbox", strings.TrimSpace(out))
+
+	out, err = r.RunSandboxed(context.Background(), dir, "echo boom >&2; exit 2")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "boom")
+	assert.Contains(t, out, "boom")
+
+	out, err = r.RunSandboxed(context.Background(), dir, "exit 3")
+	require.Error(t, err)
+	assert.Empty(t, out)
+
+	// Sandbox prep failure propagates cleanly.
+	wasWrap, wasPrep := platformSandbox, platformPrepare
+	t.Cleanup(func() { platformSandbox, platformPrepare = wasWrap, wasPrep })
+	platformSandbox = func(OSSandboxSpec) (sandboxWrapper, error) { return prefixWrapper(), nil }
+	platformPrepare = func(OSSandboxSpec) func(*exec.Cmd) (func(), error) {
+		return func(*exec.Cmd) (func(), error) { return nil, errors.New("prep-fail") }
+	}
+	osb, err := NewOSSandbox(OSSandboxSpec{Mode: SandboxRequired})
+	require.NoError(t, err)
+	rFail := &Registry{exec: &ExecEnv{Dir: dir, Sandbox: osb}}
+	_, err = rFail.RunSandboxed(context.Background(), dir, "echo hi")
+	assert.ErrorContains(t, err, "prep-fail")
+}

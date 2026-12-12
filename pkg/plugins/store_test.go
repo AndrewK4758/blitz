@@ -456,3 +456,141 @@ func TestStoreWriteFile(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, entries, 1, "no temporary file left")
 }
+
+// Per-plugin global preferences default safely, persist in installed.toml, and
+// survive plugin updates/reinstalls.
+// Implements: PLG-52
+func TestStorePreferences(t *testing.T) {
+	store := &Store{Dir: t.TempDir()}
+	src := sample(t)
+	st, err := Fetch(context.Background(), src)
+	require.NoError(t, err)
+	i, err := store.Install(st)
+	require.NoError(t, err)
+
+	// Defaults: ReviewWrites is unset (enabled == true), AllowAgentTools is false.
+	assert.Nil(t, i.ReviewWrites)
+	assert.True(t, i.ReviewWritesEnabled())
+	assert.False(t, i.AllowAgentTools)
+
+	// Toggle review_writes = false and allow_agent_tools = true, verify persistence.
+	off, on := false, true
+	updated, err := store.SetPreferences("lint-kit", &off, &on)
+	require.NoError(t, err)
+	require.NotNil(t, updated.ReviewWrites)
+	assert.False(t, updated.ReviewWritesEnabled())
+	assert.True(t, updated.AllowAgentTools)
+
+	reloaded, err := store.Get("lint-kit")
+	require.NoError(t, err)
+	require.NotNil(t, reloaded.ReviewWrites)
+	assert.False(t, reloaded.ReviewWritesEnabled())
+	assert.True(t, reloaded.AllowAgentTools)
+
+	// Partial update: nil leaves the other field intact.
+	updated, err = store.SetPreferences("lint-kit", &on, nil)
+	require.NoError(t, err)
+	assert.True(t, updated.ReviewWritesEnabled())
+	assert.True(t, updated.AllowAgentTools)
+
+	updated, err = store.SetPreferences("lint-kit", &off, nil)
+	require.NoError(t, err)
+	assert.False(t, updated.ReviewWritesEnabled())
+	assert.True(t, updated.AllowAgentTools)
+
+	// Reinstall / version bump preserves ReviewWrites and AllowAgentTools.
+	files(t, src, map[string]string{"plugin.toml": "name = \"lint-kit\"\nversion = \"2.0.0\"\n"})
+	st2, err := Fetch(context.Background(), src)
+	require.NoError(t, err)
+	i2, err := store.Install(st2)
+	require.NoError(t, err)
+	assert.Equal(t, "2.0.0", i2.Version)
+	require.NotNil(t, i2.ReviewWrites)
+	assert.False(t, i2.ReviewWritesEnabled())
+	assert.True(t, i2.AllowAgentTools)
+
+	reloaded2, err := store.Get("lint-kit")
+	require.NoError(t, err)
+	assert.False(t, reloaded2.ReviewWritesEnabled())
+	assert.True(t, reloaded2.AllowAgentTools)
+
+	// Errors: missing plugin and corrupt index.
+	_, err = store.SetPreferences("missing", &off, &on)
+	assert.ErrorIs(t, err, ErrNotInstalled)
+
+	badStore := &Store{Dir: files(t, t.TempDir(), map[string]string{indexFile: "not = = toml"})}
+	_, err = badStore.SetPreferences("lint-kit", &off, &on)
+	assert.ErrorContains(t, err, indexFile)
+}
+
+func TestStoreUncoveredBranches(t *testing.T) {
+	t.Run("unzip root manifest", func(t *testing.T) {
+		tmp := t.TempDir()
+		zipPath := filepath.Join(tmp, "root-manifest.zip")
+		f, err := os.Create(zipPath)
+		require.NoError(t, err)
+		zw := zip.NewWriter(f)
+		w, err := zw.Create(Manifest)
+		require.NoError(t, err)
+		_, err = w.Write([]byte("name = \"root-zip\"\nversion = \"1.0.0\"\n"))
+		require.NoError(t, err)
+		require.NoError(t, zw.Close())
+		require.NoError(t, f.Close())
+
+		dir, err := unzip(zipPath, filepath.Join(tmp, "out"))
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(tmp, "out"), dir)
+	})
+
+	t.Run("download too many redirects and invalid url", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/next", http.StatusFound)
+		}))
+		defer srv.Close()
+
+		err := download(context.Background(), srv.URL, filepath.Join(t.TempDir(), "out.zip"))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "stopped after 10 redirects")
+
+		err = download(context.Background(), "http://\x7f", filepath.Join(t.TempDir(), "out2.zip"))
+		require.Error(t, err)
+	})
+
+	t.Run("writeFile mkdir and createtemp errors", func(t *testing.T) {
+		fileAsDir := filepath.Join(t.TempDir(), "not-a-dir")
+		require.NoError(t, os.WriteFile(fileAsDir, []byte("x"), 0o600))
+		s1 := &Store{Dir: fileAsDir}
+		err := s1.writeFile("test.toml", func(w io.Writer) error { return nil })
+		require.Error(t, err)
+
+		if os.Geteuid() != 0 {
+			roDir := t.TempDir()
+			require.NoError(t, os.Chmod(roDir, 0o500))
+			t.Cleanup(func() { _ = os.Chmod(roDir, 0o700) })
+			s2 := &Store{Dir: roDir}
+			err = s2.writeFile("test.toml", func(w io.Writer) error { return nil })
+			require.Error(t, err)
+		}
+	})
+
+	t.Run("SetPreferences save error on read-only store", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root bypasses chmod")
+		}
+		store := &Store{Dir: t.TempDir()}
+		src := files(t, t.TempDir(), map[string]string{
+			"plugin.toml": "name = \"ro-kit\"\nversion = \"1.0.0\"\n",
+		})
+		st, err := Fetch(context.Background(), src)
+		require.NoError(t, err)
+		_, err = store.Install(st)
+		require.NoError(t, err)
+
+		require.NoError(t, os.Chmod(store.Dir, 0o500))
+		t.Cleanup(func() { _ = os.Chmod(store.Dir, 0o700) })
+
+		on := true
+		_, err = store.SetPreferences("ro-kit", &on, nil)
+		require.Error(t, err)
+	})
+}

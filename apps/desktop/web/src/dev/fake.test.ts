@@ -140,4 +140,46 @@ describe("the fake service", () => {
     await workspaces.removeExternalDir({ workspace: ws, path: rwRoot });
     expect((await files.findFiles({ workspace: ws, query: "note" })).paths).not.toContain(rwFile);
   });
+
+  // Implements: DESK-12, DSK-126, DSK-127, DSK-128, PLG-55
+  it("handles ConfigService and WorkspaceService plugin RPCs in the fake service", async () => {
+    const listed = await config.listInstalledPlugins({});
+    expect(listed.plugins.some((p) => p.name === "harness-kit")).toBe(true);
+    expect(listed.marketplaces.some((m) => m.name === "official")).toBe(true);
+
+    // Two-phase install preview and confirm.
+    const preview = await config.installPlugin({ source: "demo-kit@official", confirm: false, expectedHash: "" });
+    expect(preview.needsConfirm).toBe(true);
+    expect(preview.review?.name).toBe("demo-kit");
+    const installed = await config.installPlugin({ source: "demo-kit@official", confirm: true, expectedHash: preview.review!.hash });
+    expect(installed.plugin?.name).toBe("demo-kit");
+
+    // Trust flow and preferences gating.
+    await expect(config.setPluginPreferences({ name: "demo-kit", allowAgentTools: true })).rejects.toThrow("trusted");
+    const rev = await config.getPluginReview({ name: "demo-kit", workspace: "" });
+    await config.trustPlugin({ name: "demo-kit", hash: rev.review!.hash, workspace: "" });
+    const prefs = await config.setPluginPreferences({ name: "demo-kit", allowAgentTools: true, reviewWrites: false });
+    expect(prefs.plugin?.allowAgentTools).toBe(true);
+    expect(prefs.plugin?.reviewWrites).toBe(false);
+    await config.revokePluginTrust({ name: "demo-kit", workspace: "" });
+    await config.setPluginEnabled({ name: "demo-kit", enabled: false });
+    await config.removePlugin({ name: "demo-kit" });
+
+    // Workspace execution: untrusted plugin requests trust; trusted plugin stages diff then applies.
+    const wsPlugins = await workspaces.listWorkspacePlugins({ workspace: "/w" });
+    expect(wsPlugins.plugins.some((p) => p.name === "harness-kit")).toBe(true);
+    const needTrust = await workspaces.runPluginCommand({ workspace: "/w", plugin: "go-scaffold", command: "service", args: ["billing"] });
+    expect(needTrust.needsTrust).toBe(true);
+    const staged = await workspaces.runPluginCommand({ workspace: "/w", plugin: "harness-kit", command: "init", args: [] });
+    expect(staged.staged).toBe(true);
+    expect(staged.applyToken).toBeTruthy();
+    const applied = await workspaces.applyPluginChanges({ workspace: "/w", applyToken: staged.applyToken, confirm: true });
+    expect(applied.applied).toBe(true);
+    expect(applied.reloadedSummary).toBeTruthy();
+
+    // Marketplace add & remove.
+    const addedMarket = await config.addPluginMarketplace({ url: "https://team.example.com/marketplace.toml" });
+    expect(addedMarket.marketplace?.name).toBe("team");
+    await config.removePluginMarketplace({ name: "team" });
+  });
 });

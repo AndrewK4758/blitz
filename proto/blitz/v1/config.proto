@@ -339,6 +339,48 @@ service ConfigService {
   // Approves or denies what a paused run asks for, with a note; the run
   // goes on (FAILED_PRECONDITION ANSWERED when it isn't waiting any more).
   rpc AnswerServiceRun(AnswerServiceRunRequest) returns (AnswerServiceRunResponse);
+
+  // Lists globally installed plugins, whether org policy disables personal
+  // plugins (PLG-48), and registered plugin marketplaces (SRV-09, PLG-55).
+  rpc ListInstalledPlugins(ListInstalledPluginsRequest) returns (ListInstalledPluginsResponse);
+  // Installs a plugin from a directory, .zip archive, HTTPS URL, git repo, or
+  // marketplace reference (SRV-09, PLG-55). When confirm=false, stages and
+  // inspects the plugin and returns needs_confirm=true with its PluginReview
+  // audit card; when confirm=true, installs into the store (verifying
+  // expected_hash if provided).
+  rpc InstallPlugin(InstallPluginRequest) returns (InstallPluginResponse);
+  // Updates all or named installed plugins from their recorded sources, or
+  // previews available updates when preview=true (SRV-09, PLG-55).
+  rpc UpdatePlugins(UpdatePluginsRequest) returns (UpdatePluginsResponse);
+  // Enables or disables an installed plugin globally (SRV-09, PLG-55;
+  // PLUGIN_NOT_FOUND).
+  rpc SetPluginEnabled(SetPluginEnabledRequest) returns (SetPluginEnabledResponse);
+  // Removes an installed plugin and forgets its global trust entry (SRV-09,
+  // PLG-55; PLUGIN_NOT_FOUND).
+  rpc RemovePlugin(RemovePluginRequest) returns (RemovePluginResponse);
+  // Updates per-plugin global preferences (review_writes, allow_agent_tools)
+  // in installed.toml (SRV-09, PLG-52..PLG-55; PLUGIN_NOT_FOUND).
+  rpc SetPluginPreferences(SetPluginPreferencesRequest) returns (SetPluginPreferencesResponse);
+  // Returns the full trust audit card for an installed (or workspace
+  // --plugin-dir) plugin, including live SHA-256 hash, trust state, and
+  // declared capabilities (SRV-09, PLG-52, PLG-55; PLUGIN_NOT_FOUND,
+  // PLUGIN_ORG_DISABLED).
+  rpc GetPluginReview(GetPluginReviewRequest) returns (GetPluginReviewResponse);
+  // Verifies the plugin's live SHA-256 hash matches hash and contains no
+  // symbolic links (PLG-45), then records global trust in plugin-trust.json
+  // (SRV-09, PLG-52, PLG-55; PLUGIN_NOT_FOUND, PLUGIN_HASH_MISMATCH,
+  // PLUGIN_ORG_DISABLED).
+  rpc TrustPlugin(TrustPluginRequest) returns (TrustPluginResponse);
+  // Removes global trust for a plugin from plugin-trust.json (SRV-09, PLG-52,
+  // PLG-55; PLUGIN_NOT_FOUND, PLUGIN_ORG_DISABLED).
+  rpc RevokePluginTrust(RevokePluginTrustRequest) returns (RevokePluginTrustResponse);
+  // Lists configured plugin marketplaces (SRV-09, PLG-31, PLG-55).
+  rpc ListPluginMarketplaces(ListPluginMarketplacesRequest) returns (ListPluginMarketplacesResponse);
+  // Fetches and remembers a plugin marketplace index (SRV-09, PLG-31, PLG-55).
+  rpc AddPluginMarketplace(AddPluginMarketplaceRequest) returns (AddPluginMarketplaceResponse);
+  // Forgets a plugin marketplace by name (SRV-09, PLG-31, PLG-55;
+  // PLUGIN_NOT_FOUND).
+  rpc RemovePluginMarketplace(RemovePluginMarketplaceRequest) returns (RemovePluginMarketplaceResponse);
 }
 
 // Request message for ConfigService.GetInterfaceLanguage.
@@ -2301,3 +2343,186 @@ message CopyOrgItemResponse {
   // The files written, in the workspace.
   repeated string paths = 1;
 }
+
+// A plugin installed in ~/.blitz/plugins (spec_033_plugins PLG-11, PLG-50..PLG-55).
+message InstalledPlugin {
+  string name = 1;
+  string version = 2;
+  string description = 3;
+  string author = 4;
+  string homepage = 5;
+  string source = 6;
+  string dir = 7;
+  string hash = 8;
+  bool enabled = 9;
+  google.protobuf.Timestamp installed = 10;
+  bool trusted = 11;
+  bool hash_changed = 12;
+  bool has_symlink = 13;
+  bool review_writes = 14;
+  bool allow_agent_tools = 15;
+  bool runs_code = 16;
+  repeated string skills = 17;
+  repeated string commands = 18;
+  repeated string agents = 19;
+  repeated string hooks = 20;
+  repeated string mcp_servers = 21;
+  repeated string summary = 22;
+  PluginCLI cli = 23;
+  // Non-empty when the installed plugin's manifest or files could not be read.
+  string problem = 24;
+}
+
+// A plugin entry offered by a marketplace index (PLG-30).
+message PluginMarketplaceEntry {
+  string name = 1;
+  string version = 2;
+  string description = 3;
+  string source = 4;
+  string hash = 5;
+}
+
+// A configured plugin marketplace (PLG-31).
+message PluginMarketplace {
+  string name = 1;
+  string url = 2;
+  repeated PluginMarketplaceEntry plugins = 3;
+}
+
+// Request message for ConfigService.ListInstalledPlugins.
+message ListInstalledPluginsRequest {}
+
+// Response message for ConfigService.ListInstalledPlugins.
+message ListInstalledPluginsResponse {
+  repeated InstalledPlugin plugins = 1;
+  bool org_plugins_off = 2;
+  repeated PluginMarketplace marketplaces = 3;
+}
+
+// Request message for ConfigService.InstallPlugin.
+message InstallPluginRequest {
+  // Directory path, .zip archive, HTTPS URL, git repo, or name[@marketplace].
+  string source = 1;
+  // False previews the plugin and returns needs_confirm=true + review;
+  // true installs into the global plugin store.
+  bool confirm = 2;
+  // Optional SHA-256 hash from the preview step; verified before installing.
+  string expected_hash = 3;
+}
+
+// Response message for ConfigService.InstallPlugin.
+message InstallPluginResponse {
+  bool needs_confirm = 1;
+  PluginReview review = 2;
+  InstalledPlugin plugin = 3;
+  bool org_plugins_off = 4;
+}
+
+// Request message for ConfigService.UpdatePlugins.
+message UpdatePluginsRequest {
+  // Plugin names to update; empty updates every installed plugin.
+  repeated string names = 1;
+  // When true, fetches and previews available updates without installing.
+  bool preview = 2;
+}
+
+// Response message for ConfigService.UpdatePlugins.
+message UpdatePluginsResponse {
+  repeated InstalledPlugin updated = 1;
+  repeated PluginReview available = 2;
+  repeated string up_to_date = 3;
+  repeated string problems = 4;
+}
+
+// Request message for ConfigService.SetPluginEnabled.
+message SetPluginEnabledRequest {
+  string name = 1;
+  bool enabled = 2;
+}
+
+// Response message for ConfigService.SetPluginEnabled.
+message SetPluginEnabledResponse {
+  InstalledPlugin plugin = 1;
+}
+
+// Request message for ConfigService.RemovePlugin.
+message RemovePluginRequest {
+  string name = 1;
+}
+
+// Response message for ConfigService.RemovePlugin.
+message RemovePluginResponse {}
+
+// Request message for ConfigService.SetPluginPreferences.
+message SetPluginPreferencesRequest {
+  string name = 1;
+  optional bool review_writes = 2;
+  optional bool allow_agent_tools = 3;
+}
+
+// Response message for ConfigService.SetPluginPreferences.
+message SetPluginPreferencesResponse {
+  InstalledPlugin plugin = 1;
+}
+
+// Request message for ConfigService.GetPluginReview.
+message GetPluginReviewRequest {
+  string name = 1;
+  // Optional workspace directory to resolve --plugin-dir plugins not in the global store.
+  string workspace = 2;
+}
+
+// Response message for ConfigService.GetPluginReview.
+message GetPluginReviewResponse {
+  PluginReview review = 1;
+}
+
+// Request message for ConfigService.TrustPlugin.
+message TrustPluginRequest {
+  string name = 1;
+  // Live SHA-256 hash from GetPluginReview; must match the directory's current hash.
+  string hash = 2;
+  // Optional workspace directory to resolve --plugin-dir plugins not in the global store.
+  string workspace = 3;
+}
+
+// Response message for ConfigService.TrustPlugin.
+message TrustPluginResponse {
+  PluginReview review = 1;
+}
+
+// Request message for ConfigService.RevokePluginTrust.
+message RevokePluginTrustRequest {
+  string name = 1;
+  // Optional workspace directory to resolve --plugin-dir plugins not in the global store.
+  string workspace = 2;
+}
+
+// Response message for ConfigService.RevokePluginTrust.
+message RevokePluginTrustResponse {}
+
+// Request message for ConfigService.ListPluginMarketplaces.
+message ListPluginMarketplacesRequest {}
+
+// Response message for ConfigService.ListPluginMarketplaces.
+message ListPluginMarketplacesResponse {
+  repeated PluginMarketplace marketplaces = 1;
+}
+
+// Request message for ConfigService.AddPluginMarketplace.
+message AddPluginMarketplaceRequest {
+  string url = 1;
+}
+
+// Response message for ConfigService.AddPluginMarketplace.
+message AddPluginMarketplaceResponse {
+  PluginMarketplace marketplace = 1;
+}
+
+// Request message for ConfigService.RemovePluginMarketplace.
+message RemovePluginMarketplaceRequest {
+  string name = 1;
+}
+
+// Response message for ConfigService.RemovePluginMarketplace.
+message RemovePluginMarketplaceResponse {}

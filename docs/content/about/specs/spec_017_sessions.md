@@ -12,7 +12,7 @@ weight: 17
 | Source | `pkg/engine/session/{session,snapshot,adkstore,search}.go`; `pkg/engine/sessions.go` |
 | Tests | `pkg/engine/session/*_test.go`, `pkg/engine/sessions_test.go`, `apps/cli/internal/tui/snapshot_test.go`, `rename_test.go` |
 | Depends on | [spec_002_config](spec_002_config.md) |
-| Used by | [spec_016_engine](spec_016_engine.md), [spec_018_workspace](spec_018_workspace.md) |
+| Used by | [spec_016_engine](spec_016_engine.md), [spec_018_workspace](spec_018_workspace.md), [spec_024_desktop](spec_024_desktop.md) |
 
 ## 1. Purpose
 
@@ -29,7 +29,7 @@ A session is one conversation. Two stores persist it, both owner-only under `ses
 
 - **SES-10** Per session: `<id>.meta.json` (metadata, rewritten atomically via temp + rename) and `<id>.jsonl` (messages appended, so adding a message costs O(message)). A torn last line (crash mid-append) is skipped. Legacy single-file sessions are still read.
 - **SES-10a** *2026-11-05 (scan N26-engine-sub-2#8).* After a torn last line, the next message, event or sub-agent record starts a line of its own (spec_023 WK-44a), so it isn't skipped with the torn one.
-- **SES-11** Metadata: `id, title, agent, created_at, updated_at, message_count, workspace, last_turn{traceparent,index}, name (snapshot), from`. Messages: `role (user|model|tool), content, timestamp`.
+- **SES-11** Metadata: `id, title, agent, created_at, updated_at, message_count, workspace, last_turn{traceparent,index}, name (snapshot), from`, and metadata extensions: `worktree` (short name), `worktree_path` (canonical path `<repo>/.blitz/worktrees/<name>`), `worktree_branch` (`blitz/<name>`), `pinned` (bool), `lifecycle` (`""` active, `"snoozed"`, `"settled"`), `snooze_until` (timestamp), `pr_number` (int), and `watch_pr` (bool). Messages: `role (user|model|tool), content, timestamp`.
 - **SES-12** Title: a new session is named after its first user prompt — first non-empty line, whitespace collapsed, max 60 runes ending "…". `/rename <name>` sets it (empty refused). Titles show in `/session list` and the terminal window title.
 - **SES-13** `List` returns metadata sorted by update time, newest first, without reading message bodies.
 - **SES-13a** *2026-11-05 (scan N26-engine-sub-2#16: a session whose `.meta.json` didn't parse vanished from the history and `--continue`, its transcript intact, without a word).* Metadata that doesn't parse is rebuilt from the transcript (times, message count, title from the first prompt; its name, usage and last turn are lost), with a warning in the log, and written whole again with the next message; with no transcript the session is still left out, as before.
@@ -87,3 +87,13 @@ A session is one conversation. Two stores persist it, both owner-only under `ses
 ## 8. Commands
 
 `/session list [--all]`, `/session new`, `/session load <id|name>`, `/resume <id|name>`, `/session save <name> [--force]`, `/rename <name>`. On exit the REPL prints `blitz --resume=<id>` for the session. Usage totals are not persisted with the session ([spec_016_engine](spec_016_engine.md) ENG-82).
+
+## 9. Worktree sessions, lifecycle, and PR watch
+
+- **SES-60** **Worktree-backed sessions** (DESK-07, SRV-06): A session can be bound to an isolated git worktree (`worktree`, `worktree_path`, `worktree_branch` in metadata and `SessionRecord`). Worktree sessions execute in `<repo>/.blitz/worktrees/<name>` on dedicated branch `blitz/<name>`. Storage listing for a parent repository workspace root (`ListWorkspace`) aggregates both main-checkout sessions and child worktree sessions whose `worktree_path` resides within `<repo>/.blitz/worktrees/*`.
+- **SES-61** **Worktree isolation and concurrency**: Each worktree directory is managed as an independent `*workspace` instance in the service daemon, holding its own filesystem lock, checkpoints, and watcher. Agent turns in a worktree session run concurrently with turns in the main checkout or other worktrees without mutex contention or checkpoint crosstalk.
+- **SES-62** **Lifecycle states** (DESK-10): A session tracks lifecycle metadata via `pinned` (boolean), `lifecycle` (`""` active, `"snoozed"`, `"settled"`), and `snooze_until` (timestamp). Pinned sessions stay prioritized in listings. Snoozed sessions remain dormant until `snooze_until` passes, or until woken early by a pending user approval, agent question, or external event.
+- **SES-63** **Settled sessions**: A session transitions to `settled` upon explicit user action or worktree settlement (`SettleWorktree`). Settled sessions preserve their full transcript, event log, sub-agent log, and usage ledger on disk for historical audit, but are deprioritized in sidebar groupings and omitted from default resume (`--continue`, `--resume latest`).
+- **SES-64** **Pull request metadata** (DESK-09, SRV-07): A session associated with a pull request records `pr_number` (integer GitHub PR/issue number) and `watch_pr` (boolean flag).
+- **SES-65** **PR watch poller**: When `watch_pr` is true, the daemon poller periodically checks the PR status (CI check failures, merge conflicts, new review comments). On detected changes, the daemon wakes the session if snoozed and schedules an automated turn carrying structured failure logs or review comments.
+

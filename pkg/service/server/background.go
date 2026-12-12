@@ -15,6 +15,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -49,6 +50,7 @@ type bgRun struct {
 	started               time.Time
 	cancel                context.CancelFunc
 	done                  chan struct{} // closed when it has ended
+	proc                  *threadProc   // entry in Server.threads (PR-02)
 
 	mu sync.Mutex
 	// w is the run's workspace while it runs; an ended run lets it go (it
@@ -72,10 +74,12 @@ type runs struct {
 	mu   sync.Mutex
 	next int
 	list []*bgRun // oldest first
+	wg   workGroup
 }
 
 // add records an event and wakes the watchers.
 func (r *bgRun) add(ev *pb.TurnEvent) {
+	r.proc.recordEvent(ev)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	switch k := ev.Kind.(type) {
@@ -132,16 +136,46 @@ func (r *bgRun) info(b *broker) *pb.BackgroundRun {
 	return m
 }
 
-// start runs t in a new session of w, in the background.
+type bgStartOpts struct {
+	sessionID string
+	worktree  string
+}
+
+// startRun runs t in a new session of w, in the background.
 func (s *Server) startRun(w *workspace, t api.Turn) (*bgRun, error) {
-	return s.startExec(w, t.Text, func(ctx context.Context, started func(string), on func(api.Event)) (api.TurnResult, error) {
+	return s.startExec(w, t.Text, bgStartOpts{}, func(ctx context.Context, started func(string), on func(api.Event)) (api.TurnResult, error) {
 		return w.RunDetached(ctx, t, started, on)
+	})
+}
+
+// startSessionRun runs t in an existing session of w, in the background
+// (Implements: SRV-08).
+func (s *Server) startSessionRun(w *workspace, sessionID string, t api.Turn) (*bgRun, error) {
+	return s.startExec(w, t.Text, bgStartOpts{sessionID: sessionID}, func(ctx context.Context, started func(string), on func(api.Event)) (api.TurnResult, error) {
+		started(sessionID)
+		return w.Run(ctx, sessionID, t, on)
+	})
+}
+
+// startWorktreeRun runs t in a new worktree-bound session of w, in the
+// background (Implements: DESK-07, SRV-06, SES-60, SES-61).
+func (s *Server) startWorktreeRun(w *workspace, t api.Turn, name, path, branch string) (*bgRun, error) {
+	return s.startExec(w, t.Text, bgStartOpts{worktree: cmp.Or(name, branch)}, func(ctx context.Context, started func(string), on func(api.Event)) (api.TurnResult, error) {
+		return w.RunDetachedWorktree(ctx, t, name, path, branch, started, on)
 	})
 }
 
 // startExec starts a background run of exec (a turn, or a workflow
 // resumed): labelled by its first line, its events kept for watchers.
-func (s *Server) startExec(w *workspace, label string, exec func(ctx context.Context, started func(string), on func(api.Event)) (api.TurnResult, error)) (*bgRun, error) {
+func (s *Server) startExec(w *workspace, label string, opts bgStartOpts, exec func(ctx context.Context, started func(string), on func(api.Event)) (api.TurnResult, error)) (*bgRun, error) {
+	var sid, title, wt string
+	var prNum int
+	if opts.sessionID != "" {
+		sid, title, wt, prNum = sessionMeta(w, opts.sessionID)
+	}
+	if opts.worktree != "" {
+		wt = opts.worktree
+	}
 	// Checked and added in one step: a run Close's stopRuns misses would
 	// never be cancelled.
 	s.mu.Lock()
@@ -151,54 +185,88 @@ func (s *Server) startExec(w *workspace, label string, exec func(ctx context.Con
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	first, _, _ := strings.Cut(strings.TrimSpace(label), "\n")
+	tp := s.threads.start(threadProcSpec{
+		workspace: w.Dir(),
+		sessionID: sid,
+		prompt:    label,
+		title:     title,
+		worktree:  wt,
+		prNumber:  prNum,
+		kind:      threadKindBackground,
+		cancel:    cancel,
+	})
 	s.runs.mu.Lock()
 	s.runs.next++
 	r := &bgRun{
 		id: fmt.Sprintf("bg-%d", s.runs.next), workspace: w.Dir(), prompt: first, started: time.Now(),
-		cancel: cancel, done: make(chan struct{}), w: w, state: "running", notify: map[chan struct{}]struct{}{},
+		cancel: cancel, done: make(chan struct{}), proc: tp, w: w, state: "running", notify: map[chan struct{}]struct{}{},
 	}
 	s.runs.list = append(s.runs.list, r)
 	s.runs.prune()
 	s.runs.mu.Unlock()
-	s.mu.Unlock()
+	s.notifyProcWatchers()
 
 	started := make(chan struct{})
-	go func() {
-		defer close(r.done)
-		ctx = withSink(ctx, r.add)
+	s.runs.wg.Go("bg-run:"+r.id, func() {
+		var res api.TurnResult
+		var err error
+		completed := false
 		var once sync.Once
-		res, err := exec(ctx, func(id string) {
+		defer func() {
+			if !completed {
+				err = errors.New("background run failed unexpectedly")
+			}
+			r.mu.Lock()
+			switch {
+			case ctx.Err() != nil:
+				r.state = "stopped"
+			case err != nil:
+				r.state, r.errText = "failed", err.Error()
+			default:
+				r.state = "done"
+			}
+			state := r.state
+			r.ended = time.Now()
+			if r.session != "" {
+				r.cost = w.UsageOf(r.session).CostUSD
+			}
+			r.w = nil
+			r.mu.Unlock()
+			cancel() // its context's done with
+			once.Do(func() { close(started) })
+			r.add(&pb.TurnEvent{Kind: &pb.TurnEvent_Finished{Finished: &pb.TurnFinished{
+				Output: res.Output, Before: usageMsg(res.Before), After: usageMsg(res.After), Leftover: res.Leftover, Error: errorInfo(err),
+			}}})
+			if s.threads.finish(tp, state, err) {
+				s.notifyProcWatchers()
+			}
+			close(r.done)
+		}()
+		sinkCtx := withSink(ctx, func(ev *pb.TurnEvent) {
+			// Auto-wake a snoozed session when a background run raises a pending approval or question (Implements: DESK-10, SES-62).
+			if requestID(ev) != "" {
+				r.mu.Lock()
+				sid := r.session
+				r.mu.Unlock()
+				if sid != "" {
+					w.WakeSnoozedSession(sid)
+				}
+			}
+			r.add(ev)
+		})
+		res, err = exec(sinkCtx, func(id string) {
 			r.mu.Lock()
 			r.session = id
 			r.mu.Unlock()
+			_, t2, wt2, pr2 := sessionMeta(w, id)
+			if s.threads.setSession(tp, id, t2, wt2, pr2) {
+				s.notifyProcWatchers()
+			}
 			once.Do(func() { close(started) })
 		}, func(e api.Event) { r.add(eventMsg(e)) })
-		once.Do(func() { close(started) })
-		r.mu.Lock()
-		switch {
-		case ctx.Err() != nil:
-			r.state = "stopped"
-		case err != nil:
-			r.state, r.errText = "failed", err.Error()
-		default:
-			r.state = "done"
-		}
-		r.ended = time.Now()
-		if r.session != "" {
-			r.cost = w.UsageOf(r.session).CostUSD
-		}
-		r.w = nil
-		r.mu.Unlock()
-		cancel() // its context's done with
-		select {
-		case <-started:
-		default: // it failed before its session existed
-			close(started)
-		}
-		r.add(&pb.TurnEvent{Kind: &pb.TurnEvent_Finished{Finished: &pb.TurnFinished{
-			Output: res.Output, Before: usageMsg(res.Before), After: usageMsg(res.After), Leftover: res.Leftover, Error: errorInfo(err),
-		}}})
-	}()
+		completed = true
+	})
+	s.mu.Unlock()
 	<-started
 	return r, nil
 }
@@ -239,9 +307,7 @@ func (s *Server) stopRuns() {
 	for _, r := range list {
 		r.cancel()
 	}
-	for _, r := range list {
-		<-r.done
-	}
+	s.runs.wg.Wait()
 }
 
 // watch sends the run's events from the first kept one: requests that no
@@ -296,6 +362,7 @@ func requestID(ev *pb.TurnEvent) string {
 	return ""
 }
 
+// Implements: DESK-07, SRV-06, SES-60, SES-61
 func (h sessionService) StartBackground(ctx context.Context, r req[pb.StartBackgroundRequest]) (*connect.Response[pb.StartBackgroundResponse], error) {
 	w, err := h.s.workspace(ctx, r.Msg.Workspace)
 	if err != nil {
@@ -305,12 +372,32 @@ func (h sessionService) StartBackground(ctx context.Context, r req[pb.StartBackg
 	if t == nil || strings.TrimSpace(t.Text) == "" {
 		return nil, apiError(connect.CodeInvalidArgument, "INVALID_TURN", errors.New("a background run needs a prompt"))
 	}
+	if r.Msg.Worktree {
+		wt, wtW, _, err := h.s.createAndOpenWorktree(ctx, w, r.Msg.WorktreeName, r.Msg.WorktreeRef)
+		if err != nil {
+			return nil, err
+		}
+		turn, err := h.s.turn(wtW, wt.Path, t)
+		if err != nil {
+			return nil, err
+		}
+		run, err := h.s.startWorktreeRun(wtW, turn, wt.Name, wt.Path, wt.Branch)
+		if err != nil {
+			return nil, err
+		}
+		return ok(&pb.StartBackgroundResponse{Run: run.info(h.s.broker)})
+	}
 	// Every field a turn takes, as RunTurn's (spec_027 PAR-PAR-20).
 	turn, err := h.s.turn(w, r.Msg.Workspace, t)
 	if err != nil {
 		return nil, err
 	}
-	run, err := h.s.startRun(w, turn)
+	var run *bgRun
+	if sid := strings.TrimSpace(r.Msg.SessionId); sid != "" {
+		run, err = h.s.startSessionRun(w, sid, turn)
+	} else {
+		run, err = h.s.startRun(w, turn)
+	}
 	if err != nil {
 		return nil, err
 	}

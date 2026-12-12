@@ -676,7 +676,15 @@ func (w *Workspace) cmdEvalRun(ctx context.Context, c api.BlitzCommand, args map
 	if err := w.askChange(ctx, c, fmt.Sprintf("Run the evals %s: each case calls models, which costs", name), ""); err != nil {
 		return nil, err
 	}
-	go func() { _, _ = w.RunEval(context.WithoutCancel(ctx), name, api.EvalOptions{}) }()
+	if w.bgCtx != nil {
+		if w.bgCtx.Err() != nil {
+			return nil, w.bgCtx.Err()
+		}
+		w.bg.Go("eval-run:"+name, func() { _, _ = w.RunEval(w.bgCtx, name, api.EvalOptions{}) })
+	} else {
+		var wg tools.WorkGroup
+		wg.Go("eval-run:"+name, func() { _, _ = w.RunEval(context.WithoutCancel(ctx), name, api.EvalOptions{}) })
+	}
 	return map[string]any{"started": name, "note": "It runs in the background; eval results reads it once done (Studio › Resources › Agents › Evals shows it as it goes)."}, nil
 }
 
@@ -1065,8 +1073,11 @@ func (w *Workspace) cmdHookList(context.Context, api.BlitzCommand, map[string]an
 }
 
 func (w *Workspace) cmdPluginList(context.Context, api.BlitzCommand, map[string]any) (any, error) {
+	w.pluginsMu.RLock()
+	loaded := slices.Clone(w.plugins)
+	w.pluginsMu.RUnlock()
 	var out []map[string]any
-	for _, p := range w.plugins {
+	for _, p := range loaded {
 		out = append(out, map[string]any{"name": p.Name, "dir": p.Dir})
 	}
 	return out, nil

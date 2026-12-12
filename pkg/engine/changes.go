@@ -152,6 +152,67 @@ func (w *Workspace) GitDiff(ctx context.Context, color bool) (string, error) {
 // maxUntrackedDiffs is how many new files GitDiff shows.
 var maxUntrackedDiffs = 50
 
+// BranchDiff returns the unified diff (stat and patch) of commits on HEAD
+// relative to baseRef (`<base>...HEAD`), along with the resolved base ref
+// (Implements: DESK-03, DSK-118). When baseRef is empty, it auto-detects
+// origin/HEAD, main, master, origin/main, or origin/master.
+func (w *Workspace) BranchDiff(ctx context.Context, baseRef string) (string, string, error) {
+	git := func(args ...string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, "git", gitArgs(ctx, w.Dir(), false, append([]string{"-c", "color.ui=never"}, args...)...)...)
+		cmd.Dir = w.Dir()
+		cmd.Env = gitEnv()
+		return cmd.CombinedOutput()
+	}
+	if out, err := git("rev-parse", "--is-inside-work-tree"); err != nil || strings.TrimSpace(string(out)) != "true" {
+		return string(out), "", fmt.Errorf("%w", ErrNotARepository)
+	}
+	resolved, err := resolveBranchBase(git, baseRef)
+	if err != nil {
+		return "", "", err
+	}
+	if _, err := git("rev-parse", "--verify", "--quiet", "HEAD"); err != nil {
+		return "", resolved, nil
+	}
+	out, err := git("diff", "--no-ext-diff", "--no-textconv", "--stat", "--patch", resolved+"...HEAD")
+	if err != nil {
+		return string(out), resolved, err
+	}
+	return string(out), resolved, nil
+}
+
+// resolveBranchBase validates an explicit base ref or auto-detects the default
+// base branch (origin/HEAD, main, master, origin/main, origin/master).
+func resolveBranchBase(git func(args ...string) ([]byte, error), baseRef string) (string, error) {
+	validCommit := func(ref string) bool {
+		if ref == "" || strings.HasPrefix(ref, "-") {
+			return false
+		}
+		_, err := git("rev-parse", "--verify", "--quiet", "--end-of-options", ref+"^{commit}")
+		return err == nil
+	}
+	baseRef = strings.TrimSpace(baseRef)
+	if baseRef != "" {
+		if strings.HasPrefix(baseRef, "-") {
+			return "", fmt.Errorf("invalid base ref %q", baseRef)
+		}
+		if !validCommit(baseRef) {
+			return "", fmt.Errorf("base ref %q not found", baseRef)
+		}
+		return baseRef, nil
+	}
+	if out, err := git("symbolic-ref", "--short", "--quiet", "refs/remotes/origin/HEAD"); err == nil {
+		if cand := strings.TrimSpace(string(out)); validCommit(cand) {
+			return cand, nil
+		}
+	}
+	for _, cand := range []string{"main", "master", "origin/main", "origin/master"} {
+		if validCommit(cand) {
+			return cand, nil
+		}
+	}
+	return "", errors.New("could not detect base branch (origin/HEAD, main, or master)")
+}
+
 // GitStatus reads the workspace's branch and changed files, its remote
 // and upstream with the ahead and behind counts, and a merge or rebase in
 // progress with its conflicts.

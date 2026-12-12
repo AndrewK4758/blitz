@@ -28,6 +28,7 @@ import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { Pages } from "./pageserve";
+import { cancelElementPickerScript, elementPickerScript, parsePickedElement } from "./previews";
 import { pathToFileURL } from "node:url";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, session, shell, WebContentsView, type MenuItemConstructorOptions, type NativeImage, type Session } from "electron";
 import {
@@ -714,6 +715,17 @@ ipcMain.handle("blitz:call", async (e, method: unknown, args: unknown) => {
       // The page as it shows, for Save to workspace (EL-106).
       const pdf = await preview(a).view.webContents.printToPDF(printOptions(a[1]));
       return pdf.toString("base64");
+    }
+    case "PreviewPickElement": {
+      // Implements: DESK-11, DSK-125 — highlight hovered DOM nodes and return
+      // { selector, outerHTML, text, boundingBox, url, title } (or null on cancel).
+      const raw = await preview(a).view.webContents.executeJavaScriptInIsolatedWorld(1000, [{ code: elementPickerScript }]);
+      return parsePickedElement(raw);
+    }
+    case "PreviewCancelPick": {
+      const p = previews.get(previewId(a[0]) ?? "");
+      if (!p || p.view.webContents.isDestroyed()) return false;
+      return Boolean(await p.view.webContents.executeJavaScriptInIsolatedWorld(1000, [{ code: cancelElementPickerScript }]).catch(() => false));
     }
     case "DragOut": {
       // Files dragged out of the Files view: the computer gets copies

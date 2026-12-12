@@ -341,6 +341,107 @@ func TestGitDiffColorAndNoSessionDiff(t *testing.T) {
 	assert.Contains(t, diff, "two")
 }
 
+// BranchDiff diffs HEAD against an explicit or auto-detected base branch
+// without running commands from the repository's config.
+// Implements: DESK-03, DSK-118
+func TestBranchDiff(t *testing.T) {
+	needGit(t)
+	ctx := context.Background()
+
+	t.Run("auto-detects main and supports explicit baseRef", func(t *testing.T) {
+		w := openTest(t)
+		dir := w.Dir()
+		gitIn(t, dir, "init", "-q", "-b", "main")
+		write(t, dir, "base.txt", "base\n")
+		gitIn(t, dir, "add", ".")
+		gitIn(t, dir, "commit", "-qm", "init main")
+
+		gitIn(t, dir, "checkout", "-qb", "develop")
+		write(t, dir, "dev.txt", "dev\n")
+		gitIn(t, dir, "add", ".")
+		gitIn(t, dir, "commit", "-qm", "dev commit")
+
+		gitIn(t, dir, "checkout", "-qb", "feat/review")
+		write(t, dir, "feat.txt", "feature change\n")
+		gitIn(t, dir, "add", ".")
+		gitIn(t, dir, "commit", "-qm", "feat commit")
+
+		// Auto-detects main when baseRef is empty.
+		diff, resolved, err := w.BranchDiff(ctx, "")
+		require.NoError(t, err, diff)
+		assert.Equal(t, "main", resolved)
+		assert.Contains(t, diff, "+dev")
+		assert.Contains(t, diff, "+feature change")
+
+		// Explicit baseRef diffs only commits since develop.
+		diffDev, resolvedDev, err := w.BranchDiff(ctx, "develop")
+		require.NoError(t, err, diffDev)
+		assert.Equal(t, "develop", resolvedDev)
+		assert.Contains(t, diffDev, "+feature change")
+		assert.NotContains(t, diffDev, "+dev")
+
+		// Rejects leading-dash flag injection and missing refs.
+		_, _, err = w.BranchDiff(ctx, "--output=/tmp/evil")
+		require.Error(t, err)
+		_, _, err = w.BranchDiff(ctx, "no-such-branch")
+		require.Error(t, err)
+	})
+
+	t.Run("prefers origin/HEAD when present", func(t *testing.T) {
+		w := openTest(t)
+		dir := w.Dir()
+		gitIn(t, dir, "init", "-q", "-b", "trunk")
+		write(t, dir, "a.txt", "one\n")
+		gitIn(t, dir, "add", ".")
+		gitIn(t, dir, "commit", "-qm", "init trunk")
+		gitIn(t, dir, "update-ref", "refs/remotes/origin/trunk", "HEAD")
+		gitIn(t, dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+
+		gitIn(t, dir, "checkout", "-qb", "feat/x")
+		write(t, dir, "a.txt", "two\n")
+		gitIn(t, dir, "add", ".")
+		gitIn(t, dir, "commit", "-qm", "update a")
+
+		diff, resolved, err := w.BranchDiff(ctx, "")
+		require.NoError(t, err, diff)
+		assert.Equal(t, "origin/trunk", resolved)
+		assert.Contains(t, diff, "+two")
+	})
+
+	t.Run("not a repository", func(t *testing.T) {
+		w := openTest(t)
+		_, _, err := w.BranchDiff(ctx, "")
+		require.ErrorIs(t, err, ErrNotARepository)
+	})
+
+	t.Run("no default base branch and empty repo with explicit ref", func(t *testing.T) {
+		w := openTest(t)
+		dir := w.Dir()
+		gitIn(t, dir, "init", "-q", "-b", "trunk")
+		write(t, dir, "x.txt", "1\n")
+		gitIn(t, dir, "add", ".")
+		gitIn(t, dir, "commit", "-qm", "init trunk")
+
+		// No origin/HEAD, main, or master: fails auto-detection cleanly.
+		_, _, err := w.BranchDiff(ctx, "")
+		require.Error(t, err)
+
+		// Unborn HEAD (fresh repo without commits) + missing ref.
+		w2 := openTest(t)
+		gitIn(t, w2.Dir(), "init", "-q", "-b", "main")
+		_, _, err = w2.BranchDiff(ctx, "")
+		require.Error(t, err)
+
+		// Detached HEAD / GitStatus without git on PATH.
+		t.Setenv("PATH", "")
+		st, err := w.GitStatus(ctx)
+		require.NoError(t, err)
+		assert.False(t, st.Git)
+		_, err = w2.GitInit(ctx)
+		require.ErrorIs(t, err, ErrNoGit)
+	})
+}
+
 // /undo undoes the latest turn of the chat it's run from, never another
 // chat's, and says so when that chat has nothing to undo; with no session
 // given it's the active session's (FS-63a).

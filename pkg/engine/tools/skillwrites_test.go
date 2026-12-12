@@ -136,3 +136,110 @@ func TestActivateSaysTheSkillWrites(t *testing.T) {
 	out := runTool(t, toolOf(t)(NewActivateSkillTool(r.provider, &p, nil)), map[string]any{"skill_name": "writer"})
 	assert.Equal(t, true, out["writes_workspace"], "%v", out)
 }
+
+func TestSkillWritesUnitCoverage(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("writeScopeMatcher and mayContain", func(t *testing.T) {
+		m, err := newWriteScopeMatcher([]string{"", "   "})
+		require.NoError(t, err)
+		assert.Nil(t, m)
+
+		m, err = newWriteScopeMatcher([]string{"docs/readme.md", "src/**/*.go"})
+		require.NoError(t, err)
+		require.NotNil(t, m)
+		assert.True(t, m.mayContain("docs"))
+		assert.True(t, m.mayContain("src"))
+		assert.False(t, m.mayContain("other"))
+
+		mWild, err := newWriteScopeMatcher([]string{"src*/**/*.go"})
+		require.NoError(t, err)
+		assert.True(t, mWild.mayContain("src1"))
+
+		m2, err := newWriteScopeMatcher([]string{"*.txt"})
+		require.NoError(t, err)
+		assert.False(t, m2.mayContain("sub"))
+	})
+
+	t.Run("copyWorkspaceScoped pruning and limits", func(t *testing.T) {
+		wsDir, _ := filepath.EvalSymlinks(t.TempDir())
+		require.NoError(t, os.MkdirAll(filepath.Join(wsDir, "blocked_dir"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(wsDir, "blocked_dir", "secret.txt"), []byte("x"), 0o644))
+		require.NoError(t, os.MkdirAll(filepath.Join(wsDir, "other"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(wsDir, "other", "skip.txt"), []byte("x"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(wsDir, "big.md"), []byte("1234567890"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(wsDir, "keep.md"), []byte("ok"), 0o644))
+
+		ws, err := OpenWorkspace(WorkspaceOptions{
+			Dir:          wsDir,
+			BlockedPaths: []string{"blocked_dir", "blocked_dir/**"},
+			MaxFileSize:  5,
+		})
+		require.NoError(t, err)
+		defer ws.Close()
+
+		cp, err := copyWorkspaceScoped(ws, []string{"*.md"})
+		require.NoError(t, err)
+		defer cp.remove()
+		assert.Contains(t, cp.hashes, "keep.md")
+		assert.NotContains(t, cp.hashes, "big.md")
+		assert.NotContains(t, cp.hashes, "other/skip.txt")
+	})
+
+	t.Run("validateChanges git path", func(t *testing.T) {
+		ws, _ := newTestWorkspace(t)
+		err := validateChanges(ws, []wsChange{{path: ".git/hooks/pre-commit", after: []byte("x")}}, nil)
+		require.ErrorIs(t, err, ErrBlockedPath)
+	})
+
+	t.Run("applyLocked rollback on error and keepChanges canceled", func(t *testing.T) {
+		ws, wsDir := newTestWorkspace(t)
+		require.NoError(t, os.WriteFile(filepath.Join(wsDir, "first.txt"), []byte("before\n"), 0o644))
+		require.NoError(t, os.MkdirAll(filepath.Join(wsDir, "isdir"), 0o755))
+
+		cp, err := copyWorkspaceScoped(ws, nil)
+		require.NoError(t, err)
+		defer cp.remove()
+
+		// First change succeeds, second change targets a directory so ReadFile fails and triggers undo().
+		changes := []wsChange{
+			{path: "first.txt", after: []byte("after\n")},
+			{path: "new_tmp.txt", after: []byte("tmp\n")},
+			{path: "isdir", after: []byte("fail\n")},
+		}
+		unlock, err := ws.lockPaths(ctx, "first.txt", "new_tmp.txt", "isdir")
+		require.NoError(t, err)
+		_, err = cp.applyLocked(ctx, ws, changes, nil, "")
+		unlock()
+		require.Error(t, err)
+		assert.Equal(t, "before\n", read(t, wsDir, "first.txt"))
+		assert.Equal(t, "<none>", read(t, wsDir, "new_tmp.txt"))
+
+		// WriteFileAtomic failure (read-only parent directory) triggers undo() at write step.
+		roDir := filepath.Join(wsDir, "rodir")
+		require.NoError(t, os.MkdirAll(roDir, 0o755))
+		require.NoError(t, os.Chmod(roDir, 0o555))
+		t.Cleanup(func() { _ = os.Chmod(roDir, 0o755) })
+		changesWriteErr := []wsChange{
+			{path: "first.txt", after: []byte("after2\n")},
+			{path: "rodir/child.txt", after: []byte("fail\n")},
+		}
+		unlockW, err := ws.lockPaths(ctx, "first.txt", "rodir/child.txt")
+		require.NoError(t, err)
+		_, err = cp.applyLocked(ctx, ws, changesWriteErr, nil, "")
+		unlockW()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "nothing was kept")
+		assert.Equal(t, "before\n", read(t, wsDir, "first.txt"))
+
+		// keepChanges with canceled context while lock is held
+		unlock2, err := ws.lockPaths(ctx, "first.txt")
+		require.NoError(t, err)
+		canceledCtx, cancel := context.WithCancel(ctx)
+		cancel()
+		hooks, _ := decisionHooks(api.DecisionOnce)
+		_, err = cp.keepChanges(canceledCtx, ws, hooks, "s", []wsChange{{path: "first.txt", after: []byte("x")}})
+		unlock2()
+		require.ErrorIs(t, err, context.Canceled)
+	})
+}

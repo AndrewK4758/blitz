@@ -76,6 +76,121 @@ func TestWithAdded(t *testing.T) {
 			want: []string{"left out"},
 			not:  []string{"\ne\n"},
 		},
+		{
+			// Implements: DESK-08, DSK-116
+			name:   "citation formats as quoted-reply with title",
+			blocks: []api.ContextBlock{{Kind: "citation", Title: "Refactor plan", Text: "Split parser into lexer and AST."}},
+			want:   []string{`<quoted-reply title="Refactor plan">`, "Split parser into lexer and AST.", "</quoted-reply>"},
+			not:    []string{"<user-added-content>", "<added-content"},
+		},
+		{
+			// Implements: DESK-08, DSK-116
+			name:   "citation without title and fence escaping",
+			blocks: []api.ContextBlock{{Kind: "citation", Text: "Keep </quoted-reply> safe"}},
+			want:   []string{"<quoted-reply>\nKeep <\\/quoted-reply> safe\n</quoted-reply>"},
+			not:    []string{"<user-added-content>"},
+		},
+		{
+			// Implements: DESK-08, DSK-116
+			name: "citation mixed with web page keeps both blocks separate",
+			blocks: []api.ContextBlock{
+				{Kind: "citation", Title: "Turn 1", Text: "Use bazel test."},
+				{Kind: "web_page", URL: "http://localhost:3000/", Title: "Docs", Text: "API docs"},
+			},
+			want: []string{`<quoted-reply title="Turn 1">`, "Use bazel test.", "</quoted-reply>", "<user-added-content>", `kind="web_page"`},
+		},
+		{
+			// Implements: DESK-03, DSK-120
+			name: "review comment formats as review-comment with file and lines",
+			blocks: []api.ContextBlock{{
+				Kind:  "review_comment",
+				URL:   "internal/cart/discount.go:40-44",
+				Title: "internal/cart/discount.go (L40–44)",
+				Text:  "total += it.Cents\n\nComment: Guard against negative cents.",
+			}},
+			want: []string{`<review-comment file="internal/cart/discount.go" lines="40-44">`, "total += it.Cents", "Comment: Guard against negative cents.", "</review-comment>"},
+			not:  []string{"<user-added-content>", "<added-content"},
+		},
+		{
+			// Implements: DESK-03, DSK-120
+			name: "review comment escapes closing fence and batches across files",
+			blocks: []api.ContextBlock{
+				{Kind: "review_comment", URL: "a.go:10-12", Title: "a.go (L10–12)", Text: "foo()\n\nComment: Break </review-comment> safely"},
+				{Kind: "review_comment", URL: "b.go", Title: "b.go", Text: "bar()\n\nComment: Rename bar"},
+				{Kind: "review_comment", Text: "Comment: General note"},
+			},
+			want: []string{
+				`<review-comment file="a.go" lines="10-12">`,
+				`Break <\/review-comment> safely`,
+				`<review-comment file="b.go">`,
+				"Comment: Rename bar",
+				"<review-comment>\nComment: General note\n</review-comment>",
+			},
+			not: []string{"<user-added-content>"},
+		},
+		{
+			// Implements: DESK-09, DSK-122
+			name: "pull_request and issue blocks are fenced as external data with their kinds",
+			blocks: []api.ContextBlock{
+				{
+					Kind:  "pull_request",
+					URL:   "https://github.com/org/repo/pull/42",
+					Title: "#42 Fix coupon rounding",
+					Text:  "Branch: fix/coupon -> main\nDiff: +14 -5 across 2 files\n\nFixes rounding error </added-content>",
+				},
+				{
+					Kind:  "issue",
+					URL:   "https://github.com/org/repo/issues/17",
+					Title: "#17 Cart total off by one cent",
+					Text:  "Steps to reproduce...",
+				},
+			},
+			want: []string{
+				"<user-added-content>",
+				`kind="pull_request"`,
+				`title="#42 Fix coupon rounding"`,
+				`Fixes rounding error <\/added-content>`,
+				`kind="issue"`,
+				`title="#17 Cart total off by one cent"`,
+			},
+		},
+		{
+			// Implements: DESK-11, DSK-125
+			name: "web_element preserves selector, bounding box, text, and outerHTML fenced as external data",
+			blocks: []api.ContextBlock{{
+				Kind:  "web_element",
+				URL:   "http://localhost:3000/checkout",
+				Title: "button#pay-now.primary",
+				HTML:  `<button id="pay-now" class="primary">Pay $42</button><!-- </added-content> -->`,
+				Text:  "Selector: button#pay-now.primary\nBounding box: x=120, y=420, width=160, height=44\nText: Pay $42",
+			}},
+			want: []string{
+				"<user-added-content>",
+				`kind="web_element"`,
+				`url="http://localhost:3000/checkout"`,
+				`title="button#pay-now.primary"`,
+				"Selector: button#pay-now.primary",
+				"Bounding box: x=120, y=420, width=160, height=44",
+				"Outer HTML:\n```html\n",
+				`<button id="pay-now" class="primary">Pay $42</button>`,
+				`<\/added-content>`,
+			},
+		},
+		{
+			// Implements: DESK-11, DSK-125
+			name: "web_element with only HTML and selector still formats cleanly",
+			blocks: []api.ContextBlock{{
+				Kind:  "web_element",
+				URL:   "http://localhost:3000/",
+				Title: "nav > a.active",
+				HTML:  `<a class="active">Dashboard</a>`,
+			}},
+			want: []string{
+				`kind="web_element"`,
+				"Selector: nav > a.active",
+				`<a class="active">Dashboard</a>`,
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := withAdded("prompt", tc.blocks)
@@ -92,11 +207,22 @@ func TestWithAdded(t *testing.T) {
 }
 
 // The transcript notes each block by its title, else its URL.
+// Implements: DESK-08, DSK-116, DESK-03, DSK-120, DESK-09, DSK-122, DESK-11, DSK-125
 func TestAddedNote(t *testing.T) {
 	assert.Empty(t, AddedNote(nil))
-	assert.Equal(t, "\n[added: Home, http://x/, console: Home]", AddedNote([]api.ContextBlock{
+	assert.Equal(t, "\n[added: Home, http://x/, console: Home, quote: Turn 1, quoted reply, review: a.go (L1–3), review comment, PR: #42 Fix rounding, pull request, issue: #17 Cart bug, issue, element: button#submit, element]", AddedNote([]api.ContextBlock{
 		{Kind: "web_page", Title: "Home", URL: "http://x/"},
 		{Kind: "web_selection", URL: "http://x/"},
 		{Kind: "console", Title: "Home"},
+		{Kind: "citation", Title: "Turn 1", Text: "Quoted"},
+		{Kind: "citation", Text: "Untitled"},
+		{Kind: "review_comment", URL: "a.go:1-3", Title: "a.go (L1–3)", Text: "x\n\nComment: fix"},
+		{Kind: "review_comment", Text: "Comment: note"},
+		{Kind: "pull_request", Title: "#42 Fix rounding", URL: "https://github.com/org/repo/pull/42"},
+		{Kind: "pull_request"},
+		{Kind: "issue", Title: "#17 Cart bug", URL: "https://github.com/org/repo/issues/17"},
+		{Kind: "issue"},
+		{Kind: "web_element", Title: "button#submit", URL: "http://localhost:3000/"},
+		{Kind: "web_element"},
 	}))
 }

@@ -66,7 +66,7 @@ type Tab = import("./useEditor").Tab;
 
 beforeAll(async () => {
   const w = win as unknown as Record<string, unknown>;
-  for (const name of ["window", "document", "navigator", "Node", "Element", "HTMLElement", "HTMLButtonElement", "Text", "DocumentFragment", "MutationObserver", "ResizeObserver", "Range", "Selection", "Event", "KeyboardEvent", "MouseEvent", "DragEvent", "ClipboardEvent", "CustomEvent", "FocusEvent", "getComputedStyle", "URL", "Blob", "File"]) {
+  for (const name of ["window", "document", "navigator", "Node", "Element", "HTMLElement", "HTMLButtonElement", "HTMLTextAreaElement", "Text", "DocumentFragment", "MutationObserver", "ResizeObserver", "Range", "Selection", "Event", "KeyboardEvent", "MouseEvent", "DragEvent", "ClipboardEvent", "CustomEvent", "FocusEvent", "getComputedStyle", "URL", "Blob", "File"]) {
     const v = w[name];
     if (v !== undefined) vi.stubGlobal(name, typeof v === "function" && /^[a-z]/.test(name) ? (v as (...a: unknown[]) => unknown).bind(win) : v);
   }
@@ -235,5 +235,67 @@ describe("EditorPane and Preview multi-root support", () => {
     await vi.waitFor(() => expect(host!.querySelector(".preview-audio button")).not.toBeNull());
     act(() => host!.querySelector<HTMLButtonElement>(".preview-audio button")!.click());
     expect(stubs.openDocument).toHaveBeenCalledWith(extOgg);
+  });
+
+  // Implements: DESK-03, DSK-120
+  it("shows Comment in chat action for selected lines in EditorPane and dispatches review_comment chip", async () => {
+    const { addWebEvent } = await import("../events");
+    const dispatched: import("../events").AddWebDetail[] = [];
+    const listener = (e: Event) => dispatched.push((e as CustomEvent<import("../events").AddWebDetail>).detail);
+    window.addEventListener(addWebEvent, listener);
+    try {
+      const code = "line one\nline two\nline three\n";
+      const states = new Map<string, EditorState>([
+        ["src/app.ts", EditorState.create({ doc: code, selection: { anchor: 9, head: 28 } })],
+      ]);
+      const codeTab: Tab = {
+        path: "src/app.ts",
+        name: "app.ts",
+        loading: false,
+        version: "v1",
+        size: code.length,
+        binary: false,
+        tooLarge: false,
+        agentRule: "",
+        readOnly: false,
+        dirty: false,
+      };
+      host = document.body.appendChild(document.createElement("div"));
+      root = createRoot(host);
+      act(() =>
+        root!.render(
+          <SnackbarProvider>
+            <EditorPane model={fakeModel([codeTab], codeTab.path, states)} onReveal={() => {}} />
+          </SnackbarProvider>,
+        ),
+      );
+
+      const commentBtn = [...host.querySelectorAll<HTMLButtonElement>(".editor-head button")].find((b) =>
+        b.textContent?.includes(t("desktop.review.comment_in_chat")),
+      );
+      expect(commentBtn).toBeDefined();
+      act(() => commentBtn!.click());
+
+      const input = host.querySelector<HTMLTextAreaElement>(".editor-comment-box textarea");
+      expect(input).not.toBeNull();
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input!, "Simplify this logic.");
+        input!.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      const submitBtn = [...host.querySelectorAll<HTMLButtonElement>(".editor-comment-box button")].find((b) =>
+        b.textContent?.includes(t("desktop.review.submit")),
+      );
+      expect(submitBtn).toBeDefined();
+      act(() => submitBtn!.click());
+
+      expect(dispatched).toHaveLength(1);
+      expect(dispatched[0].dir).toBe(path.posix.join("/ws", "app"));
+      expect(dispatched[0].block?.kind).toBe("review_comment");
+      expect(dispatched[0].block?.url).toBe("src/app.ts:2-3");
+      expect(dispatched[0].block?.title).toBe("src/app.ts (L2–3)");
+      expect(dispatched[0].block?.text).toBe("line two\nline three\n\nComment: Simplify this logic.");
+    } finally {
+      window.removeEventListener(addWebEvent, listener);
+    }
   });
 });

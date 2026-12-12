@@ -15,12 +15,31 @@
  */
 
 import { useEffect, useRef, useState } from "react";
-import { mdiArrowLeft, mdiArrowRight, mdiClose, mdiCameraOutline, mdiConsoleLine, mdiContentSaveOutline, mdiMessagePlusOutline, mdiOpenInNew, mdiRefresh, mdiRobotOutline, mdiSelectionDrag, mdiWeb } from "@mdi/js";
-import { agentBrowser, openURL, previewBounds, previewCapture, previewConsole, previewContent, previewNavigate, previewOpen, previewVisible } from "../desktop";
+import {
+  mdiArrowLeft,
+  mdiArrowRight,
+  mdiCameraOutline,
+  mdiClose,
+  mdiConsoleLine,
+  mdiContentSaveOutline,
+  mdiCookieOutline,
+  mdiCrosshairsGps,
+  mdiDraw,
+  mdiMessagePlusOutline,
+  mdiOpenInNew,
+  mdiRefresh,
+  mdiRobotOutline,
+  mdiSelectionDrag,
+  mdiWeb,
+} from "@mdi/js";
+import { webElementBlock } from "../attachments";
+import { agentBrowser, openURL, previewBounds, previewCancelPick, previewCapture, previewConsole, previewContent, previewNavigate, previewOpen, previewPickElement, previewVisible } from "../desktop";
 import { message } from "../errors";
-import { addWeb } from "../events";
+import { addWeb, compose } from "../events";
 import { t } from "../i18n";
 import { Button, Icon, IconButton, Menu, useSnackbar } from "@blitz/webui";
+import { ImportCookiesDialog } from "./ImportCookiesDialog";
+import { RegionAnnotator } from "./RegionAnnotator";
 import { SaveWebDialog } from "./SaveWebDialog";
 import type { EditorModel, Tab } from "./useEditor";
 import { consoleBlock, covered, openedPreviews, overlays, pageBlock, webId, webTabName } from "./webTabs";
@@ -58,7 +77,24 @@ export function WebPreview({ tab, model }: { tab: Tab & { web: NonNullable<Tab["
   const [error, setError] = useState("");
   const [started, setStarted] = useState(opened.has(id));
   const [saving, setSaving] = useState(false);
+  const [importingCookies, setImportingCookies] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const [annotating, setAnnotating] = useState<{ rawPng: Uint8Array; imageUrl: string } | null>(null);
   const snack = useSnackbar();
+
+  // Revoke object URL if the preview unmounts while annotating, and cancel any active DOM picker.
+  useEffect(() => {
+    return () => {
+      if (picking) void previewCancelPick(id);
+    };
+  }, [id, picking]);
+
+  useEffect(() => {
+    const url = annotating?.imageUrl;
+    return () => {
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [annotating?.imageUrl]);
 
   // The address follows the page, unless it's being typed.
   useEffect(() => {
@@ -86,8 +122,14 @@ export function WebPreview({ tab, model }: { tab: Tab & { web: NonNullable<Tab["
   }, [id]);
 
   // The view goes where the placeholder is, shown while nothing covers it.
+  // While region annotation is active, the native Electron view is hidden so
+  // the interactive HTML5 canvas renders on top (Implements: DESK-11, DSK-125).
   useEffect(() => {
     if (!started) return;
+    if (annotating) {
+      void previewVisible(id, false);
+      return;
+    }
     const el = place.current;
     if (!el) return;
     let frame = 0;
@@ -120,10 +162,63 @@ export function WebPreview({ tab, model }: { tab: Tab & { web: NonNullable<Tab["
       document.removeEventListener("transitionend", measure, true);
       void previewVisible(id, false);
     };
-  }, [id, started]);
+  }, [id, started, annotating]);
 
-  // Add to chat: the page, the selection, a screenshot, the console's errors.
-  const add = async (what: "page" | "selection" | "screenshot" | "console") => {
+  // Implements: DESK-11, DSK-125 — DOM element picker overlay in the Electron preview view.
+  const pickElement = async () => {
+    if (picking) {
+      setPicking(false);
+      await previewCancelPick(id);
+      return;
+    }
+    setPicking(true);
+    try {
+      const picked = await previewPickElement(id);
+      if (picked) {
+        addWeb({
+          dir: model.dir,
+          block: webElementBlock({ ...picked, url: picked.url || web.url, title: picked.title || web.title }),
+        });
+      }
+    } catch (e) {
+      snack(t("desktop.web.add_failed", { error: message(e) }), { error: true });
+    } finally {
+      setPicking(false);
+    }
+  };
+
+  // Implements: DESK-11, DSK-125 — Capture screenshot, hide native view, annotate on canvas, restore on done.
+  const startAnnotate = async () => {
+    if (picking) {
+      setPicking(false);
+      await previewCancelPick(id);
+    }
+    try {
+      const rawPng = await previewCapture(id);
+      await previewVisible(id, false);
+      const imageUrl = URL.createObjectURL(new Blob([rawPng as BlobPart], { type: "image/png" }));
+      setAnnotating({ rawPng, imageUrl });
+    } catch (e) {
+      snack(t("desktop.web.add_failed", { error: message(e) }), { error: true });
+    }
+  };
+
+  const closeAnnotate = () => {
+    setAnnotating(null);
+    void previewVisible(id, true);
+  };
+
+  const attachAnnotated = (png: Uint8Array, note: string) => {
+    const name = `${webTabName(web.url, web.title)}-annotated.png`.replace(/[/\\:]/g, "-");
+    addWeb({ dir: model.dir, image: { name, data: png } });
+    if (note.trim()) compose({ dir: model.dir, text: note.trim(), append: true });
+    closeAnnotate();
+  };
+
+  // Add to chat: the page, the selection, a screenshot, an element, an annotated region, or console errors.
+  const add = async (what: "page" | "selection" | "screenshot" | "console" | "element" | "annotate") => {
+    if (what === "element") return void pickElement();
+    if (what === "annotate") return void startAnnotate();
     try {
       if (what === "screenshot") {
         const data = await previewCapture(id);
@@ -173,6 +268,9 @@ export function WebPreview({ tab, model }: { tab: Tab & { web: NonNullable<Tab["
             onChange={(e) => setAddress(e.target.value)}
           />
         </form>
+        <IconButton icon={mdiCrosshairsGps} label={t("desktop.web.pick_element")} small selected={picking} disabled={!started || !!annotating} onClick={() => void pickElement()} />
+        <IconButton icon={mdiDraw} label={t("desktop.web.annotate_region")} small selected={!!annotating} disabled={!started || !!annotating} onClick={() => void startAnnotate()} />
+        <IconButton icon={mdiCookieOutline} label={t("desktop.web.import_cookies")} small disabled={!started} onClick={() => setImportingCookies(true)} />
         <IconButton icon={mdiContentSaveOutline} label={t("desktop.web.save.title")} small disabled={!started || !web.url} onClick={() => setSaving(true)} />
         <IconButton icon={mdiOpenInNew} label={t("desktop.web.open_browser")} small disabled={!web.url} onClick={() => void openURL(web.url).catch((e) => snack(message(e), { error: true }))} />
         <Menu
@@ -183,6 +281,8 @@ export function WebPreview({ tab, model }: { tab: Tab & { web: NonNullable<Tab["
           )}
           placement="down end"
           items={[
+            { label: t("desktop.web.pick_element"), icon: mdiCrosshairsGps, onSelect: () => void add("element") },
+            { label: t("desktop.web.annotate_region"), icon: mdiDraw, onSelect: () => void add("annotate") },
             { label: t("desktop.web.add_page"), icon: mdiWeb, onSelect: () => void add("page") },
             { label: t("desktop.web.add_selection"), icon: mdiSelectionDrag, onSelect: () => void add("selection") },
             { label: t("desktop.web.add_screenshot"), icon: mdiCameraOutline, onSelect: () => void add("screenshot") },
@@ -190,6 +290,15 @@ export function WebPreview({ tab, model }: { tab: Tab & { web: NonNullable<Tab["
           ]}
         />
       </div>
+      {picking && (
+        <div className="card row t-body-sm web-picker-bar" role="status">
+          <Icon path={mdiCrosshairsGps} size="sm" />
+          <span className="spacer">{t("desktop.web.picking_hint")}</span>
+          <Button small onClick={() => void pickElement()}>
+            {t("desktop.cancel")}
+          </Button>
+        </div>
+      )}
       {web.agent && (
         // The agent drives this page (spec_050_agent_browser AB-03): the
         // user can take it over, or stop the agent's browsing.
@@ -215,9 +324,11 @@ export function WebPreview({ tab, model }: { tab: Tab & { web: NonNullable<Tab["
             <Icon path={mdiWeb} size="sm" /> {t("desktop.web.empty")}
           </p>
         )}
-        <div className="web-view" ref={place} hidden={!started} />
+        {annotating && <RegionAnnotator imageUrl={annotating.imageUrl} rawPng={annotating.rawPng} onAttach={attachAnnotated} onCancel={closeAnnotate} />}
+        <div className="web-view" ref={place} hidden={!started || !!annotating} />
       </div>
       {saving && <SaveWebDialog dir={model.dir} id={id} url={web.url} title={web.title} onClose={() => setSaving(false)} />}
+      {importingCookies && <ImportCookiesDialog dir={model.dir} url={web.url} profile={web.profile} onClose={() => setImportingCookies(false)} />}
     </>
   );
 }

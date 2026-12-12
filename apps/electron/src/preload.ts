@@ -44,6 +44,8 @@ const methods = [
   "PreviewConsole",
   "PreviewPrintPDF",
   "PreviewPicture",
+  "PreviewPickElement",
+  "PreviewCancelPick",
   "DragOut",
   "TrashDropped",
   "SignInWindow",

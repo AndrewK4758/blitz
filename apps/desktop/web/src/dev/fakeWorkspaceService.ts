@@ -26,6 +26,7 @@ import { fakeAccepted, fakeModeNote, fakeModelInfo, fakeModelSettings, fakePerso
 import { fakeHealthHandlers } from "./fakeHealth";
 import { fakeInvalid, fakeParam, now, sleep, state, states } from "./fakeHelpers";
 import { fakePicturesAndSpecsHandlers } from "./fakePicturesSpecs";
+import { fakeWorkspacePluginHandlers } from "./fakePlugins";
 import { fakeProject, fakeSuggestions } from "./fakeTurn";
 import { fakeSearchCorpus } from "./fakeWorkspaceFiles";
 import { fakeWorkspaceGitHandlers } from "./fakeWorkspaceGit";
@@ -65,6 +66,7 @@ export function fakeWorkspaceService(options: FakeWorkspaceServiceOptions = {}):
     ...fakeWorkspaceStudioHandlers(),
     ...fakeHealthHandlers(),
     ...fakePicturesAndSpecsHandlers(),
+    ...fakeWorkspacePluginHandlers(),
     getSandbox: () => ({ summary: ["Shell commands: sandboxed (sandbox-exec)", "Network: allowed for listed hosts", "Writable: the workspace and the temp folder"], warnings: [] }),
     listExternalDirs: ({ workspace }) => ({ dirs: extDirsFor(workspace), needsReopen: false, sandboxWarnings: [] }),
     addExternalDir: ({ workspace, path, mode, includeContext }) => {
@@ -241,7 +243,7 @@ export function fakeWorkspaceService(options: FakeWorkspaceServiceOptions = {}):
     loadImage: ({ path }) => ({ image: { id: `img-${path}`, name: path, mime: "image/png", width: 640, height: 480, size: 12345n } }),
     // A file a model made (spec_056 CA-71): a 1×1 picture.
     readStoredFile: () => ({ data: Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="), (c) => c.charCodeAt(0)), mimeType: "image/png" }),
-    getServiceInfo: () => ({ version: fakeParam("oldservice") ? "0.6.1" : "dev", executable: "", settingsChanged: fakeParam("settingschanged") }),
+    getServiceInfo: () => ({ version: fakeParam("oldservice") ? "0.6.1" : "dev", executable: "", settingsChanged: fakeParam("settingschanged"), scratchWorkspace: "/scratch-workspace" }),
     listLogDays: () => ({ days: [...fakeLogDays], dir: "~/.blitz/logs" }),
     deleteLogDay: ({ day }) => {
       fakeLogDays = fakeLogDays.filter((d) => d !== day);
@@ -290,6 +292,14 @@ export function fakeWorkspaceService(options: FakeWorkspaceServiceOptions = {}):
       await sleep(400);
       return { image: { id: `img-${data.length}`, name, mimeType: "image/png", width: 1280, height: 720, size: BigInt(data.length), resized: false } };
     },
+    importBrowserCookies: ({ profileName, sourceBrowser, domains }) => ({
+      profileName: profileName || "preview",
+      sourceBrowser: sourceBrowser || "chrome",
+      imported: domains.length,
+      domains,
+      cookies: domains.map((domain) => ({ domain, name: "session", path: "/", secure: true, httpOnly: true })),
+      warnings: [],
+    }),
   };
   return impl as ServiceImpl<typeof WorkspaceService>;
 }

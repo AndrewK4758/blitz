@@ -37,9 +37,20 @@ export function fakeSessionService(): ServiceImpl<typeof SessionService> {
     clearGoal: () => ((fakeGoal = undefined), {}),
     getActiveSession: ({ workspace }) => ({ session: active(state(workspace)) }),
     listSessions: ({ workspace }) => ({ sessions: state(workspace).sessions.map((s) => ({ ...s, messages: [] })) }),
-    newSession: ({ workspace }) => {
+    newSession: ({ workspace, worktree, worktreeName }) => {
       const s = state(workspace);
-      const n = create(SessionInfoSchema, { id: `session-${s.sessions.length + 1}`, workspace, created: now(), updated: now() });
+      const wt = worktree ? worktreeName || `wt-${s.sessions.length + 1}` : "";
+      const wtPath = wt ? `${workspace}/.blitz/worktrees/${wt}` : "";
+      const wtBranch = wt ? `blitz/${wt}` : "";
+      const n = create(SessionInfoSchema, {
+        id: `session-${s.sessions.length + 1}`,
+        workspace: wtPath || workspace,
+        worktree: wt,
+        worktreePath: wtPath,
+        worktreeBranch: wtBranch,
+        created: now(),
+        updated: now(),
+      });
       s.sessions.unshift(n);
       s.active = n.id;
       return { session: n };
@@ -102,6 +113,38 @@ export function fakeSessionService(): ServiceImpl<typeof SessionService> {
       const sess = active(state(workspace));
       sess.title = title;
       return { session: sess };
+    },
+    updateSessionLifecycle: ({ workspace, sessionId, pinned, lifecycle, snoozeUntil }) => {
+      const s = state(workspace);
+      const target = (sessionId ? s.sessions.find((x) => x.id === sessionId) : active(s)) ?? active(s);
+      if (!target) notFound(sessionId);
+      if (pinned !== undefined) target.pinned = pinned;
+      if (lifecycle !== undefined) {
+        target.lifecycle = lifecycle;
+        target.snoozeUntil = lifecycle === "snoozed" ? snoozeUntil : undefined;
+      } else if (snoozeUntil !== undefined && target.lifecycle === "snoozed") {
+        target.snoozeUntil = snoozeUntil;
+      }
+      return { session: target };
+    },
+    moveSession: ({ workspace, sessionId }) => {
+      const targetState = state(workspace);
+      const existing = targetState.sessions.find((x) => x.id === sessionId);
+      if (existing) {
+        targetState.active = existing.id;
+        return { session: existing };
+      }
+      const moved = create(SessionInfoSchema, {
+        id: sessionId,
+        title: "Promoted scratch thread",
+        workspace,
+        movedFrom: "/scratch-workspace",
+        created: now(),
+        updated: now(),
+      });
+      targetState.sessions.unshift(moved);
+      targetState.active = moved.id;
+      return { session: moved };
     },
     runTurn: (req) => {
       (globalThis as { __lastTurn?: unknown }).__lastTurn = req.turn; // for checks

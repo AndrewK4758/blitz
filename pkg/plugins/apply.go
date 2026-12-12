@@ -60,7 +60,7 @@ func Apply(cfg *config.Config, store *Store) ([]Loaded, []string) {
 			continue
 		}
 		dir := store.PluginDir(i)
-		if h, err := Hash(dir); err != nil || h != i.Hash || hasLink(dir) {
+		if h, err := Hash(dir); err != nil || h != i.Hash || HasSymlink(dir) {
 			problems = append(problems, fmt.Sprintf("plugin %s: its files changed since it was installed (reinstall it: blitz plugin update %s)", i.Name, i.Name))
 			continue
 		}
@@ -155,10 +155,11 @@ func replaceAll(list []string, dir string) []string {
 	return out
 }
 
-// hasLink reports whether dir holds a symbolic link. Installing copies
-// only regular files, and Hash skips links, so one added later would
-// change what loads while the hash still matched.
-func hasLink(dir string) bool {
+// HasSymlink reports whether dir holds a symbolic link (spec_033_plugins
+// PLG-45, PLG-52). Installing copies only regular files, and Hash skips links,
+// so one added later would change what loads while the hash still matched.
+// Implements: PLG-52
+func HasSymlink(dir string) bool {
 	found := false
 	_ = filepath.WalkDir(dir, func(_ string, d os.DirEntry, err error) error {
 		if err == nil && d.Type()&os.ModeSymlink != 0 {

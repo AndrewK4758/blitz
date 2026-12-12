@@ -116,27 +116,28 @@ func TestEveryHandlerRefusesARelativeWorkspace(t *testing.T) {
 	const ws = "relative/dir"
 	s, w, wk, f := c.sessions, c.workspaces, c.workers, c.files
 	for name, call := range map[string]func() error{
-		"ListSessions":     func() error { return unary(s.ListSessions, &pb.ListSessionsRequest{Workspace: ws}) },
-		"GetActiveSession": func() error { return unary(s.GetActiveSession, &pb.GetActiveSessionRequest{Workspace: ws}) },
-		"NewSession":       func() error { return unary(s.NewSession, &pb.NewSessionRequest{Workspace: ws}) },
-		"OpenSession":      func() error { return unary(s.OpenSession, &pb.OpenSessionRequest{Workspace: ws}) },
-		"LoadSession":      func() error { return unary(s.LoadSession, &pb.LoadSessionRequest{Workspace: ws}) },
-		"SaveSnapshot":     func() error { return unary(s.SaveSnapshot, &pb.SaveSnapshotRequest{Workspace: ws}) },
-		"MoveSession":      func() error { return unary(s.MoveSession, &pb.MoveSessionRequest{Workspace: ws}) },
-		"RenameSession":    func() error { return unary(s.RenameSession, &pb.RenameSessionRequest{Workspace: ws}) },
-		"DeleteSession":    func() error { return unary(s.DeleteSession, &pb.DeleteSessionRequest{Workspace: ws}) },
-		"ForkSession":      func() error { return unary(s.ForkSession, &pb.ForkSessionRequest{Workspace: ws}) },
-		"ExportSession":    func() error { return unary(s.ExportSession, &pb.ExportSessionRequest{Workspace: ws}) },
-		"Steer":            func() error { return unary(s.Steer, &pb.SteerRequest{Workspace: ws}) },
-		"GetUsage":         func() error { return unary(s.GetUsage, &pb.GetUsageRequest{Workspace: ws}) },
-		"Compact":          func() error { return unary(s.Compact, &pb.CompactRequest{Workspace: ws}) },
-		"SetGoal":          func() error { return unary(s.SetGoal, &pb.SetGoalRequest{Workspace: ws}) },
-		"GetGoal":          func() error { return unary(s.GetGoal, &pb.GetGoalRequest{Workspace: ws}) },
-		"ClearGoal":        func() error { return unary(s.ClearGoal, &pb.ClearGoalRequest{Workspace: ws}) },
-		"SearchSession":    func() error { return unary(s.SearchSession, &pb.SearchSessionRequest{Workspace: ws}) },
-		"ListRewindPoints": func() error { return unary(s.ListRewindPoints, &pb.ListRewindPointsRequest{Workspace: ws}) },
-		"Rewind":           func() error { return unary(s.Rewind, &pb.RewindRequest{Workspace: ws}) },
-		"StartBackground":  func() error { return unary(s.StartBackground, &pb.StartBackgroundRequest{Workspace: ws}) },
+		"ListSessions":           func() error { return unary(s.ListSessions, &pb.ListSessionsRequest{Workspace: ws}) },
+		"GetActiveSession":       func() error { return unary(s.GetActiveSession, &pb.GetActiveSessionRequest{Workspace: ws}) },
+		"NewSession":             func() error { return unary(s.NewSession, &pb.NewSessionRequest{Workspace: ws}) },
+		"OpenSession":            func() error { return unary(s.OpenSession, &pb.OpenSessionRequest{Workspace: ws}) },
+		"LoadSession":            func() error { return unary(s.LoadSession, &pb.LoadSessionRequest{Workspace: ws}) },
+		"SaveSnapshot":           func() error { return unary(s.SaveSnapshot, &pb.SaveSnapshotRequest{Workspace: ws}) },
+		"MoveSession":            func() error { return unary(s.MoveSession, &pb.MoveSessionRequest{Workspace: ws}) },
+		"UpdateSessionLifecycle": func() error { return unary(s.UpdateSessionLifecycle, &pb.UpdateSessionLifecycleRequest{Workspace: ws}) },
+		"RenameSession":          func() error { return unary(s.RenameSession, &pb.RenameSessionRequest{Workspace: ws}) },
+		"DeleteSession":          func() error { return unary(s.DeleteSession, &pb.DeleteSessionRequest{Workspace: ws}) },
+		"ForkSession":            func() error { return unary(s.ForkSession, &pb.ForkSessionRequest{Workspace: ws}) },
+		"ExportSession":          func() error { return unary(s.ExportSession, &pb.ExportSessionRequest{Workspace: ws}) },
+		"Steer":                  func() error { return unary(s.Steer, &pb.SteerRequest{Workspace: ws}) },
+		"GetUsage":               func() error { return unary(s.GetUsage, &pb.GetUsageRequest{Workspace: ws}) },
+		"Compact":                func() error { return unary(s.Compact, &pb.CompactRequest{Workspace: ws}) },
+		"SetGoal":                func() error { return unary(s.SetGoal, &pb.SetGoalRequest{Workspace: ws}) },
+		"GetGoal":                func() error { return unary(s.GetGoal, &pb.GetGoalRequest{Workspace: ws}) },
+		"ClearGoal":              func() error { return unary(s.ClearGoal, &pb.ClearGoalRequest{Workspace: ws}) },
+		"SearchSession":          func() error { return unary(s.SearchSession, &pb.SearchSessionRequest{Workspace: ws}) },
+		"ListRewindPoints":       func() error { return unary(s.ListRewindPoints, &pb.ListRewindPointsRequest{Workspace: ws}) },
+		"Rewind":                 func() error { return unary(s.Rewind, &pb.RewindRequest{Workspace: ws}) },
+		"StartBackground":        func() error { return unary(s.StartBackground, &pb.StartBackgroundRequest{Workspace: ws}) },
 		"RunTurn": func() error {
 			return streamErr(s.RunTurn(ctx, connect.NewRequest(&pb.RunTurnRequest{Workspace: ws, Turn: &pb.Turn{Text: "hi"}})))
 		},
@@ -759,7 +760,12 @@ func TestProcessesOverTheAPI(t *testing.T) {
 // periodic polling ticker.
 func TestWatchProcessesPushesImmediately(t *testing.T) {
 	start := call("run_shell_command", map[string]any{"command": "sleep 30", "background": true})
-	c, _ := serveEvery(t, func(cfg *config.Config) { cfg.Blitz.AutoApprove, cfg.Blitz.PermissionMode = false, "default" }, start, text("started"))
+	c, s := serveEvery(t, func(cfg *config.Config) { cfg.Blitz.AutoApprove, cfg.Blitz.PermissionMode = false, "default" }, start, text("started"))
+	ch, unsub := s.subscribeProcWatchers()
+	defer unsub()
+	s.notifyProcWatchers()
+	s.notifyProcWatchers()
+	<-ch
 	w := c.workspaces
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -775,29 +781,38 @@ func TestWatchProcessesPushesImmediately(t *testing.T) {
 	assert.Empty(t, watch.Msg().Processes)
 
 	// Start a background process via an agent turn; WatchProcesses must push it
-	// immediately without waiting for the 30s ticker.
+	// immediately without waiting for the 30s ticker (draining any intermediate
+	// thread start/stop pushes from the turn itself).
 	_ = approveAll(t, c, dir, "start it")
-	done := make(chan bool, 1)
-	go func() { done <- watch.Receive() }()
+	recvNext := func(deadline time.Time) []*pb.WorkspaceProcess {
+		done := make(chan bool, 1)
+		go func() { done <- watch.Receive() }()
+		select {
+		case ok := <-done:
+			require.True(t, ok, "%v", watch.Err())
+			return watch.Msg().Processes
+		case <-time.After(time.Until(deadline)):
+			t.Fatal("WatchProcesses did not push process update immediately")
+			return nil
+		}
+	}
 	var pid int32
-	select {
-	case ok := <-done:
-		require.True(t, ok, "%v", watch.Err())
-		require.Len(t, watch.Msg().Processes, 1)
-		pid = watch.Msg().Processes[0].Process.Id
-	case <-time.After(5 * time.Second):
-		t.Fatal("WatchProcesses did not push started process immediately")
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		procs := recvNext(deadline)
+		if len(procs) == 1 && procs[0].Process.Command == "sleep 30" {
+			pid = procs[0].Process.Id
+			break
+		}
 	}
 
 	_, err = w.KillProcess(ctx, connect.NewRequest(&pb.KillProcessRequest{Workspace: dir, Id: pid, AnySession: true}))
 	require.NoError(t, err)
-	go func() { done <- watch.Receive() }()
-	select {
-	case ok := <-done:
-		require.True(t, ok, "%v", watch.Err())
-		assert.Empty(t, watch.Msg().Processes)
-	case <-time.After(5 * time.Second):
-		t.Fatal("WatchProcesses did not push stopped process immediately")
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		if len(recvNext(deadline)) == 0 {
+			break
+		}
 	}
 }
 
@@ -1123,6 +1138,19 @@ func TestWorkspaceHandlers(t *testing.T) {
 		require.NotNil(t, end)
 		assert.EqualValues(t, 4, end.ExitCode)
 		assert.Empty(t, end.Error)
+
+		emptyRun, err := w.RunShell(ctx, connect.NewRequest(&pb.RunShellRequest{Workspace: dir, Command: "   "}))
+		require.NoError(t, err)
+		var emptyEnd *pb.RunShellResponse
+		for emptyRun.Receive() {
+			if m := emptyRun.Msg(); m.Done {
+				emptyEnd = m
+			}
+		}
+		require.NoError(t, emptyRun.Err())
+		emptyRun.Close()
+		require.NotNil(t, emptyEnd)
+		assert.Contains(t, emptyEnd.Error, "no command")
 	})
 
 	t.Run("git", func(t *testing.T) {
@@ -1130,6 +1158,9 @@ func TestWorkspaceHandlers(t *testing.T) {
 			t.Skip("no git")
 		}
 		assert.Equal(t, "GIT_FAILED", reason(t, unary(w.GetDiff, &pb.GetDiffRequest{Workspace: dir, Git: true})), "not a repository")
+		assert.Equal(t, "GIT_FAILED", reason(t, unary(w.GetDiff, &pb.GetDiffRequest{Workspace: dir, Scope: "branch"})), "branch diff on non-repository")
+		_, err := w.GetDiff(ctx, connect.NewRequest(&pb.GetDiffRequest{Workspace: dir, Scope: "commit", Commit: "nonexistent"}))
+		require.Error(t, err)
 	})
 }
 

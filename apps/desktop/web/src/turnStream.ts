@@ -66,12 +66,14 @@ export interface Clock {
  * (an older one, whose turn ended with the stream) is never asked again:
  * that would run the prompt twice.
  */
+// Implements: DESK-07, DSK-111
 export async function* resumableTurn(
   open: (afterSeq: bigint, signal: AbortSignal) => AsyncIterable<RunTurnResponse>,
   signal: AbortSignal,
   clock: Clock = { now: Date.now, wait: pause },
+  initialSeq = 0n,
 ): AsyncGenerator<RunTurnResponse> {
-  let last = 0n;
+  let last = initialSeq;
   let lostAt = 0;
   let tries = 0;
   for (;;) {

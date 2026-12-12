@@ -21,7 +21,7 @@ import { helpText, knownCommand, parseCommand, type CommandSpec } from "../comma
 import { message, isUnavailable } from "../errors";
 import { openSettings, searchWorkspace } from "../events";
 import type { Usage } from "../gen/blitz/v1/turn_pb";
-import type { GetSettingsResponse } from "../gen/blitz/v1/workspace_pb";
+import type { GetSettingsResponse, PluginReview, RunPluginCommandResponse } from "../gen/blitz/v1/workspace_pb";
 import { t } from "../i18n";
 import type { Prefs } from "../prefs";
 import { builtin, type CommandContext } from "../slashCommands";
@@ -60,11 +60,19 @@ export interface SlashCommandEnv {
   updatePrefs: (fn: (p: Prefs) => Prefs) => void;
   say: (text: string, tone?: "info" | "error", markdown?: boolean) => void;
   run: (text: string, opts?: TurnOptions) => Promise<void>;
+  /** Queues a turn-starting slash command while a turn is running (Implements: DESK-08, DSK-113). */
+  enqueue?: (text: string, opts?: { plan?: boolean }) => void;
+  /** Images and context blocks carried by a queued slash command when it executes. */
+  images?: Attachment[];
+  context?: WebBlock[];
   sendRef: MutableRefObject<(text: string) => void>;
-  snack: (text: string, opts?: { error?: boolean }) => void;
+  snack: (text: string, opts?: { error?: boolean; action?: { label: string; run: () => void } }) => void;
   onSettingsChanged: () => void;
   onOpenView?: CommandContext["openView"];
   onReviewProject?: () => void;
+  onPluginNeedsTrust?: (review: PluginReview, retry: () => Promise<void>) => void;
+  onPluginStagedDiff?: (res: RunPluginCommandResponse) => void;
+  setDraft?: (text: string) => void;
   reload: () => Promise<void>;
   refreshTotal: () => Promise<void>;
   refreshList: () => Promise<void>;
@@ -86,19 +94,24 @@ export async function executeSlashCommand(line: string, env: SlashCommandEnv): P
   if (!spec) {
     // One of the engine's own, before the service's list has come.
     if (knownCommand(c.name, env.commands)) {
-      if (env.running) env.say(t("desktop.cmd.wait", { name: c.name }), "error");
-      else void env.run(line.trim(), { command: true });
+      if (env.running) {
+        // Implements: DESK-08, DSK-113 — queue turn-starting slash commands instead of rejecting while running.
+        if (env.enqueue) env.enqueue(line.trim());
+        else env.say(t("desktop.cmd.wait", { name: c.name }), "error");
+      } else void env.run(line.trim(), { command: true, images: env.images, context: env.context });
     } else env.say(t("desktop.cmd.unknown", { name: c.name }), "error");
     return true;
   }
   const own = spec.source === "builtin" ? builtin(c.name) : undefined;
   const startsTurn = spec.source !== "builtin" || !!own?.turn;
   if (env.running && startsTurn) {
-    env.say(t("desktop.cmd.wait", { name: c.name }), "error");
+    // Implements: DESK-08, DSK-113 — queue turn-starting slash commands while running.
+    if (env.enqueue) env.enqueue(line.trim(), { plan: c.name === "plan" });
+    else env.say(t("desktop.cmd.wait", { name: c.name }), "error");
     return true;
   }
   if (!own) {
-    void env.run(line.trim(), { command: true });
+    void env.run(line.trim(), { command: true, images: env.images, context: env.context });
     return true;
   }
   const ctx: CommandContext = {
@@ -110,7 +123,7 @@ export async function executeSlashCommand(line: string, env: SlashCommandEnv): P
     sessionTitle: env.sessionTitle,
     projectWaiting: env.projectWaiting,
     say: env.say,
-    run: (text, opts) => void env.run(text, opts),
+    run: (text, opts) => void env.run(text, { ...opts, images: env.images, context: env.context }),
     send: (text) => env.sendRef.current(text),
     snack: env.snack,
     usage: () => env.say(t("desktop.cmd.usage", { usage: `/${spec.name}${spec.args ? " " + spec.args : ""}` }), "error"),
@@ -120,6 +133,9 @@ export async function executeSlashCommand(line: string, env: SlashCommandEnv): P
     openSearch: searchWorkspace,
     openSettings: (section, scope, connect) => openSettings({ section, scope, connect }),
     reviewProject: env.onReviewProject,
+    onPluginNeedsTrust: env.onPluginNeedsTrust,
+    onPluginStagedDiff: env.onPluginStagedDiff,
+    setDraft: env.setDraft,
     reload: env.reload,
     refreshTotal: env.refreshTotal,
     refreshList: env.refreshList,

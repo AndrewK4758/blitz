@@ -17,12 +17,13 @@
 import { describe, expect, it } from "vitest";
 import { allSections, entryOf, menuIds, resourceTabs, sectionShown, settingsEntries, showsSignIn, shownEntries, shownTabs, studioResourceTabs, tabOf } from "./simpleMode";
 
+// Implements: DESK-12, DSK-126, PLG-55
 describe("simple mode", () => {
   it("keeps what a newcomer needs in Settings, and everything with advanced", () => {
     expect(shownEntries(false)).toEqual(["providers", "personality", "appearance", "resources", "access", "system"]);
     expect(shownEntries(true)).toEqual(["providers", "personality", "appearance", "resources", "jobs", "access", "system"]);
-    expect(shownTabs("resources", false)).toEqual(["connectors"]);
-    expect(shownTabs("resources", true)).toEqual(["agents", "skills", "connectors", "browser", "secrets"]);
+    expect(shownTabs("resources", false)).toEqual(["plugins", "connectors"]);
+    expect(shownTabs("resources", true)).toEqual(["agents", "skills", "plugins", "connectors", "browser", "secrets"]);
     expect(shownTabs("jobs", false)).toEqual([]);
     expect(shownTabs("access", false)).toEqual(["workspaces"]);
     expect(shownTabs("system", false)).toEqual(["about"]);
@@ -35,6 +36,8 @@ describe("simple mode", () => {
     { asked: "logs" as const, advanced: true, want: "logs" },
     { asked: "workspaces" as const, advanced: false, want: "workspaces" },
     { asked: "skills" as const, advanced: false, want: "providers" },
+    { asked: "plugins" as const, advanced: false, want: "plugins" },
+    { asked: "plugins" as const, advanced: true, want: "plugins" },
     { asked: "appearance" as const, advanced: false, want: "appearance" },
     { asked: "connectors" as const, advanced: false, want: "connectors" },
     { asked: "workers" as const, advanced: true, want: "workers" },
@@ -77,9 +80,10 @@ describe("simple mode", () => {
     expect(entryOf("logs")).toBe("system");
   });
 
-  it("gives Studio's Resources Settings' tabs but Browser: all of them with advanced, the connectors without", () => {
+  it("gives Studio's Resources Settings' tabs but Browser and Plugins: all of them with advanced, the connectors without", () => {
     expect(studioResourceTabs(true)).toEqual(["agents", "skills", "connectors", "secrets"]);
     expect(resourceTabs).toContain("browser"); // Settings' alone: profiles are every workspace's
+    expect(resourceTabs).toContain("plugins"); // Settings' alone: plugins are installed globally
     expect(studioResourceTabs(false)).toEqual(["connectors"]);
   });
 });

@@ -16,37 +16,53 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
+  mdiArchiveArrowDownOutline,
+  mdiArchiveOutline,
   mdiArrowUp,
   mdiBrushVariant,
   mdiClose,
   mdiDatabaseOutline,
+  mdiDeleteOutline,
   mdiFolderOutline,
   mdiImagePlusOutline,
   mdiKeyboardOutline,
+  mdiLightningBolt,
+  mdiPackageVariantClosed,
+  mdiPlaylistPlus,
   mdiPuzzleOutline,
+  mdiRecordCircleOutline,
+  mdiSourcePull,
   mdiStop,
   mdiTableSearch,
 } from "@mdi/js";
-import { Icon, IconButton } from "@blitz/webui";
+import { Icon, IconButton, Menu, type MenuEntry } from "@blitz/webui";
 import { files, workspaces } from "../api";
-import { failedUpload, uploading, type Attachment, type WebBlock } from "../attachments";
+import { failedUpload, pullRequestBlock, uploading, type Attachment, type WebBlock } from "../attachments";
 import { matchCommands, type CommandSpec } from "../commands";
 import { chatConnections, DataMenu, DataResultDialog } from "../DataContext";
 import { shouldFocusComposerTarget } from "../composerDock";
 import { dbOptions, wantsDb, type DbConnection } from "../dbMentions";
-import { openSettings, showView } from "../events";
+import { configChangedEvent, openSettings, showView } from "../events";
 import { fileIcon } from "../files/icons";
-import { t } from "../i18n";
+import type { PullRequestItem, WorkspacePlugin } from "../gen/blitz/v1/workspace_pb";
+import { language, t, tn } from "../i18n";
 import { insertMention, isAttachablePath, mentionAt } from "../mentions";
+import { pluginCompletionAt, pluginOptions, type PluginCompletion } from "../pluginComplete";
+import { filterPrItems, insertPrMention, prMentionAt } from "../prMentions";
 import { useSecretSuggest } from "../SecretSuggest";
 import { shellLine } from "../shellRun";
 import { insertSkill, skillAt, skillOptions, skillsFor } from "../skillMention";
 import { kindIcon, webIcon } from "./icons";
+import { QueuedPromptsBar } from "./QueuedPromptsBar";
+import type { QueuedPrompt } from "./usePromptQueue";
+import type { StashedPrompt } from "./usePromptStash";
 
 // The composer's keys, as a keyboard icon whose tooltip lists them (on
 // hover, and on focus for the keyboard).
-function KeyHint() {
-  const text = `${t("desktop.keys.enter")} ${t("desktop.keys.to_send")} · ${t("desktop.keys.shift")}+${t("desktop.keys.enter")} ${t("desktop.keys.new_line")} · ${t("desktop.composer.plan_hint")}`;
+function KeyHint({ running }: { running: boolean }) {
+  const text = running
+    ? t("desktop.composer.queue_hint")
+    : `${t("desktop.keys.enter")} ${t("desktop.keys.to_send")} · ${t("desktop.keys.shift")}+${t("desktop.keys.enter")} ${t("desktop.keys.new_line")} · ${t("desktop.stash.hint")} · ${t("desktop.composer.plan_hint")}`;
   return (
     <span className="key-hint" tabIndex={0} role="note" aria-label={text} data-tip={text}>
       <Icon path={mdiKeyboardOutline} size="sm" />
@@ -54,7 +70,70 @@ function KeyHint() {
   );
 }
 
-/** Chat message composer with slash-command, `@file`/`@db`, `\skill`, and secret completions plus attachments. */
+/** Stash popover menu in `.composer-bar` (Implements: DESK-08, DSK-115). */
+function StashMenu({
+  items,
+  canStash,
+  onStash,
+  onRestore,
+  onRemove,
+  onClear,
+}: {
+  items: StashedPrompt[];
+  canStash: boolean;
+  onStash?: () => void;
+  onRestore?: (id: string) => void;
+  onRemove?: (id: string) => void;
+  onClear?: () => void;
+}) {
+  const entries: MenuEntry[] = [];
+  if (canStash && onStash) {
+    entries.push({ label: t("desktop.stash.save_now"), icon: mdiArchiveArrowDownOutline, onSelect: onStash });
+    if (items.length > 0) entries.push("divider");
+  }
+  if (items.length > 0) {
+    entries.push({ heading: tn("desktop.stash.heading", items.length) });
+    for (const item of items) {
+      const firstLine = item.text.trim().split("\n")[0] ?? "";
+      const label = firstLine.length > 60 ? `${firstLine.slice(0, 59)}…` : firstLine || tn("desktop.stash.attachments_only", item.attachments.length);
+      const time = new Date(item.timestamp).toLocaleTimeString(language(), { hour: "2-digit", minute: "2-digit" });
+      const detail = item.attachments.length > 0 ? `${time} · ${tn("desktop.stash.attachments_only", item.attachments.length)}` : time;
+      entries.push({
+        label,
+        detail,
+        onSelect: () => onRestore?.(item.id),
+        ...(onRemove ? { actions: [{ icon: mdiDeleteOutline, label: t("desktop.stash.delete"), removes: true, onSelect: () => onRemove(item.id) }] } : {}),
+      });
+    }
+    if (onClear) {
+      entries.push("divider");
+      entries.push({ label: t("desktop.stash.clear"), icon: mdiDeleteOutline, onSelect: onClear });
+    }
+  } else if (!canStash) {
+    entries.push({ heading: t("desktop.stash.empty") });
+  }
+
+  const label = items.length > 0 ? tn("desktop.stash.button_count", items.length) : t("desktop.stash.button");
+  return (
+    <span className="stash-trigger">
+      <Menu
+        placement="up start"
+        className="wide-menu"
+        trigger={(p) => (
+          <IconButton title="" icon={items.length > 0 ? mdiArchiveOutline : mdiArchiveArrowDownOutline} label={label} small {...p} />
+        )}
+        items={entries}
+      />
+      {items.length > 0 && (
+        <span className="stash-badge" aria-hidden="true">
+          {items.length}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** Chat message composer with slash-command, `@file`/`@db`, `\skill`, secret completions, queue/steer, and stash (Implements: DESK-08, DSK-113, DSK-114, DSK-115). */
 export function Composer({
   commands,
   attachments,
@@ -69,7 +148,18 @@ export function Composer({
   running,
   dir,
   onSubmit,
+  onSteer,
   onStop,
+  queued = [],
+  onEditQueued,
+  onMoveQueued,
+  onRemoveQueued,
+  onPromoteQueued,
+  stashed = [],
+  onStash,
+  onRestoreStashed,
+  onRemoveStashed,
+  onClearStashed,
   voice,
 }: {
   commands: CommandSpec[];
@@ -86,7 +176,21 @@ export function Composer({
   running: boolean;
   dir: string;
   onSubmit: (t: string) => void;
+  /** Sends an immediate steering message while a turn runs (Mod+Enter / Steer now; Implements: DESK-08, DSK-114). */
+  onSteer?: (t: string) => void;
   onStop: () => void;
+  /** Follow-up prompts queued for the active session (Implements: DESK-08, DSK-113). */
+  queued?: QueuedPrompt[];
+  onEditQueued?: (id: string, text: string) => void;
+  onMoveQueued?: (id: string, delta: -1 | 1) => void;
+  onRemoveQueued?: (id: string) => void;
+  onPromoteQueued?: (item: QueuedPrompt) => void;
+  /** Stashed drafts persisted per workspace (Implements: DESK-08, DSK-115). */
+  stashed?: StashedPrompt[];
+  onStash?: () => void;
+  onRestoreStashed?: (id: string) => void;
+  onRemoveStashed?: (id: string) => void;
+  onClearStashed?: () => void;
   /** The microphone, beside Send (spec_063_voice VOX-20). */
   voice?: ReactNode;
 }) {
@@ -109,9 +213,37 @@ export function Composer({
     setDismissed((d) => (d === draft ? d : ""));
   }, [draft]);
   const complete = (c: CommandSpec) => setDraft(`/${c.name}${c.args ? " " : ""}`);
+  // Completing `/plugin <name> <subcmd>` dynamically from WorkspaceService.ListWorkspacePlugins (Implements: DESK-12, DSK-127).
+  const pluginTarget = menuOpen ? null : pluginCompletionAt(draft);
+  const [pluginState, setPluginState] = useState<{ dir: string; plugins: WorkspacePlugin[]; ver: number }>({ dir: "", plugins: [], ver: 0 });
+  const [pluginVer, setPluginVer] = useState(0);
+  useEffect(() => {
+    const onChanged = () => setPluginVer((v) => v + 1);
+    window.addEventListener(configChangedEvent, onChanged);
+    return () => window.removeEventListener(configChangedEvent, onChanged);
+  }, []);
+  useEffect(() => {
+    if (!pluginTarget) return;
+    if (pluginState.dir === dir && pluginState.ver === pluginVer) return;
+    let live = true;
+    workspaces.listWorkspacePlugins({ workspace: dir }).then(
+      (r) => live && setPluginState({ dir, plugins: r.plugins, ver: pluginVer }),
+      () => live && setPluginState({ dir, plugins: [], ver: pluginVer }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [!!pluginTarget, dir, pluginVer, pluginState.dir, pluginState.ver]); // eslint-disable-line react-hooks/exhaustive-deps
+  const pluginFound = pluginTarget ? pluginOptions(draft, pluginState.dir === dir ? pluginState.plugins : []) : [];
+  const pluginOpen = !!pluginTarget && pluginFound.length > 0 && dismissed !== draft;
+  const choosePlugin = (opt: PluginCompletion) => {
+    setDraft(opt.insert);
+    setCaret(opt.insert.length);
+    requestAnimationFrame(() => ref.current?.setSelectionRange(opt.insert.length, opt.insert.length));
+  };
   // Completing an @mention: the workspace's files and folders.
   const [caret, setCaret] = useState(0);
-  const mention = menuOpen ? null : mentionAt(draft, caret);
+  const mention = menuOpen || pluginOpen ? null : mentionAt(draft, caret);
   const [found, setFound] = useState<{ query: string; paths: string[] }>({ query: "", paths: [] });
   useEffect(() => {
     if (!mention) return;
@@ -179,6 +311,47 @@ export function Composer({
     setCaret(r.caret);
     requestAnimationFrame(() => ref.current?.setSelectionRange(r.caret, r.caret));
   };
+  // Completing #<number> PRs and issues (Implements: DESK-09, DSK-122).
+  const prToken = menuOpen || mention || skillToken ? null : prMentionAt(draft, caret);
+  const [prState, setPrState] = useState<{ dir: string; items: PullRequestItem[] }>({ dir: "", items: [] });
+  useEffect(() => {
+    if (!prToken) return;
+    let live = true;
+    const timer = setTimeout(() => {
+      workspaces.listPullRequests({ workspace: dir, query: prToken.query, limit: 20, includeIssues: true }).then(
+        (r) => live && setPrState({ dir, items: r.items }),
+        () => live && setPrState({ dir, items: [] }),
+      );
+    }, 120);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [prToken?.query, dir]); // eslint-disable-line react-hooks/exhaustive-deps
+  const prFound = prToken && prState.dir === dir ? filterPrItems(prToken.query, prState.items) : [];
+  const prOpen = !!prToken && prFound.length > 0 && dismissed !== draft;
+  const choosePr = (item: PullRequestItem) => {
+    if (!prToken) return;
+    const r = insertPrMention(draft, prToken, item.number);
+    setDraft(r.text);
+    setCaret(r.caret);
+    requestAnimationFrame(() => ref.current?.setSelectionRange(r.caret, r.caret));
+    const kind: "pull_request" | "issue" = item.kind === "issue" ? "issue" : "pull_request";
+    onAddData(
+      pullRequestBlock({
+        number: item.number,
+        title: item.title,
+        kind,
+        url: item.url,
+        author: item.author,
+        state: item.state,
+        headBranch: item.headBranch,
+        baseBranch: item.baseBranch,
+        body: item.body,
+        diffSummary: item.diffSummary,
+      }),
+    );
+  };
   // Completing {secrets:…}: the workspace's and the global names.
   const secretSuggest = useSecretSuggest(draft, setDraft, ref, dir);
   const trackCaret = (e: { currentTarget: HTMLTextAreaElement }) => {
@@ -201,6 +374,13 @@ export function Composer({
     setDraft("");
     onSubmit(text);
   };
+  const steerNow = () => {
+    const text = draft.trim();
+    if (!text) return;
+    setDraft("");
+    (onSteer ?? onSubmit)(text);
+  };
+  const canStash = !!draft.trim() || attachments.length > 0;
   return (
     <div
       className={`composer ${running ? "running" : ""}`}
@@ -236,7 +416,56 @@ export function Composer({
           </div>
         </div>
       )}
-      {!menuOpen && !mentionOpen && !skillOpen && secretSuggest.menu}
+      {pluginOpen && (
+        <div className="command-menu" role="listbox" aria-label={t("desktop.plugin.autocomplete_label")}>
+          {pluginFound.map((opt, i) => (
+            <button
+              key={opt.key}
+              role="option"
+              aria-selected={i === pick}
+              className={`command-option ${i === pick ? "on" : ""}`}
+              onMouseDown={(e) => {
+                e.preventDefault(); // keep the focus in the field
+                choosePlugin(opt);
+              }}
+            >
+              <Icon path={mdiPackageVariantClosed} size="sm" />
+              <code>{opt.display}</code>
+              <span className="spacer ellipsis muted t-body-sm">{opt.detail}</span>
+            </button>
+          ))}
+          <div className="command-hint t-body-sm muted">
+            <kbd>↑</kbd>
+            <kbd>↓</kbd> {t("desktop.keys.choose")} · <kbd>{t("desktop.keys.tab")}</kbd> {t("desktop.keys.complete")} · <kbd>{t("desktop.keys.esc")}</kbd> {t("desktop.keys.close")}
+          </div>
+        </div>
+      )}
+      {!menuOpen && !pluginOpen && !mentionOpen && !skillOpen && !prOpen && secretSuggest.menu}
+      {prOpen && (
+        <div className="command-menu" role="listbox" aria-label={t("desktop.pr.mention")}>
+          {prFound.map((it, i) => (
+            <button
+              key={`${it.kind}-${it.number}`}
+              role="option"
+              aria-selected={i === pick}
+              className={`command-option ${i === pick ? "on" : ""}`}
+              onMouseDown={(e) => {
+                e.preventDefault(); // keep the focus in the field
+                choosePr(it);
+              }}
+            >
+              <Icon path={it.kind === "issue" ? mdiRecordCircleOutline : mdiSourcePull} size="sm" />
+              <code>#{it.number}</code>
+              <span className="spacer ellipsis t-body-sm">{it.title}</span>
+              <span className="chip static command-source">{t(it.kind === "issue" ? "desktop.pr.kind_issue" : "desktop.pr.kind_pr")}</span>
+            </button>
+          ))}
+          <div className="command-hint t-body-sm muted">
+            <kbd>↑</kbd>
+            <kbd>↓</kbd> {t("desktop.keys.choose")} · <kbd>{t("desktop.keys.tab")}</kbd> {t("desktop.pr.mention_add")} · <kbd>{t("desktop.keys.esc")}</kbd> {t("desktop.keys.close")}
+          </div>
+        </div>
+      )}
       {skillOpen && (
         <div className="command-menu" role="listbox" aria-label={t("desktop.skills.mention")}>
           {skillFound.map((s, i) => (
@@ -303,12 +532,22 @@ export function Composer({
           </div>
         </div>
       )}
+      {queued.length > 0 && onEditQueued && onMoveQueued && onRemoveQueued && (
+        <QueuedPromptsBar
+          items={queued}
+          running={running}
+          onEdit={onEditQueued}
+          onMove={onMoveQueued}
+          onRemove={onRemoveQueued}
+          onSteerNow={onPromoteQueued}
+        />
+      )}
       {attachments.length > 0 && (
         <div className="attachments">
           {attachments.map((a) => (
             <div
               key={a.key}
-              className={`attachment ${a.error ? "failed" : ""} ${a.web?.table ? "clickable" : ""}`}
+              className={`attachment ${a.error ? "failed" : ""} ${a.web?.table ? "clickable" : ""} ${a.web?.kind === "citation" ? "citation" : ""} ${a.web?.kind === "review_comment" ? "review-comment" : ""} ${a.web?.kind === "web_element" ? "web-element" : ""} ${a.web?.kind === "pull_request" ? "pull-request" : ""} ${a.web?.kind === "issue" ? "issue" : ""}`}
               title={a.error || `${a.name}${a.detail ? ` · ${a.detail}` : ""}`}
               onClick={a.web?.table ? () => setViewing(a.web!) : undefined}
             >
@@ -345,7 +584,51 @@ export function Composer({
           }
         }}
         onKeyDown={(e) => {
-          if (!menuOpen && !mentionOpen && !skillOpen && secretSuggest.onKeyDown(e)) return;
+          // Implements: DESK-08, DSK-115 — Cmd/Ctrl+S stashes current draft and attachments.
+          if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "s") {
+            e.preventDefault();
+            e.stopPropagation();
+            if (canStash) onStash?.();
+            return;
+          }
+          if (!menuOpen && !pluginOpen && !mentionOpen && !skillOpen && !prOpen && secretSuggest.onKeyDown(e)) return;
+          if (pluginOpen && !e.nativeEvent.isComposing) {
+            const n = pluginFound.length;
+            const chosen = pluginFound[Math.min(pick, n - 1)];
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              setPick((p) => (p + (e.key === "ArrowDown" ? 1 : n - 1)) % n);
+              return;
+            }
+            if (e.key === "Escape") {
+              e.preventDefault();
+              setDismissed(draft);
+              return;
+            }
+            if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !chosen.exact)) {
+              e.preventDefault();
+              choosePlugin(chosen);
+              return;
+            }
+          }
+          if (prOpen && !e.nativeEvent.isComposing) {
+            const n = prFound.length;
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              setPick((p) => (p + (e.key === "ArrowDown" ? 1 : n - 1)) % n);
+              return;
+            }
+            if (e.key === "Escape") {
+              e.preventDefault();
+              setDismissed(draft);
+              return;
+            }
+            if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+              e.preventDefault();
+              choosePr(prFound[Math.min(pick, n - 1)]);
+              return;
+            }
+          }
           if (skillOpen && !e.nativeEvent.isComposing) {
             const n = skillFound.length;
             if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -401,16 +684,24 @@ export function Composer({
               return;
             }
           }
+          // Implements: DESK-08, DSK-114 — Mod+Enter immediately steers while a turn runs.
+          if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.altKey && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            if (running) steerNow();
+            else send();
+            return;
+          }
           if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
             e.preventDefault();
             send();
           }
         }}
-        placeholder={running ? t("desktop.composer.steer") : t("desktop.composer.ask")}
+        placeholder={running ? t("desktop.composer.queue_placeholder") : t("desktop.composer.ask")}
         aria-label={t("desktop.composer.message")}
       />
       <div className="composer-bar">
-        {!running && imagesOn && (
+        {/* Implements: DESK-08, DSK-113 — keep attachment and data-context buttons enabled while running. */}
+        {imagesOn && (
           <>
             <IconButton title="" icon={mdiImagePlusOutline} label={t("desktop.attach")} small onClick={() => picker.current?.click()} />
             <input
@@ -427,13 +718,40 @@ export function Composer({
           </>
         )}
         {!running && <IconButton title="" icon={mdiBrushVariant} label={t("desktop.composer.make_picture")} small onClick={() => showView({ dir, view: "pictures" })} />}
-        {!running && <DataMenu dir={dir} onAdd={onAddData} onConnect={() => openSettings({ section: "connectors" })} />}
+        <DataMenu dir={dir} onAdd={onAddData} onConnect={() => openSettings({ section: "connectors" })} />
+        {(onStash || stashed.length > 0) && (
+          <StashMenu
+            items={stashed}
+            canStash={canStash}
+            onStash={onStash}
+            onRestore={onRestoreStashed}
+            onRemove={onRemoveStashed}
+            onClear={onClearStashed}
+          />
+        )}
         {shellLine(draft).shell && <span className="t-body-sm shell-text ellipsis">{t("desktop.shell.hint")}</span>}
         <span className="spacer" />
-        <KeyHint />
+        <KeyHint running={running} />
         {voice}
         {running && <IconButton title="" icon={mdiStop} label={t("desktop.stop")} variant="tonal" onClick={onStop} />}
-        <IconButton title="" icon={mdiArrowUp} label={busy ? t("desktop.uploading") : failed ? t("desktop.attach.failed") : running ? t("desktop.steer") : t("desktop.send")} variant="filled" disabled={!draft.trim() || busy || failed} onClick={send} />
+        {running && (
+          <IconButton
+            title=""
+            icon={mdiLightningBolt}
+            label={t("desktop.composer.steer_now")}
+            variant="tonal"
+            disabled={!draft.trim()}
+            onClick={steerNow}
+          />
+        )}
+        <IconButton
+          title=""
+          icon={running ? mdiPlaylistPlus : mdiArrowUp}
+          label={busy ? t("desktop.uploading") : failed ? t("desktop.attach.failed") : running ? t("desktop.composer.queue") : t("desktop.send")}
+          variant="filled"
+          disabled={!draft.trim() || busy || failed}
+          onClick={send}
+        />
       </div>
     </div>
   );

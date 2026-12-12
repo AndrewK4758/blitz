@@ -15,36 +15,82 @@
  */
 
 import { useEffect, useState } from "react";
-import { mdiAlertCircleOutline, mdiArrowCollapse, mdiArrowExpand, mdiDeleteOutline, mdiGraphOutline, mdiPencilOutline, mdiPlus } from "@mdi/js";
-import { Button, Dialog, Icon, IconButton } from "@blitz/webui";
+import {
+  mdiAlertCircleOutline,
+  mdiArrowCollapse,
+  mdiArrowExpand,
+  mdiCheckCircleOutline,
+  mdiChevronDown,
+  mdiDeleteOutline,
+  mdiGraphOutline,
+  mdiPencilOutline,
+  mdiPlus,
+  mdiSourceBranch,
+  mdiSourceBranchPlus,
+  mdiSourceMerge,
+} from "@mdi/js";
+import { Button, Dialog, Field, Icon, IconButton, Menu, type MenuEntry } from "@blitz/webui";
 import { workspaces } from "../api";
 import { setupCommand } from "../events";
 import type { SessionInfo } from "../gen/blitz/v1/session_pb";
 import type { GetSuggestionsResponse } from "../gen/blitz/v1/workspace_pb";
-import { chatTitle, HistoryMenu } from "../HistoryMenu";
+import { chatTitle, HistoryMenu, type LifecycleChange } from "../HistoryMenu";
 import { t, tn } from "../i18n";
+import { PullRequestControl } from "../PullRequestControl";
 import { pollMs, shouldPoll, welcomeTiles, type TileAction } from "../suggestions";
 
-/** The chat's bar: its title (renamed in place), Reasoning, History, New chat and, when set, expand. */
+/** Options for settling a worktree session from the session header menu (Implements: DESK-07, DSK-112). */
+export interface SettleWorktreeOptions {
+  /** Merge the worktree branch into the parent checkout before settling. */
+  merge?: boolean;
+  /** Delete the blitz/<name> branch after worktree removal if merged. */
+  deleteBranch?: boolean;
+  /** Branch name of the worktree (defaults to blitz/<name>). */
+  branch?: string;
+}
+
+/** The chat's bar: its title (renamed in place), worktree badge/settle menu, Reasoning, History, split New chat / New worktree chat, and expand. */
+// Implements: DESK-07, DSK-110, DSK-111, DSK-112
 export function SessionBar({
+  dir,
   session,
   list,
   running,
+  runningSessions,
+  waitingSessions,
+  backgroundSessions,
   onNew,
+  onNewWorktree,
+  onSettleWorktree,
   onLoad,
   onRename,
   onDelete,
+  onUpdateLifecycle,
   expand,
   reasoning,
   sidebar,
 }: {
+  /** Effective workspace or worktree directory (for worktree PR status/creation; Implements: DESK-09, DSK-121, DSK-122). */
+  dir?: string;
   session?: SessionInfo;
   list: SessionInfo[];
   running: boolean;
+  /** Sessions currently running a turn in the workspace (Implements: DESK-07, DSK-111). */
+  runningSessions?: ReadonlySet<string>;
+  /** Sessions currently waiting for user approval or question input. */
+  waitingSessions?: ReadonlySet<string>;
+  /** Sessions with an active background run (Implements: DESK-10, DSK-124). */
+  backgroundSessions?: ReadonlySet<string>;
   onNew: () => void;
+  /** Starts a new session in an isolated git worktree (Implements: DESK-07, DSK-110). */
+  onNewWorktree?: (name?: string, baseRef?: string) => void | Promise<void>;
+  /** Settles (and optionally merges) the active worktree (Implements: DESK-07, DSK-112). */
+  onSettleWorktree?: (name: string, opts?: SettleWorktreeOptions) => void | Promise<void>;
   onLoad: (id: string) => void;
   onRename: (t: string) => void;
   onDelete: (s: SessionInfo[]) => void;
+  /** Updates a session's lifecycle state (pin/snooze/settle; Implements: DESK-10, SES-62, SES-63, DSK-124). */
+  onUpdateLifecycle?: (s: SessionInfo, change: LifecycleChange) => void | Promise<void>;
   expand?: { expanded: boolean; toggle: () => void };
   /** The Reasoning view's button (spec_066_reasoning): shown, and its toggle. */
   reasoning?: { open: boolean; toggle: () => void };
@@ -53,12 +99,76 @@ export function SessionBar({
 }) {
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState("");
+  const [wtDialog, setWtDialog] = useState(false);
+  const [settling, setSettling] = useState(false);
   const untitled = session?.title ? "" : t("desktop.chat.new");
   const commit = () => {
     setEditing(false);
     const next = title.trim();
     if (next && next !== session?.title) onRename(next);
   };
+
+  const wtName = session?.worktree ?? "";
+  const wtBranch = session?.worktreeBranch || (wtName ? `blitz/${wtName}` : "");
+  const wtPath = session?.worktreePath ?? "";
+  const runSettle = async (opts: SettleWorktreeOptions) => {
+    if (!wtName || !onSettleWorktree) return;
+    setSettling(true);
+    try {
+      await onSettleWorktree(wtName, { ...opts, branch: wtBranch });
+    } finally {
+      setSettling(false);
+    }
+  };
+
+  const newChatItems: MenuEntry[] = [
+    { label: t("desktop.chat.new"), icon: mdiPlus, onSelect: onNew },
+    ...(onNewWorktree
+      ? [
+          {
+            label: t("desktop.chat.new_worktree"),
+            detail: t("desktop.chat.new_worktree_detail"),
+            icon: mdiSourceBranchPlus,
+            onSelect: () => void onNewWorktree(),
+          },
+          {
+            label: t("desktop.chat.new_worktree_custom"),
+            icon: mdiSourceBranch,
+            onSelect: () => setWtDialog(true),
+          },
+        ]
+      : []),
+  ];
+
+  const worktreeMenuItems: MenuEntry[] = wtName
+    ? [
+        { heading: wtPath || wtBranch },
+        ...(running ? [{ heading: t("desktop.chat.worktree_running") }] : []),
+        {
+          label: t("desktop.chat.worktree_merge_settle"),
+          detail: t("desktop.chat.worktree_merge_settle_detail", { branch: wtBranch }),
+          icon: mdiSourceMerge,
+          disabled: running || settling || !onSettleWorktree,
+          onSelect: () => void runSettle({ merge: true, deleteBranch: true }),
+        },
+        {
+          label: t("desktop.chat.worktree_settle"),
+          detail: t("desktop.chat.worktree_settle_detail", { branch: wtBranch }),
+          icon: mdiCheckCircleOutline,
+          disabled: running || settling || !onSettleWorktree,
+          onSelect: () => void runSettle({ merge: false, deleteBranch: false }),
+        },
+        {
+          label: t("desktop.chat.worktree_settle_delete"),
+          detail: t("desktop.chat.worktree_settle_delete_detail", { branch: wtBranch }),
+          icon: mdiDeleteOutline,
+          danger: true,
+          disabled: running || settling || !onSettleWorktree,
+          onSelect: () => void runSettle({ merge: false, deleteBranch: true }),
+        },
+      ]
+    : [];
+
   return (
     <div className="session-bar chat-column">
       {editing ? (
@@ -87,6 +197,30 @@ export function SessionBar({
           <Icon path={mdiPencilOutline} size="sm" className="title-edit" />
         </button>
       )}
+      {wtBranch && (
+        <Menu
+          placement="down start"
+          className="wide-menu"
+          trigger={(p) => (
+            <button
+              type="button"
+              className="worktree-badge t-label-sm"
+              title={wtPath ? `${t("desktop.chat.worktree_badge", { branch: wtBranch })} · ${wtPath}` : t("desktop.chat.worktree_badge", { branch: wtBranch })}
+              aria-label={t("desktop.chat.worktree_actions")}
+              {...p}
+            >
+              <Icon path={mdiSourceBranch} size="sm" />
+              <span className="ellipsis">{wtBranch}</span>
+              <Icon path={mdiChevronDown} size="sm" />
+            </button>
+          )}
+          items={worktreeMenuItems}
+        />
+      )}
+      {/* Implements: DESK-09, DSK-121, DSK-122, DSK-123 — PR creation or PR #N status badge on worktree branches. */}
+      {wtBranch && dir && (
+        <PullRequestControl dir={dir} sessionId={session?.id} initialWatch={Boolean(session?.watchPr)} compact />
+      )}
       <span className="spacer" />
       {expand && (
         <IconButton
@@ -100,14 +234,96 @@ export function SessionBar({
       <HistoryMenu
         list={list}
         current={session?.id}
-        disabled={running}
+        runningSessions={runningSessions}
+        waitingSessions={waitingSessions}
+        backgroundSessions={backgroundSessions}
         onLoad={onLoad}
         onDelete={onDelete}
+        onUpdateLifecycle={onUpdateLifecycle}
         pinned={sidebar?.pinned}
         onTogglePin={sidebar?.toggle}
       />
-      <IconButton icon={mdiPlus} label={t("desktop.chat.new")} variant="filled" onClick={onNew} disabled={running} />
+      {onNewWorktree ? (
+        <span className="session-new-split">
+          <IconButton icon={mdiPlus} label={t("desktop.chat.new")} variant="filled" className="split-primary" onClick={onNew} />
+          <Menu
+            placement="down end"
+            className="wide-menu"
+            trigger={(p) => (
+              <button type="button" className="icon-btn filled split-trigger" aria-label={t("desktop.chat.new_menu")} title={t("desktop.chat.new_menu")} {...p}>
+                <Icon path={mdiChevronDown} size="sm" />
+              </button>
+            )}
+            items={newChatItems}
+          />
+        </span>
+      ) : (
+        <IconButton icon={mdiPlus} label={t("desktop.chat.new")} variant="filled" onClick={onNew} />
+      )}
+      {wtDialog && onNewWorktree && (
+        <NewWorktreeDialog
+          onCancel={() => setWtDialog(false)}
+          onCreate={(name, baseRef) => {
+            setWtDialog(false);
+            void onNewWorktree(name, baseRef);
+          }}
+        />
+      )}
     </div>
+  );
+}
+
+/** Dialog for creating a worktree chat with optional custom name and base ref (Implements: DESK-07, DSK-110). */
+export function NewWorktreeDialog({
+  onCancel,
+  onCreate,
+}: {
+  onCancel: () => void;
+  onCreate: (name?: string, baseRef?: string) => void;
+}) {
+  const [name, setName] = useState("");
+  const [baseRef, setBaseRef] = useState("");
+  const submit = () => onCreate(name.trim() || undefined, baseRef.trim() || undefined);
+  return (
+    <Dialog
+      title={t("desktop.chat.new_worktree_title")}
+      icon={mdiSourceBranchPlus}
+      onClose={onCancel}
+      footer={
+        <>
+          <Button onClick={onCancel}>{t("desktop.cancel")}</Button>
+          <Button variant="filled" icon={mdiSourceBranchPlus} onClick={submit}>
+            {t("desktop.chat.worktree_create")}
+          </Button>
+        </>
+      }
+    >
+      <div className="column">
+        <Field label={t("desktop.chat.worktree_name")} supporting={t("desktop.chat.worktree_name_hint")}>
+          {(id) => (
+            <input
+              id={id}
+              className="input"
+              autoFocus
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && submit()}
+            />
+          )}
+        </Field>
+        <Field label={t("desktop.chat.worktree_ref")} supporting={t("desktop.chat.worktree_ref_hint")}>
+          {(id) => (
+            <input
+              id={id}
+              className="input"
+              value={baseRef}
+              onChange={(e) => setBaseRef(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && submit()}
+            />
+          )}
+        </Field>
+      </div>
+    </Dialog>
   );
 }
 
