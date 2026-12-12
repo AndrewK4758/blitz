@@ -359,7 +359,7 @@ func TestExternalAgentConfinementAndListFilesConfined(t *testing.T) {
 		writeAgent(t, filepath.Join(extDir, "nested", ".git"), "hooks.md", "nested-git", "Nested Git")
 		extLink := filepath.Join(base, "ext-link")
 		if !tryAgentSymlink(t, extDir, extLink) {
-			t.Skip("symlinks require elevated privileges on windows")
+			t.Skipf("symlinks require elevated privileges on %s", runtime.GOOS)
 		}
 		require.True(t, tryAgentSymlink(t, filepath.Join("..", "..", "nested", ".git", "hooks.md"), filepath.Join(extAg, "nested-git.md")))
 		linkedFiles, err := ListFilesConfined(extDir, filepath.Join(extLink, ".agents", "agents"), blocked, isBuiltin)

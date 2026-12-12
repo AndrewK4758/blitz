@@ -875,7 +875,7 @@ func TestExternalSkillSetOriginsRaceAndReconfine(t *testing.T) {
 	t.Run("symlinked root aliases and escaping search dirs", func(t *testing.T) {
 		linkExt := filepath.Join(base, "link-ext")
 		if !trySkillSymlink(t, extDir, linkExt) {
-			t.Skip("symlinks require elevated privileges on windows")
+			t.Skipf("symlinks require elevated privileges on %s", runtime.GOOS)
 		}
 		require.NoError(t, os.Symlink(filepath.Join("..", ".agents", "skills", "ver-ok"), filepath.Join(extDir, ".git", "sym-ok")))
 		require.NoError(t, os.Symlink("..", filepath.Join(extDir, ".git", "loop")))

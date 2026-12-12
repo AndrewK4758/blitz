@@ -92,7 +92,7 @@ func TestWorkspaceExternalContextRootsAndInRootReads(t *testing.T) {
 
 	t.Run("symlinks blocked", func(t *testing.T) {
 		if !tryToolSymlink(t, filepath.Join(outside, "leak.md"), filepath.Join(extCtx, ".agents", "specs", "escape.md")) {
-			t.Skip("symlinks require elevated privileges on windows")
+			t.Skipf("symlinks require elevated privileges on %s", runtime.GOOS)
 		}
 		require.True(t, tryToolSymlink(t, filepath.Join(extCtx, ".env"), filepath.Join(extCtx, ".agents", "specs", "hidden-link.md")))
 		_, err := ws.ReadFileInRoot(extCtx, filepath.ToSlash(filepath.Join(".agents", "specs", "escape.md")), 0)
@@ -195,7 +195,7 @@ func TestWorkspaceExternalEdgeCases(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Join(extDir, ".git"), 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(extDir, ".git", "config"), []byte("[core]\n"), 0o644))
 		if !tryToolSymlink(t, filepath.Join(extDir, ".git"), filepath.Join(extDir, "git-link")) {
-			t.Skip("symlinks require elevated privileges on windows")
+			t.Skipf("symlinks require elevated privileges on %s", runtime.GOOS)
 		}
 		_, err := ws.StatInRoot(extDir, filepath.ToSlash(filepath.Join("git-link", "config")))
 		require.Error(t, err)
