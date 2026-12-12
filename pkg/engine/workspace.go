@@ -74,6 +74,9 @@ type Options struct {
 	// TrustProject loads the project settings that need trust for this
 	// run, without recording a decision (--trust-project).
 	TrustProject bool
+	// PluginBox optionally replaces the ScriptBox used to run plugin
+	// micro-CLIs (for tests running inside a nested sandbox).
+	PluginBox tools.ScriptBox
 }
 
 // Workspace is a folder opened in Blitz: everything a session needs.
@@ -114,14 +117,22 @@ type Workspace struct {
 	modelsUntil time.Time
 	// listedModels caches gateway model IDs (api/enterprise) for tier
 	// auto-matching without per-turn network calls (Implements: TIER-04, TIER-11).
-	listedMu     sync.RWMutex
-	listedModels []string
-	plugins      []plugins.Loaded
-	noticeMu     sync.Mutex
-	notices      map[string][]string // background processes' notices waiting, by session
-	styleMu      sync.Mutex
-	style        string // the output style ("": [ui] style, else none)
-	personality  string // the personality's name ("": default), under styleMu
+	listedMu       sync.RWMutex
+	listedModels   []string
+	pluginReloadMu sync.Mutex
+	pluginState    pluginLoadState
+	pluginsMu      sync.RWMutex
+	plugins        []plugins.Loaded
+	pluginStore    *plugins.Store
+	pluginTrust    *config.HashTrust
+	pluginCLI      *tools.PluginCLI
+	stagedMu       sync.Mutex
+	stagedPlugins  map[string]*tools.StagedPluginChanges
+	noticeMu       sync.Mutex
+	notices        map[string][]string // background processes' notices waiting, by session
+	styleMu        sync.Mutex
+	style          string // the output style ("": [ui] style, else none)
+	personality    string // the personality's name ("": default), under styleMu
 	// appendPrompt is added to the instructions for this run
 	// (--append-system-prompt).
 	appendPrompt string
@@ -186,7 +197,7 @@ type Workspace struct {
 	// (writing suggestions), which Close waits for.
 	bgCtx  context.Context
 	bgStop context.CancelFunc
-	bg     sync.WaitGroup
+	bg     tools.WorkGroup
 	// summaryMu lets one session summary be written at a time;
 	// summaryQueued are the sessions waiting for one (guarded by
 	// hookCtxMu).
@@ -365,6 +376,7 @@ func Open(ctx context.Context, cfg *config.Config, o Options) (*Workspace, error
 	w.tools.SetPageOpener(w.openPage)
 	w.tools.SetFileOpener(w.openFile)
 	w.tools.SetBlitzRunner(w.runBlitzCommand)
+	w.setupPluginCLI(cfg, o.PluginBox)
 	if note := w.tools.ModeNote(); note != nil {
 		o.Warn(i18n.T("mode.bypass_unavailable"))
 	}
@@ -560,6 +572,7 @@ func (w *Workspace) Close() error {
 	if w.engine != nil {
 		w.engine.StopTasks() // before their tools close
 	}
+	w.discardAllStagedPlugins()
 	if w.tools != nil {
 		w.dropUploads(time.Time{})
 		err = w.tools.Close()

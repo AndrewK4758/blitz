@@ -5,6 +5,7 @@ weight: 55
 
 What each release of Blitz brings, beyond the change list on [GitHub's releases page](https://github.com/retail-cortex/blitz/releases).
 
+- [Blitz 1.5.0](blitz-1.5.0.md): parallel git worktree threads and `blitz thread` CLI, mid-turn prompt queueing/steering, diff search and GitHub PR workflow, executable Python/Go plugin micro-CLIs (`blitz plugin run`, `/plugin`, Settings → Resources → Plugins), `blitz acp` Agent Client Protocol server, browser DOM annotations and cookie import, `/mcp` daemon endpoint, and historical usage view.
 - [Blitz 1.4.3](blitz-1.4.3.md): multi-root external workspace directories (`blitz config external-dirs`, Desktop Settings, Files shelf, search, and GraphRAG), lossless `recall_observation` archiving, silent-reasoning recovery, token-gated eval comparisons, `enterprise` provider enum, ADK v2.9.1, and CVE fixes.
 - [Blitz 1.4.1](blitz-1.4.1.md): native pure-Go workspace knowledge graph & Hybrid GraphRAG (`graph_workspace`, `/graph`, `blitz graph`), Type 3 built-in skills with `skillaudit` analyzers and LSP `outline`, unified monorepo exclusions, engine memory/isolation hardening, and fixed Linux sandbox scan-limit warnings.
 - [Blitz 1.4.0](blitz-1.4.0.md): opt-in model tiering and hub-and-spoke escalation (`/tiers`, `[tiers]`), dynamic thinking effort, optional edge compression and diff review, and ACP/optimizer hardening.

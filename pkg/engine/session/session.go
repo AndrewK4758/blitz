@@ -72,6 +72,39 @@ const (
 	OriginEval       = "eval"       // an eval's case (deleted once it's scored)
 )
 
+// Lifecycle states for a session (Implements: DESK-10, SES-62, SES-63).
+const (
+	LifecycleActive  = ""
+	LifecycleSnoozed = "snoozed"
+	LifecycleSettled = "settled"
+)
+
+// nowFunc returns the current time (overridden in tests).
+var nowFunc = time.Now
+
+// ValidateLifecycle reports whether state is a valid session lifecycle value
+// ("" active, "snoozed", or "settled"; Implements: DESK-10, SES-62, SES-63).
+func ValidateLifecycle(state string) error {
+	switch state {
+	case LifecycleActive, LifecycleSnoozed, LifecycleSettled:
+		return nil
+	default:
+		return fmt.Errorf("%w: %q", api.ErrInvalidLifecycle, state)
+	}
+}
+
+// LifecycleUpdate describes partial or full updates to a session's lifecycle
+// metadata (Implements: DESK-10, SES-62, SES-63).
+type LifecycleUpdate struct {
+	Pinned      *bool
+	Lifecycle   *string
+	SnoozeUntil *time.Time
+}
+
+func isSnoozeExpired(rec *SessionRecord, now time.Time) bool {
+	return rec != nil && rec.Lifecycle == LifecycleSnoozed && !rec.SnoozeUntil.IsZero() && !rec.SnoozeUntil.After(now)
+}
+
 // SessionRecord holds persistent metadata and chat history for a session.
 type SessionRecord struct {
 	ID           string    `json:"id"`
@@ -113,6 +146,21 @@ type SessionRecord struct {
 	// Origin is what started the session: OriginWorker, OriginBackground,
 	// or "" for a chat.
 	Origin string `json:"origin,omitempty"`
+	// Worktree, WorktreePath, and WorktreeBranch bind a session to an
+	// isolated git worktree (<repo>/.blitz/worktrees/<name> on blitz/<name>;
+	// Implements: DESK-07, SRV-06, SES-60).
+	Worktree       string `json:"worktree,omitempty"`
+	WorktreePath   string `json:"worktree_path,omitempty"`
+	WorktreeBranch string `json:"worktree_branch,omitempty"`
+	// PRNumber and WatchPR associate a session with a GitHub pull request and
+	// enable daemon PR watch polling (Implements: DESK-09, SRV-07, SES-64, SES-65).
+	PRNumber int  `json:"pr_number,omitempty"`
+	WatchPR  bool `json:"watch_pr,omitempty"`
+	// Pinned, Lifecycle, and SnoozeUntil track sidebar thread lifecycle state
+	// ("" active, "snoozed", "settled"; Implements: DESK-10, SES-62, SES-63).
+	Pinned      bool      `json:"pinned,omitempty"`
+	Lifecycle   string    `json:"lifecycle,omitempty"`
+	SnoozeUntil time.Time `json:"snooze_until,omitzero"`
 	// Messages is populated by Load and for the active session; List leaves it
 	// empty and reports MessageCount instead.
 	Messages []Message `json:"messages,omitempty"`
@@ -176,7 +224,14 @@ func (s *Storage) Workspace() string {
 	return s.workspace
 }
 
+// worktreesDir is the relative directory under a repository root that holds
+// Blitz git worktrees (matches pkg/worktree.Dir).
+const worktreesDir = ".blitz/worktrees"
+
 // ListWorkspace returns sessions belonging to workspace, newest first.
+// Querying a repository root aggregates both main-checkout sessions and
+// child worktree sessions under <workspace>/.blitz/worktrees/*
+// (Implements: DESK-07, SRV-06, SES-60).
 func (s *Storage) ListWorkspace(workspace string) ([]*SessionRecord, error) {
 	all, err := s.List()
 	if err != nil {
@@ -184,11 +239,32 @@ func (s *Storage) ListWorkspace(workspace string) ([]*SessionRecord, error) {
 	}
 	var out []*SessionRecord
 	for _, r := range all {
-		if r.Workspace == workspace {
+		if belongsToWorkspace(r, workspace) {
 			out = append(out, r)
 		}
 	}
 	return out, nil
+}
+
+// belongsToWorkspace reports whether r belongs directly to workspace or to a
+// child Blitz worktree under <workspace>/.blitz/worktrees/* (SES-60).
+func belongsToWorkspace(r *SessionRecord, workspace string) bool {
+	if r.Workspace == workspace {
+		return true
+	}
+	if workspace == "" {
+		return false
+	}
+	prefix := filepath.Join(filepath.Clean(workspace), filepath.FromSlash(worktreesDir)) + string(filepath.Separator)
+	return isChildWorktree(r.Workspace, prefix) || isChildWorktree(r.WorktreePath, prefix)
+}
+
+func isChildWorktree(dir, prefix string) bool {
+	if dir == "" {
+		return false
+	}
+	clean := filepath.Clean(dir)
+	return strings.HasPrefix(clean, prefix) && len(clean) > len(prefix)
 }
 
 // NewStorage creates session storage in the specified directory.
@@ -398,11 +474,35 @@ func (s *Storage) Rename(title string) error {
 }
 
 // Active returns a snapshot of the currently active session, or nil.
+// If the active session's snooze timer has expired, it auto-wakes to active
+// (Implements: DESK-10, SES-62).
 func (s *Storage) Active() *SessionRecord {
+	now := nowFunc()
 	s.mu.RLock()
-	defer s.mu.RUnlock()
+	if s.active == nil {
+		s.mu.RUnlock()
+		return nil
+	}
+	expired := isSnoozeExpired(s.active, now)
+	if !expired {
+		cp := *s.active
+		cp.Messages = append([]Message(nil), s.active.Messages...)
+		s.mu.RUnlock()
+		return &cp
+	}
+	s.mu.RUnlock()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.active == nil {
 		return nil
+	}
+	if isSnoozeExpired(s.active, nowFunc()) {
+		s.active.Lifecycle = LifecycleActive
+		s.active.SnoozeUntil = time.Time{}
+		if !s.unsaved {
+			_ = s.writeMeta(s.active)
+		}
 	}
 	cp := *s.active
 	cp.Messages = append([]Message(nil), s.active.Messages...)
@@ -432,10 +532,21 @@ func (s *Storage) Load(id string) (*SessionRecord, error) {
 		return nil, err
 	}
 
+	dirty := false
 	// Sessions saved before sessions were workspace-scoped are adopted by
 	// the workspace that resumes them, so --continue finds them afterwards.
 	if rec.Workspace == "" && s.workspace != "" {
 		rec.Workspace = s.workspace
+		dirty = true
+	}
+	// Auto-wake a snoozed session once its snooze_until timer has passed
+	// (Implements: DESK-10, SES-62).
+	if isSnoozeExpired(rec, nowFunc()) {
+		rec.Lifecycle = LifecycleActive
+		rec.SnoozeUntil = time.Time{}
+		dirty = true
+	}
+	if dirty {
 		if err := s.writeMeta(rec); err != nil {
 			return nil, err
 		}
@@ -650,6 +761,187 @@ func (s *Storage) SetModel(id, ref string) error {
 	return s.writeMeta(rec)
 }
 
+// SetWorktree records git worktree metadata on session id
+// (Implements: DESK-07, SRV-06, SES-60).
+func (s *Storage) SetWorktree(id, name, path, branch string) error {
+	if err := ValidateID(id); err != nil {
+		return err
+	}
+	if o := s.ownerOf(id); o != nil {
+		return o.SetWorktree(id, name, path, branch)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.active != nil && s.active.ID == id {
+		s.active.Worktree = name
+		s.active.WorktreePath = path
+		s.active.WorktreeBranch = branch
+		if s.unsaved {
+			return nil
+		}
+		return s.writeMeta(s.active)
+	}
+	rec, err := s.readMeta(id)
+	if err != nil {
+		return err
+	}
+	rec.Worktree = name
+	rec.WorktreePath = path
+	rec.WorktreeBranch = branch
+	return s.writeMeta(rec)
+}
+
+// PullRequest returns the associated PR number and watch flag for session id
+// (Implements: DESK-09, SRV-07, SES-64, SES-65).
+func (s *Storage) PullRequest(id string) (int, bool, error) {
+	if err := ValidateID(id); err != nil {
+		return 0, false, err
+	}
+	if o := s.ownerOf(id); o != nil {
+		return o.PullRequest(id)
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.active != nil && s.active.ID == id {
+		return s.active.PRNumber, s.active.WatchPR, nil
+	}
+	rec, err := s.readMeta(id)
+	if err != nil {
+		return 0, false, err
+	}
+	return rec.PRNumber, rec.WatchPR, nil
+}
+
+// SetPullRequest records the associated GitHub PR number and watch flag on
+// session id (Implements: DESK-09, SRV-07, SES-64, SES-65).
+func (s *Storage) SetPullRequest(id string, prNumber int, watch bool) error {
+	if err := ValidateID(id); err != nil {
+		return err
+	}
+	if o := s.ownerOf(id); o != nil {
+		return o.SetPullRequest(id, prNumber, watch)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.active != nil && s.active.ID == id {
+		if prNumber > 0 {
+			s.active.PRNumber = prNumber
+		}
+		s.active.WatchPR = watch
+		return s.writeMeta(s.active)
+	}
+	rec, err := s.readMeta(id)
+	if err != nil {
+		return err
+	}
+	if prNumber > 0 {
+		rec.PRNumber = prNumber
+	}
+	rec.WatchPR = watch
+	return s.writeMeta(rec)
+}
+
+// SetLifecycle updates a session's pinned state, lifecycle ("", "snoozed",
+// "settled"), and optional snooze_until timestamp
+// (Implements: DESK-10, SES-62, SES-63).
+func (s *Storage) SetLifecycle(id string, upd LifecycleUpdate) (*SessionRecord, error) {
+	if err := ValidateID(id); err != nil {
+		return nil, err
+	}
+	if upd.Lifecycle != nil {
+		if err := ValidateLifecycle(*upd.Lifecycle); err != nil {
+			return nil, err
+		}
+	}
+	if o := s.ownerOf(id); o != nil {
+		return o.SetLifecycle(id, upd)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var rec *SessionRecord
+	isActive := s.active != nil && s.active.ID == id
+	if isActive {
+		rec = s.active
+	} else {
+		var err error
+		rec, err = s.readMeta(id)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("%w: %s", api.ErrSessionNotFound, id)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if upd.Pinned != nil {
+		rec.Pinned = *upd.Pinned
+	}
+	if upd.Lifecycle != nil {
+		rec.Lifecycle = *upd.Lifecycle
+		if rec.Lifecycle == LifecycleSnoozed {
+			if upd.SnoozeUntil != nil {
+				rec.SnoozeUntil = *upd.SnoozeUntil
+			} else {
+				rec.SnoozeUntil = time.Time{}
+			}
+		} else {
+			rec.SnoozeUntil = time.Time{}
+		}
+	} else if upd.SnoozeUntil != nil && rec.Lifecycle == LifecycleSnoozed {
+		rec.SnoozeUntil = *upd.SnoozeUntil
+	}
+
+	if !isActive || !s.unsaved {
+		if err := s.writeMeta(rec); err != nil {
+			return nil, err
+		}
+	}
+	cp := *rec
+	cp.Messages = append([]Message(nil), rec.Messages...)
+	return &cp, nil
+}
+
+// Wake clears a snoozed session back to active (e.g., when snooze_until passes
+// or a turn raises a pending approval or question; Implements: DESK-10, SES-62).
+// Returns true if the session transitioned from snoozed to active.
+func (s *Storage) Wake(id string) (bool, error) {
+	if err := ValidateID(id); err != nil {
+		return false, err
+	}
+	if o := s.ownerOf(id); o != nil {
+		return o.Wake(id)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var rec *SessionRecord
+	isActive := s.active != nil && s.active.ID == id
+	if isActive {
+		rec = s.active
+	} else {
+		var err error
+		rec, err = s.readMeta(id)
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+	if rec.Lifecycle != LifecycleSnoozed {
+		return false, nil
+	}
+	rec.Lifecycle = LifecycleActive
+	rec.SnoozeUntil = time.Time{}
+	if !isActive || !s.unsaved {
+		if err := s.writeMeta(rec); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
 // Optimizer returns session id's optimizer settings (the zero value, off,
 // when none are set); fs.ErrNotExist when there is no such session.
 func (s *Storage) Optimizer(id string) (optimizer.Settings, error) {
@@ -744,18 +1036,20 @@ func (s *Storage) SetTiers(id string, t tiers.Settings) error {
 }
 
 // List returns saved session metadata sorted by update time descending.
-// Message bodies are not read.
+// Message bodies are not read. Snoozed sessions whose snooze_until has passed
+// auto-wake back to active (Implements: DESK-10, SES-62).
 func (s *Storage) List() ([]*SessionRecord, error) {
+	now := nowFunc()
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
+		s.mu.RUnlock()
 		return nil, err
 	}
 
 	seen := make(map[string]bool)
 	var sessions []*SessionRecord
+	var expired []string
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() || !strings.HasSuffix(name, metaSuffix) {
@@ -765,6 +1059,11 @@ func (s *Storage) List() ([]*SessionRecord, error) {
 			seen[rec.ID] = true
 			if rec.MessageCount == 0 && !s.hasEvents(rec.ID) {
 				continue // an empty chat, saved before chats were saved lazily
+			}
+			if isSnoozeExpired(rec, now) {
+				rec.Lifecycle = LifecycleActive
+				rec.SnoozeUntil = time.Time{}
+				expired = append(expired, rec.ID)
 			}
 			sessions = append(sessions, rec)
 		}
@@ -783,6 +1082,11 @@ func (s *Storage) List() ([]*SessionRecord, error) {
 			rec.Messages = nil
 			sessions = append(sessions, rec)
 		}
+	}
+	s.mu.RUnlock()
+
+	for _, id := range expired {
+		_, _ = s.Wake(id)
 	}
 
 	sort.Slice(sessions, func(i, j int) bool {

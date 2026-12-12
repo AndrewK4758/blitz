@@ -48,6 +48,9 @@ export const windowMethods = [
   "PreviewConsole",
   "PreviewPrintPDF",
   "PreviewPicture",
+  // Built-in browser DOM element picker (Implements: DESK-11, DSK-125).
+  "PreviewPickElement",
+  "PreviewCancelPick",
   // The Files view's drags to and from the computer (EL-15).
   "DragOut",
   "TrashDropped",

@@ -729,3 +729,343 @@ func TestDelete(t *testing.T) {
 		})
 	}
 }
+
+// Implements: DESK-07, SRV-06, SES-60, SES-61
+func TestListWorkspaceAggregatesWorktrees(t *testing.T) {
+	dir := t.TempDir()
+	repo := filepath.Join(dir, "repo")
+	wt1 := filepath.Join(repo, ".blitz", "worktrees", "wt-1")
+	wt2 := filepath.Join(repo, ".blitz", "worktrees", "wt-2")
+	otherRepo := filepath.Join(dir, "repo2")
+	otherWT := filepath.Join(otherRepo, ".blitz", "worktrees", "wt-other")
+
+	s, err := NewStorage(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { s.Release() })
+
+	// 1. Main checkout session.
+	s.SetWorkspace(repo)
+	mainRec, err := s.CreateSession("session-main", "", "blitz")
+	require.NoError(t, err)
+	require.NoError(t, s.AddMessage("user", "main prompt"))
+
+	// 2. Worktree session whose Workspace and WorktreePath are under <repo>/.blitz/worktrees/wt-1.
+	s.SetWorkspace(wt1)
+	wt1Rec, err := s.CreateSession("session-wt1", "", "blitz")
+	require.NoError(t, err)
+	require.NoError(t, s.SetWorktree(wt1Rec.ID, "wt-1", wt1, "blitz/wt-1"))
+	require.NoError(t, s.AddMessage("user", "wt1 prompt"))
+
+	// 3. Session with only WorktreePath under <repo>/.blitz/worktrees/wt-2.
+	s.SetWorkspace(filepath.Join(dir, "elsewhere"))
+	wt2Rec, err := s.CreateSession("session-wt2", "", "blitz")
+	require.NoError(t, err)
+	require.NoError(t, s.AddMessage("user", "wt2 prompt"))
+	require.NoError(t, s.SetWorktree(wt2Rec.ID, "wt-2", wt2, "blitz/wt-2"))
+
+	// 4. Sibling repository worktree session (must NOT appear under repo).
+	s.SetWorkspace(otherWT)
+	otherRec, err := s.CreateSession("session-other", "", "blitz")
+	require.NoError(t, err)
+	require.NoError(t, s.SetWorktree(otherRec.ID, "wt-other", otherWT, "blitz/wt-other"))
+	require.NoError(t, s.AddMessage("user", "other repo prompt"))
+
+	// 5. Legacy unscoped session.
+	s.SetWorkspace("")
+	legacyRec, err := s.CreateSession("session-legacy", "", "blitz")
+	require.NoError(t, err)
+	require.NoError(t, s.AddMessage("user", "legacy prompt"))
+
+	gotIDs := func(list []*SessionRecord) []string {
+		ids := make([]string, len(list))
+		for i, r := range list {
+			ids[i] = r.ID
+		}
+		return ids
+	}
+
+	parentList, err := s.ListWorkspace(repo)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{mainRec.ID, wt1Rec.ID, wt2Rec.ID}, gotIDs(parentList))
+
+	for _, r := range parentList {
+		if r.ID == wt1Rec.ID {
+			assert.Equal(t, "wt-1", r.Worktree)
+			assert.Equal(t, wt1, r.WorktreePath)
+			assert.Equal(t, "blitz/wt-1", r.WorktreeBranch)
+		}
+	}
+
+	// Querying a specific worktree returns only that worktree's sessions.
+	wt1List, err := s.ListWorkspace(wt1)
+	require.NoError(t, err)
+	assert.Equal(t, []string{wt1Rec.ID}, gotIDs(wt1List))
+
+	// Querying empty workspace returns only legacy sessions.
+	legacyList, err := s.ListWorkspace("")
+	require.NoError(t, err)
+	assert.Equal(t, []string{legacyRec.ID}, gotIDs(legacyList))
+
+	// Querying otherRepo returns only otherRec.
+	otherList, err := s.ListWorkspace(otherRepo)
+	require.NoError(t, err)
+	assert.Equal(t, []string{otherRec.ID}, gotIDs(otherList))
+}
+
+// Implements: DESK-07, SRV-06, SES-60, SES-61
+func TestSetWorktree(t *testing.T) {
+	storageDir := t.TempDir()
+	s, err := NewStorage(storageDir)
+	require.NoError(t, err)
+	t.Cleanup(func() { s.Release() })
+
+	assert.ErrorIs(t, s.SetWorktree("../bad", "wt", "/p", "blitz/wt"), ErrInvalidID)
+	assert.Error(t, s.SetWorktree("session-missing", "wt", "/p", "blitz/wt"))
+
+	// Saved session modified from another storage instance while not active.
+	rec, err := s.CreateSession("session-saved", "", "blitz")
+	require.NoError(t, err)
+	require.NoError(t, s.AddMessage("user", "hello"))
+	s.Release()
+
+	other, err := NewStorage(storageDir)
+	require.NoError(t, err)
+	t.Cleanup(func() { other.Release() })
+	require.NoError(t, other.SetWorktree(rec.ID, "wt-a", "/repo/.blitz/worktrees/wt-a", "blitz/wt-a"))
+
+	loaded, err := other.Load(rec.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "wt-a", loaded.Worktree)
+	assert.Equal(t, "/repo/.blitz/worktrees/wt-a", loaded.WorktreePath)
+	assert.Equal(t, "blitz/wt-a", loaded.WorktreeBranch)
+
+	// Delegating SetWorktree when another storage owns the active session.
+	require.NoError(t, s.SetWorktree(rec.ID, "wt-b", "/repo/.blitz/worktrees/wt-b", "blitz/wt-b"))
+	assert.Equal(t, "wt-b", other.Active().Worktree)
+}
+
+// Implements: DESK-10, SES-62, SES-63
+func TestSetLifecycleAndSnoozeAutoWake(t *testing.T) {
+	storageDir := t.TempDir()
+	s, err := NewStorage(storageDir)
+	require.NoError(t, err)
+	t.Cleanup(func() { s.Release() })
+	s.SetWorkspace("/repo")
+
+	boolPtr := func(v bool) *bool { return &v }
+	strPtr := func(v string) *string { return &v }
+	timePtr := func(v time.Time) *time.Time { return &v }
+
+	// Invalid ID and invalid lifecycle are rejected.
+	_, err = s.SetLifecycle("../bad", LifecycleUpdate{Pinned: boolPtr(true)})
+	assert.ErrorIs(t, err, ErrInvalidID)
+	_, err = s.SetLifecycle("session-1", LifecycleUpdate{Lifecycle: strPtr("bogus")})
+	assert.ErrorIs(t, err, api.ErrInvalidLifecycle)
+	_, err = s.SetLifecycle("session-missing", LifecycleUpdate{Pinned: boolPtr(true)})
+	assert.ErrorIs(t, err, api.ErrSessionNotFound)
+
+	// Create and save a session.
+	rec, err := s.CreateSession("session-life", "", "blitz")
+	require.NoError(t, err)
+	require.NoError(t, s.AddMessage("user", "track lifecycle"))
+
+	// Pinning does not alter lifecycle.
+	got, err := s.SetLifecycle(rec.ID, LifecycleUpdate{Pinned: boolPtr(true)})
+	require.NoError(t, err)
+	assert.True(t, got.Pinned)
+	assert.Equal(t, LifecycleActive, got.Lifecycle)
+
+	// Snooze with a future wake time persists and keeps Pinned intact.
+	base := time.Date(2026, 12, 11, 15, 0, 0, 0, time.UTC)
+	origNow := nowFunc
+	nowFunc = func() time.Time { return base }
+	t.Cleanup(func() { nowFunc = origNow })
+
+	wakeAt := base.Add(2 * time.Hour)
+	got, err = s.SetLifecycle(rec.ID, LifecycleUpdate{
+		Lifecycle:   strPtr(LifecycleSnoozed),
+		SnoozeUntil: timePtr(wakeAt),
+	})
+	require.NoError(t, err)
+	assert.True(t, got.Pinned)
+	assert.Equal(t, LifecycleSnoozed, got.Lifecycle)
+	assert.True(t, got.SnoozeUntil.Equal(wakeAt))
+
+	// Before wakeAt, List and Active keep the session snoozed.
+	listed, err := s.ListWorkspace("/repo")
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	assert.Equal(t, LifecycleSnoozed, listed[0].Lifecycle)
+	assert.True(t, listed[0].SnoozeUntil.Equal(wakeAt))
+	assert.Equal(t, LifecycleSnoozed, s.Active().Lifecycle)
+
+	// Once snooze_until passes, List auto-wakes and persists the transition.
+	nowFunc = func() time.Time { return wakeAt.Add(time.Minute) }
+	listed, err = s.ListWorkspace("/repo")
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	assert.Equal(t, LifecycleActive, listed[0].Lifecycle)
+	assert.True(t, listed[0].SnoozeUntil.IsZero())
+	assert.Equal(t, LifecycleActive, s.Active().Lifecycle)
+
+	// Re-snooze indefinitely and wake explicitly (e.g. approval/question event).
+	got, err = s.SetLifecycle(rec.ID, LifecycleUpdate{Lifecycle: strPtr(LifecycleSnoozed)})
+	require.NoError(t, err)
+	assert.Equal(t, LifecycleSnoozed, got.Lifecycle)
+	assert.True(t, got.SnoozeUntil.IsZero())
+
+	woke, err := s.Wake(rec.ID)
+	require.NoError(t, err)
+	assert.True(t, woke)
+	assert.Equal(t, LifecycleActive, s.Active().Lifecycle)
+
+	// Second Wake is a no-op.
+	woke, err = s.Wake(rec.ID)
+	require.NoError(t, err)
+	assert.False(t, woke)
+
+	// Settling clears snooze_until and persists; delegating from another storage works.
+	got, err = s.SetLifecycle(rec.ID, LifecycleUpdate{
+		Lifecycle:   strPtr(LifecycleSnoozed),
+		SnoozeUntil: timePtr(base.Add(5 * time.Hour)),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, LifecycleSnoozed, got.Lifecycle)
+
+	other, err := NewStorage(storageDir)
+	require.NoError(t, err)
+	t.Cleanup(func() { other.Release() })
+	got, err = other.SetLifecycle(rec.ID, LifecycleUpdate{
+		Pinned:    boolPtr(false),
+		Lifecycle: strPtr(LifecycleSettled),
+	})
+	require.NoError(t, err)
+	assert.False(t, got.Pinned)
+	assert.Equal(t, LifecycleSettled, got.Lifecycle)
+	assert.True(t, got.SnoozeUntil.IsZero())
+
+	// Auto-wake also fires on Load when snooze_until expired while closed.
+	s.Release()
+	_, err = other.SetLifecycle(rec.ID, LifecycleUpdate{
+		Lifecycle:   strPtr(LifecycleSnoozed),
+		SnoozeUntil: timePtr(base), // already expired relative to wakeAt+1m
+	})
+	require.NoError(t, err)
+	loaded, err := other.Load(rec.ID)
+	require.NoError(t, err)
+	assert.Equal(t, LifecycleActive, loaded.Lifecycle)
+	assert.True(t, loaded.SnoozeUntil.IsZero())
+}
+
+func TestStorageUncoveredBranches(t *testing.T) {
+	strPtr := func(v string) *string { return &v }
+
+	t.Run("Active wakes expired snooze", func(t *testing.T) {
+		origNow := nowFunc
+		base := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+		nowFunc = func() time.Time { return base }
+		t.Cleanup(func() { nowFunc = origNow })
+
+		s, err := NewStorage(t.TempDir())
+		require.NoError(t, err)
+		t.Cleanup(func() { s.Release() })
+		rec, err := s.CreateSession("snooze-wake", "", "blitz")
+		require.NoError(t, err)
+		require.NoError(t, s.AddMessage("user", "hello"))
+
+		wakeAt := base.Add(5 * time.Minute)
+		_, err = s.SetLifecycle(rec.ID, LifecycleUpdate{
+			Lifecycle:   strPtr(LifecycleSnoozed),
+			SnoozeUntil: &wakeAt,
+		})
+		require.NoError(t, err)
+
+		nowFunc = func() time.Time { return wakeAt.Add(time.Minute) }
+		active := s.Active()
+		require.NotNil(t, active)
+		assert.Equal(t, LifecycleActive, active.Lifecycle)
+		assert.True(t, active.SnoozeUntil.IsZero())
+	})
+
+	t.Run("PullRequest and SetPullRequest non-active, owner delegation, and error paths", func(t *testing.T) {
+		dir := t.TempDir()
+		s, err := NewStorage(dir)
+		require.NoError(t, err)
+		t.Cleanup(func() { s.Release() })
+
+		rec1, err := s.CreateSession("pr-1", "", "blitz")
+		require.NoError(t, err)
+		require.NoError(t, s.AddMessage("user", "first"))
+
+		// Delegate via a second Storage while rec1 is owned by s.
+		other, err := NewStorage(dir)
+		require.NoError(t, err)
+		t.Cleanup(func() { other.Release() })
+		require.NoError(t, other.SetPullRequest(rec1.ID, 7, true))
+		pr, watch, err := other.PullRequest(rec1.ID)
+		require.NoError(t, err)
+		assert.Equal(t, 7, pr)
+		assert.True(t, watch)
+
+		// Create a second session so rec1 is no longer active.
+		_, err = s.CreateSession("pr-2", "", "blitz")
+		require.NoError(t, err)
+		require.NoError(t, s.AddMessage("user", "second"))
+
+		_, _, err = s.PullRequest("../invalid")
+		require.Error(t, err)
+
+		err = s.SetPullRequest("../invalid", 10, true)
+		require.Error(t, err)
+
+		_, _, err = s.PullRequest("nonexistent-id")
+		require.Error(t, err)
+
+		err = s.SetPullRequest("nonexistent-id", 10, true)
+		require.Error(t, err)
+
+		err = s.SetPullRequest(rec1.ID, 42, false)
+		require.NoError(t, err)
+
+		pr, watch, err = s.PullRequest(rec1.ID)
+		require.NoError(t, err)
+		assert.Equal(t, 42, pr)
+		assert.False(t, watch)
+	})
+
+	t.Run("Wake and SetLifecycle error and SnoozeUntil update branches", func(t *testing.T) {
+		dir := t.TempDir()
+		s, err := NewStorage(dir)
+		require.NoError(t, err)
+		t.Cleanup(func() { s.Release() })
+
+		rec1, err := s.CreateSession("s-1", "", "blitz")
+		require.NoError(t, err)
+		require.NoError(t, s.AddMessage("user", "one"))
+		_, err = s.CreateSession("s-2", "", "blitz")
+		require.NoError(t, err)
+		require.NoError(t, s.AddMessage("user", "two"))
+
+		// SetLifecycle updates SnoozeUntil on a snoozed non-active session when Lifecycle is nil.
+		t1 := time.Now().UTC().Add(time.Hour)
+		t2 := t1.Add(time.Hour)
+		_, err = s.SetLifecycle(rec1.ID, LifecycleUpdate{Lifecycle: strPtr(LifecycleSnoozed), SnoozeUntil: &t1})
+		require.NoError(t, err)
+		updated, err := s.SetLifecycle(rec1.ID, LifecycleUpdate{SnoozeUntil: &t2})
+		require.NoError(t, err)
+		assert.WithinDuration(t, t2, updated.SnoozeUntil, time.Second)
+
+		// Wake on invalid ID, nonexistent ID, and non-snoozed ID.
+		_, err = s.Wake("../bad")
+		require.Error(t, err)
+		woke, err := s.Wake("nonexistent-id")
+		require.NoError(t, err)
+		assert.False(t, woke)
+		woke, err = s.Wake(rec1.ID)
+		require.NoError(t, err)
+		assert.True(t, woke)
+		woke, err = s.Wake(rec1.ID)
+		require.NoError(t, err)
+		assert.False(t, woke)
+	})
+}

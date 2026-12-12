@@ -20,6 +20,7 @@ An agent starts dev servers, watchers and test runners in the background and mov
 ## 2. What's listed
 
 - **PR-01** Only what the agents start: the background processes of the agent's shell tool (`run_shell_command` with `background`)—including foreground and background sub-agents and worktree-isolated tasks (`WithSharedProcesses`)—in every open workspace, each with the session whose turn started it. Commands the person runs (`!cmd`) and other programs aren't.
+- **PR-02** Active `blitzd` threads count as processes in the daemon's process table (`ListRunningProcesses`, `WatchProcesses`, `ListProcesses`, `GetProcessOutput`, and `KillProcess`): foreground turns (`RunTurn`), stream-resilient live turns (including `prwatch-` PR-watch turns), background runs (`blitz --bg`, `blitz thread`, worktree runs, and MCP async runs), and synchronous MCP thread/workflow runs. Each active thread allocates a positive ID above `1_000_000` (so IDs never collide with shell process IDs `1, 2, …`), uses a short single-line understandable name (e.g. `thread: Fix auth login`, `thread (wt: auth): Fix auth login`, `thread (pr #42): Check CI failure`, `thread (bg): Generate release notes`), pushes immediately to `WatchProcesses` on start and end, exposes status/session/runtime/prompt/recent events through `GetProcessOutput`, and cancels cleanly through `KillProcess`.
 
 ## 3. Health
 

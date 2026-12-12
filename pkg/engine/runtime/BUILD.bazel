@@ -94,6 +94,7 @@ go_library(
         "//apps/cli/internal/tui:__pkg__",
         "//apps/service:__subpackages__",
         "//pkg/service:__subpackages__",
+        "//pkg/acp/bridge:__pkg__",
         "//pkg/client:__pkg__",
         "//pkg/engine:__subpackages__",
         "//pkg/pageserver:__pkg__",

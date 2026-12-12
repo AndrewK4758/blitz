@@ -112,13 +112,15 @@ func (r *Registry) SpeakerErr() error { return r.speech.get().err }
 
 // hidden reports whether a registered tool is left out of agents' lists
 // for now: generate_audio without a speech model, generate_image without
-// an image model.
+// an image model, or run_plugin_command without any trusted agent-enabled plugin.
 func (r *Registry) hidden(name string) bool {
 	switch name {
 	case "generate_audio":
 		return r.speech.get().speaker == nil
 	case "generate_image":
 		return r.paint.get().painter == nil
+	case "run_plugin_command":
+		return !r.hasEligiblePluginCommands()
 	}
 	return false
 }

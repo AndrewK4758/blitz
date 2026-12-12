@@ -39,6 +39,7 @@ tools:
   - activate_skill
   - read_skill_file
   - run_skill_script
+  - run_plugin_command
   - list_agents
   - invoke_agent
   - list_tasks

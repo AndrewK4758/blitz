@@ -47,6 +47,18 @@ const IncludeFile = ".worktreeinclude"
 // ErrNotRepo means the directory isn't in a git repository.
 var ErrNotRepo = errors.New("not in a git repository")
 
+// ErrExists means a worktree with that name already exists.
+var ErrExists = errors.New("exists already")
+
+// ErrInvalidName means a worktree name has disallowed characters.
+var ErrInvalidName = errors.New("can't name a worktree")
+
+// ErrNotFound means no Blitz worktree with that name exists.
+var ErrNotFound = errors.New("no worktree")
+
+// ErrDirty means a worktree has uncommitted changes to tracked files.
+var ErrDirty = errors.New("worktree has uncommitted changes")
+
 // Worktree is one of Blitz's worktrees.
 type Worktree struct {
 	Name   string
@@ -100,14 +112,14 @@ func Create(dir, name, ref string) (Worktree, error) {
 		name = NewName("wt-")
 	}
 	if !validName.MatchString(name) {
-		return Worktree{}, fmt.Errorf("%q can't name a worktree: letters, digits, '.', '_' and '-'", name)
+		return Worktree{}, fmt.Errorf("%q %w: letters, digits, '.', '_' and '-'", name, ErrInvalidName)
 	}
 	if ref == "" {
 		ref = "HEAD"
 	}
 	w := Worktree{Name: name, Path: filepath.Join(root, Dir, name), Branch: BranchPrefix + name}
 	if _, err := os.Stat(w.Path); err == nil {
-		return Worktree{}, fmt.Errorf("worktree %q exists already (%s)", name, w.Path)
+		return Worktree{}, fmt.Errorf("worktree %q %w (%s)", name, ErrExists, w.Path)
 	}
 	// Before git adds it: git writes beside the exclude file, so one that
 	// can't be written fails the worktree anyway.
@@ -184,7 +196,50 @@ func Remove(dir, name string, force bool) (Worktree, error) {
 		}
 		return w, nil
 	}
-	return Worktree{}, fmt.Errorf("no worktree %q", name)
+	return Worktree{}, fmt.Errorf("%w %q", ErrNotFound, name)
+}
+
+// Settle cleans up and removes a clean Blitz worktree, prunes stale worktree
+// registrations, and optionally deletes its blitz/<name> branch when fully
+// merged (Implements: DESK-07, SRV-06, SES-60, SES-61).
+func Settle(dir, name string, deleteBranch bool) error {
+	root, err := Root(dir)
+	if err != nil {
+		return err
+	}
+	list, err := List(root)
+	if err != nil {
+		return err
+	}
+	var target *Worktree
+	for i := range list {
+		if list[i].Name == name {
+			target = &list[i]
+			break
+		}
+	}
+	if target == nil {
+		return fmt.Errorf("%w %q", ErrNotFound, name)
+	}
+	if !target.Missing {
+		if Dirty(*target) {
+			return fmt.Errorf("worktree %q: %w", name, ErrDirty)
+		}
+		if _, err := Remove(root, name, false); err != nil {
+			return err
+		}
+	}
+	if err := Prune(root); err != nil {
+		return err
+	}
+	if deleteBranch && strings.HasPrefix(target.Branch, BranchPrefix) {
+		if _, err := git(root, "show-ref", "--verify", "--quiet", "refs/heads/"+target.Branch); err == nil {
+			if _, err := git(root, "branch", "-d", target.Branch); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // Prune forgets worktrees whose folders are gone.

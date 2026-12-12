@@ -42,7 +42,22 @@ type SessionInfo struct {
 	Origin string
 	// Model is the conversation's own model, "" when it runs on the
 	// workspace's (spec_056 CA-100).
-	Model        string
+	Model string
+	// Worktree, WorktreePath, and WorktreeBranch bind a session to an
+	// isolated git worktree (<repo>/.blitz/worktrees/<name> on blitz/<name>;
+	// Implements: DESK-07, SRV-06, SES-60).
+	Worktree       string
+	WorktreePath   string
+	WorktreeBranch string
+	// PRNumber and WatchPR bind a session to a GitHub pull request and track
+	// background PR watch polling (Implements: DESK-09, SRV-07, SES-64, SES-65).
+	PRNumber int
+	WatchPR  bool
+	// Pinned, Lifecycle, and SnoozeUntil track thread lifecycle state
+	// ("" active, "snoozed", "settled"; Implements: DESK-10, SES-62, SES-63).
+	Pinned       bool
+	Lifecycle    string
+	SnoozeUntil  time.Time
 	MessageCount int
 	Created      time.Time
 	Updated      time.Time
@@ -75,6 +90,10 @@ var ErrSessionOpen = errors.New("the session is open: switch to another first")
 
 // ErrSessionNotFound reports a session ID with no saved session.
 var ErrSessionNotFound = errors.New("no such session")
+
+// ErrInvalidLifecycle reports an unrecognized session lifecycle state
+// (Implements: DESK-10, SES-62, SES-63).
+var ErrInvalidLifecycle = errors.New("invalid session lifecycle")
 
 // ResumeError reports a session that can't be resumed: none is saved for
 // this workspace, or no session has the given ID or snapshot name.

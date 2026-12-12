@@ -17,7 +17,7 @@
 import { create } from "@bufbuild/protobuf";
 import { describe, expect, it } from "vitest";
 import { DataTableSchema } from "./gen/blitz/v1/workspace_pb";
-import { acceptAttribute, acceptedAs, clock, describeImage, failedUpload, isDocument, maxUploadBytes, readyIds, rejectReason, uploading, webBlocks, databaseBlock, queryBlock, type Accepted, type Attachment } from "./attachments";
+import { acceptAttribute, acceptedAs, citationBlock, clock, compactQuote, describeImage, failedUpload, formatLineRange, isDocument, maxUploadBytes, readyIds, rejectReason, reviewCommentBlock, reviewCommentNote, uploading, webBlocks, webElementBlock, databaseBlock, queryBlock, type Accepted, type Attachment } from "./attachments";
 
 // What the service reports for a Claude model, and for Gemini.
 const claude: Accepted[] = [
@@ -121,5 +121,110 @@ describe("data in a chat (spec_059_data)", () => {
     // What's sent: the block's fields, not the table kept for its chip.
     const sent = webBlocks([{ key: "k", name: b.title, url: "", web: b }]);
     expect(sent).toEqual([{ kind: "data_query", url: "", title: b.title, html: "", text: b.text, connection: "shop", statement: "SELECT id, customer FROM orders" }]);
+  });
+});
+
+// Implements: DESK-08, DSK-116
+describe("reply citations (DESK-08, DSK-116)", () => {
+  it("builds a citation WebBlock with turn title and sends it in webBlocks", () => {
+    const block = citationBlock("  Keep the lexer pure.  ", "Parser refactor");
+    expect(block).toEqual({
+      kind: "citation",
+      url: "",
+      title: "Parser refactor",
+      html: "",
+      text: "Keep the lexer pure.",
+    });
+    expect(citationBlock("Hello").title).toBe("Assistant reply");
+    expect(webBlocks([{ key: "c1", name: block.title, url: "", web: block }])).toEqual([
+      { kind: "citation", url: "", title: "Parser refactor", html: "", text: "Keep the lexer pure.", connection: "", statement: "" },
+    ]);
+  });
+
+  it.each([
+    ["short text", "line one\n  line two", 72, "line one line two"],
+    ["long text truncated", "abcdefghij", 6, "abcde…"],
+  ])("compactQuote formats %s", (_label, input, maxLen, want) => {
+    expect(compactQuote(input, maxLen)).toBe(want);
+  });
+});
+
+// Implements: DESK-03, DSK-120
+describe("inline review comments (DESK-03, DSK-120)", () => {
+  it("builds a review_comment WebBlock and batches multiple comments in webBlocks", () => {
+    const first = reviewCommentBlock({
+      path: "internal/cart/discount.go",
+      startLine: 44,
+      endLine: 40,
+      snippet: "total += it.Cents\n",
+      comment: "Guard against negative cents.",
+    });
+    expect(first).toEqual({
+      kind: "review_comment",
+      url: "internal/cart/discount.go:40-44",
+      title: "internal/cart/discount.go (L40–44)",
+      html: "",
+      text: "total += it.Cents\n\nComment: Guard against negative cents.",
+    });
+    expect(reviewCommentNote(first.text)).toBe("Guard against negative cents.");
+
+    const second = reviewCommentBlock({
+      path: "web/app.ts",
+      startLine: 2,
+      endLine: 2,
+      snippet: "return items.reduce((a, b) => a + b.cents, 0);",
+      comment: "Handle empty array explicitly.",
+    });
+    expect(second.url).toBe("web/app.ts:2-2");
+    expect(second.title).toBe("web/app.ts (L2)");
+
+    const sent = webBlocks([
+      { key: "r1", name: first.title, url: "", web: first },
+      { key: "r2", name: second.title, url: "", web: second },
+    ]);
+    expect(sent).toEqual([
+      { kind: "review_comment", url: "internal/cart/discount.go:40-44", title: "internal/cart/discount.go (L40–44)", html: "", text: first.text, connection: "", statement: "" },
+      { kind: "review_comment", url: "web/app.ts:2-2", title: "web/app.ts (L2)", html: "", text: second.text, connection: "", statement: "" },
+    ]);
+  });
+
+  it.each([
+    [12, 12, "L12"],
+    [12, 18, "L12–18"],
+    [18, 12, "L12–18"],
+  ])("formatLineRange(%i, %i) -> %s", (a, b, want) => {
+    expect(formatLineRange(a, b)).toBe(want);
+  });
+});
+
+// Implements: DESK-11, DSK-125
+describe("picked browser DOM elements (DESK-11, DSK-125)", () => {
+  it("builds a web_element WebBlock with selector, bounding box, text, and outerHTML", () => {
+    const block = webElementBlock({
+      selector: "button#pay-now.primary",
+      outerHTML: '<button id="pay-now" class="primary">Pay $42</button>',
+      text: "  Pay $42  ",
+      boundingBox: { x: 10.2, y: 24.8, width: 140, height: 44 },
+      url: "http://localhost:3000/checkout",
+      title: "Checkout",
+    });
+    expect(block).toEqual({
+      kind: "web_element",
+      url: "http://localhost:3000/checkout",
+      title: "button#pay-now.primary",
+      html: '<button id="pay-now" class="primary">Pay $42</button>',
+      text: "Selector: button#pay-now.primary\nBounding box: x=10, y=25, width=140, height=44\nText: Pay $42",
+    });
+    expect(webBlocks([{ key: "el1", name: block.title, url: "", web: block }])).toEqual([
+      {
+        kind: "web_element",
+        url: "http://localhost:3000/checkout",
+        title: "button#pay-now.primary",
+        html: '<button id="pay-now" class="primary">Pay $42</button>',
+        text: block.text,
+        connection: "",
+        statement: "",
+      },
+    ]);
   });
 });

@@ -16,6 +16,8 @@ package server
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -201,4 +203,51 @@ func TestChoiceMsgs(t *testing.T) {
 	assert.Nil(t, choiceMsgs(nil))
 	ev := taskRequestMsg(api.TaskRequest{ID: "r", Question: "q", Options: []string{"Vite"}, Choices: []api.Choice{{Label: "Vite"}}, Order: "o"})
 	assert.Equal(t, "o", ev.GetQuestion().GetOrder())
+}
+
+func TestSessionPricingHelpers(t *testing.T) {
+	pricing := map[string]config.ModelPrice{
+		"gpt-5": {InputPerMTok: 10, OutputPerMTok: 30},
+		"mini":  {InputPerMTok: 1, OutputPerMTok: 2},
+	}
+
+	// callPrice: empty model returns false; known model returns true.
+	_, ok := callPrice(api.Call{}, pricing)
+	assert.False(t, ok)
+	p, ok := callPrice(api.Call{Model: "mini"}, pricing)
+	assert.True(t, ok)
+	assert.Equal(t, 1.0, p.InputPerMTok)
+
+	// costAtPrice: CacheWritePerMTok == 0 falls back to InputPerMTok.
+	cost := costAtPrice(api.Usage{Input: 1_000_000, CacheWrite: 1_000_000}, config.ModelPrice{InputPerMTok: 2, OutputPerMTok: 4})
+	assert.Equal(t, 2.0, cost)
+
+	// selectFrontierBaseline: configured frontier tier found in pricing.
+	cfg := &config.Config{Tiers: config.TiersConfig{Frontier: "openai/gpt-5"}}
+	name, fp, ok := selectFrontierBaseline(cfg, pricing, nil)
+	assert.True(t, ok)
+	assert.Equal(t, "gpt-5", name)
+	assert.Equal(t, 10.0, fp.InputPerMTok)
+
+	// selectFrontierBaseline: skips empty model and unpriced model, picks highest priced call.
+	calls := []api.Call{
+		{Model: "", Usage: api.Usage{Calls: 1}},
+		{Model: "unknown-model", Usage: api.Usage{Calls: 1}},
+		{Model: "mini", Usage: api.Usage{Calls: 1}},
+	}
+	name, _, ok = selectFrontierBaseline(nil, pricing, calls)
+	assert.True(t, ok)
+	assert.Equal(t, "mini", name)
+
+	// sessionMatchesWorkspace: missing meta file and corrupt meta JSON.
+	tmp := t.TempDir()
+	assert.False(t, sessionMatchesWorkspace(tmp, "missing-id", "/some/ws"))
+	require.NoError(t, os.WriteFile(filepath.Join(tmp, "bad-id"+usageMetaSuffix), []byte("{not-json"), 0o600))
+	assert.False(t, sessionMatchesWorkspace(tmp, "bad-id", "/some/ws"))
+
+	// readLedgerCalls: missing file and corrupt JSON line skipped.
+	assert.Nil(t, readLedgerCalls(filepath.Join(tmp, "nope.jsonl"), time.Now().Add(-time.Hour), time.Now()))
+	ledgerPath := filepath.Join(tmp, "calls.jsonl")
+	require.NoError(t, os.WriteFile(ledgerPath, []byte("not-json\n"), 0o600))
+	assert.Empty(t, readLedgerCalls(ledgerPath, time.Now().Add(-time.Hour), time.Now()))
 }

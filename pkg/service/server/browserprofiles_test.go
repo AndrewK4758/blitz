@@ -25,10 +25,22 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"github.com/retail-cortex/blitz/pkg/config"
 	pb "github.com/retail-cortex/blitz/proto/blitz/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/genai"
 )
+
+func assertMissingProfileErrors(t *testing.T, calls map[string]func() error) {
+	t.Helper()
+	for name, call := range calls {
+		t.Run("a profile that's gone: "+name, func(t *testing.T) {
+			_, info := errorReason(t, call())
+			assert.Equal(t, "NO_BROWSER_PROFILE", info.Reason)
+		})
+	}
+}
 
 // The browser profiles over the API (spec_049_browser_profiles): made,
 // chosen for a workspace, given sites, opened in Chrome to sign in,
@@ -96,7 +108,7 @@ func TestBrowserProfilesOverTheAPI(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, l.Msg.Profiles)
 	assert.Empty(t, l.Msg.WorkspaceProfile)
-	for name, call := range map[string]func() error{
+	assertMissingProfileErrors(t, map[string]func() error{
 		"delete": func() error {
 			_, err := c.DeleteBrowserProfile(ctx, connect.NewRequest(&pb.DeleteBrowserProfileRequest{Name: "work"}))
 			return err
@@ -109,12 +121,7 @@ func TestBrowserProfilesOverTheAPI(t *testing.T) {
 			_, err := c.SetWorkspaceBrowserProfile(ctx, connect.NewRequest(&pb.SetWorkspaceBrowserProfileRequest{Workspace: ws, Name: "work"}))
 			return err
 		},
-	} {
-		t.Run("a profile that's gone: "+name, func(t *testing.T) {
-			_, info := errorReason(t, call())
-			assert.Equal(t, "NO_BROWSER_PROFILE", info.Reason)
-		})
-	}
+	})
 }
 
 // Signing in where there's no browser, or one that won't start, says so;
@@ -154,7 +161,7 @@ func TestBrowserProfilesFailOverTheAPI(t *testing.T) {
 
 	_, err = c.DeleteBrowserProfile(ctx, connect.NewRequest(&pb.DeleteBrowserProfileRequest{Name: "work"}))
 	require.NoError(t, err)
-	for name, call := range map[string]func() error{
+	assertMissingProfileErrors(t, map[string]func() error{
 		"clear": func() error {
 			_, err := c.ClearBrowserProfile(ctx, connect.NewRequest(&pb.ClearBrowserProfileRequest{Name: "work"}))
 			return err
@@ -163,12 +170,7 @@ func TestBrowserProfilesFailOverTheAPI(t *testing.T) {
 			_, err := c.SetBrowserProfileDomains(ctx, connect.NewRequest(&pb.SetBrowserProfileDomainsRequest{Name: "work", AllowDomains: []string{"example.com"}}))
 			return err
 		},
-	} {
-		t.Run("a profile that's gone: "+name, func(t *testing.T) {
-			_, info := errorReason(t, call())
-			assert.Equal(t, "NO_BROWSER_PROFILE", info.Reason)
-		})
-	}
+	})
 }
 
 // The window's side of the agent's browser (spec_050_agent_browser): it
@@ -210,4 +212,96 @@ func TestAgentBrowserOverTheAPI(t *testing.T) {
 	err = watch(gone)
 	assert.Error(t, err)
 	assert.NotEqual(t, connect.CodeDeadlineExceeded, connect.CodeOf(err), "refused, not watched")
+}
+
+func startAgentBrowserWatch(ctx context.Context, client pb.WorkspaceServiceClient, ws string) (<-chan *pb.AgentBrowserCommand, <-chan error) {
+	gotCmd := make(chan *pb.AgentBrowserCommand, 4)
+	watchErr := make(chan error, 1)
+	go func() {
+		stream, err := client.WatchAgentBrowser(ctx, connect.NewRequest(&pb.WatchAgentBrowserRequest{Workspace: ws}))
+		if err != nil {
+			watchErr <- err
+			return
+		}
+		defer stream.Close()
+		for stream.Receive() {
+			gotCmd <- stream.Msg().Command
+		}
+		watchErr <- stream.Err()
+	}()
+	return gotCmd, watchErr
+}
+
+func TestAgentBrowserCommandAndReply(t *testing.T) {
+	c, _ := serve(t, func(cfg *config.Config) {
+		cfg.Web.Enabled = true
+		cfg.Browser.Enabled = true
+		cfg.Browser.Show = "watch"
+		cfg.Browser.Path = filepath.Join(t.TempDir(), "no-chrome")
+		cfg.Blitz.AutoApprove = true
+	}, &genai.Content{
+		Role:  genai.RoleModel,
+		Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{Name: "browser", Args: map[string]any{"action": "navigate", "url": "https://example.com/"}}}},
+	}, text("done"))
+	ws := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	// Ensure workspace is open before starting watch stream, and allow web(example.com).
+	sess, err := c.sessions.OpenSession(ctx, connect.NewRequest(&pb.OpenSessionRequest{Workspace: ws}))
+	require.NoError(t, err)
+	_, err = c.workspaces.AddPermissionRule(ctx, connect.NewRequest(&pb.AddPermissionRuleRequest{
+		Workspace: ws,
+		Effect:    "allow",
+		Rule:      "web(example.com)",
+	}))
+	require.NoError(t, err)
+
+	wctx, cancelWatch := context.WithCancel(ctx)
+	defer cancelWatch()
+	gotCmd, watchErr := startAgentBrowserWatch(wctx, c.workspaces, ws)
+	time.Sleep(100 * time.Millisecond)
+
+	turnStream, err := c.sessions.RunTurn(ctx, connect.NewRequest(&pb.RunTurnRequest{
+		Workspace: ws,
+		SessionId: sess.Msg.Session.Id,
+		Turn:      &pb.Turn{Text: "open example.com"},
+	}))
+	require.NoError(t, err)
+	turnDone := make(chan error, 1)
+	go func() {
+		for turnStream.Receive() {
+		}
+		turnDone <- turnStream.Err()
+	}()
+
+	var cmd *pb.AgentBrowserCommand
+	select {
+	case cmd = <-gotCmd:
+	case err := <-turnDone:
+		t.Fatalf("turn finished before WatchAgentBrowser command arrived: err=%v", err)
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for WatchAgentBrowser command")
+	}
+	assert.Equal(t, "open", cmd.Kind)
+	assert.NotEmpty(t, cmd.BrowserId)
+
+	// Acknowledge open, then close the view so AttachTransport fails fast without launching Chrome.
+	_, err = c.workspaces.AgentBrowserReply(ctx, connect.NewRequest(&pb.AgentBrowserReplyRequest{
+		Workspace: ws,
+		BrowserId: cmd.BrowserId,
+		Messages:  []string{`{"blitz":"opened"}`},
+		Closed:    true,
+		Reason:    "closed in test",
+	}))
+	require.NoError(t, err)
+
+	select {
+	case err := <-turnDone:
+		require.NoError(t, err)
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for turn to finish")
+	}
+	cancelWatch()
+	<-watchErr
 }

@@ -189,8 +189,7 @@ func (w *Workspace) openSearch(ctx context.Context) {
 	w.search = st
 	w.searchProblem = strings.Join(st.problems, "\n")
 	w.searchMu.Unlock()
-	w.bg.Add(1)
-	go w.keepIndexed(sctx, st)
+	w.bg.Go("search-index", func() { w.keepIndexed(sctx, st) })
 }
 
 // keepIndexed scans at once, then after each kick (a turn ended, a
@@ -198,7 +197,6 @@ func (w *Workspace) openSearch(ctx context.Context) {
 // runs, so a scan that takes longer than the interval doesn't run back to
 // back; until ctx ends.
 func (w *Workspace) keepIndexed(ctx context.Context, st *searchState) {
-	defer w.bg.Done()
 	defer close(st.done)
 	runScan := func() {
 		select {

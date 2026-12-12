@@ -58,8 +58,11 @@ type Config struct {
 	// Harness is the scheduled reflection on the workspace's runs.
 	Harness HarnessConfig `toml:"harness"`
 	// Git is what Blitz does with git in a workspace that's a repository.
-	Git   GitConfig   `toml:"git"`
-	Tools ToolsConfig `toml:"tools"`
+	Git GitConfig `toml:"git"`
+	// Worktree holds optional lifecycle hook commands run when creating or
+	// settling git worktrees (Implements: DESK-07, SRV-06).
+	Worktree WorktreeConfig `toml:"worktree"`
+	Tools    ToolsConfig    `toml:"tools"`
 	// Processes say when an agent's background process looks bad
 	// (spec_052_processes).
 	Processes ProcessesConfig `toml:"processes"`
@@ -514,6 +517,19 @@ type GitConfig struct {
 	// TimeoutSeconds is how long a commit (its hooks included), fetch,
 	// pull or push may take before it's stopped (0: two minutes).
 	TimeoutSeconds int `toml:"timeout_seconds"`
+}
+
+// WorktreeConfig holds optional lifecycle hook commands for isolated git
+// worktrees (Implements: DESK-07, SRV-06).
+type WorktreeConfig struct {
+	// SetupCommand is an optional shell command run inside the OS sandbox
+	// when a worktree is created (runOnWorktreeCreate). Project settings
+	// must be trusted before this runs (PAR-CFG-03).
+	SetupCommand string `toml:"setup_command" json:"setup_command,omitempty"`
+	// SettleCommand is an optional shell command run inside the OS sandbox
+	// before a worktree is removed during settle (runOnSettle). Project
+	// settings must be trusted before this runs (PAR-CFG-03).
+	SettleCommand string `toml:"settle_command" json:"settle_command,omitempty"`
 }
 
 // SuggestionsConfig shapes the welcome tiles a new chat shows: tiles from

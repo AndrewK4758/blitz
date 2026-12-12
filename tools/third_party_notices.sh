@@ -39,13 +39,14 @@ bazel query "${q[@]}" --notool_deps \
 	sed "s|^|$out_base/external/gazelle++go_deps+|" >"$tmp/repos"
 
 goroot="$(bazel run "${q[@]}" @rules_go//go -- env GOROOT)"
-check=()
-[ "${1:-}" = "--check" ] && check=(--check)
-bazel run "${q[@]}" //tools/notices -- \
-	--go-repos="$tmp/repos" --go-mod="$PWD/go.mod" --goroot="$goroot" --apache="$PWD/LICENSE" \
-	--npm-lock="$PWD/pnpm-lock.yaml" --npm-store="$bin/node_modules/.aspect_rules_js" \
-	--fonts="Noto Sans, Noto Sans Mono and Noto Sans Math (the Noto Project)=$PWD/pkg/engine/mdpdf/fonts;MesloLGS Nerd Font Mono (André Berg; Nerd Fonts, Ryan L McIntyre)=$PWD/apps/desktop/web/src/terminal/fonts" \
-	--licenses="$PWD/third_party/licenses" \
-	--vendored="MCP Toolbox for Databases $(cat third_party/mcp-toolbox/VERSION) (Google LLC)=$PWD/third_party/mcp-toolbox" \
-	--themes="One Light (Atom's one-light-ui and one-light-syntax, GitHub Inc.)=$PWD/third_party/themes/one-light;One Dark Pro (Binaryify)=$PWD/third_party/themes/one-dark-pro" \
-	--out="$PWD/THIRD_PARTY_NOTICES" "${check[@]}"
+args=(
+	--go-repos="$tmp/repos" --go-mod="$PWD/go.mod" --goroot="$goroot" --apache="$PWD/LICENSE"
+	--npm-lock="$PWD/pnpm-lock.yaml" --npm-store="$bin/node_modules/.aspect_rules_js"
+	--fonts="Noto Sans, Noto Sans Mono and Noto Sans Math (the Noto Project)=$PWD/pkg/engine/mdpdf/fonts;MesloLGS Nerd Font Mono (André Berg; Nerd Fonts, Ryan L McIntyre)=$PWD/apps/desktop/web/src/terminal/fonts"
+	--licenses="$PWD/third_party/licenses"
+	--vendored="MCP Toolbox for Databases $(cat third_party/mcp-toolbox/VERSION) (Google LLC)=$PWD/third_party/mcp-toolbox"
+	--themes="One Light (Atom's one-light-ui and one-light-syntax, GitHub Inc.)=$PWD/third_party/themes/one-light;One Dark Pro (Binaryify)=$PWD/third_party/themes/one-dark-pro"
+	--out="$PWD/THIRD_PARTY_NOTICES"
+)
+[ "${1:-}" = "--check" ] && args+=(--check)
+bazel run "${q[@]}" //tools/notices -- "${args[@]}"

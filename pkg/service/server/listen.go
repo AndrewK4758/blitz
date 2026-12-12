@@ -62,9 +62,15 @@ func ServeTLS(ctx context.Context, l net.Listener, h http.Handler, cfg *tls.Conf
 // serveUntil runs start until it fails or ctx is done, then shuts srv down.
 func serveUntil(ctx context.Context, srv *http.Server, start func() error, grace time.Duration) error {
 	done := make(chan error, 1)
-	go func() { done <- start() }()
+	var wg workGroup
+	wg.Go("http-serve", func() {
+		err := errors.New("http server panicked")
+		defer func() { done <- err }()
+		err = start()
+	})
 	select {
 	case err := <-done:
+		wg.Wait()
 		return err
 	case <-ctx.Done():
 	}
@@ -74,6 +80,6 @@ func serveUntil(ctx context.Context, srv *http.Server, start func() error, grace
 	if errors.Is(err, context.DeadlineExceeded) {
 		err = srv.Close() // turns still running are cut off
 	}
-	<-done
+	wg.Wait()
 	return err
 }

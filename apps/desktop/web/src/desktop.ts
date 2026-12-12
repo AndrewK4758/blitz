@@ -121,6 +121,8 @@ type AppMethods = {
   PreviewConsole(id: string): Promise<string[]>;
   PreviewPrintPDF(id: string, pageSize: string): Promise<string>;
   PreviewPicture(id: string, url: string): Promise<{ ext: string; data: string }>;
+  PreviewPickElement(id: string): Promise<PreviewPickedElement | null>;
+  PreviewCancelPick(id: string): Promise<boolean>;
   DragOut(paths: string[]): Promise<boolean>;
   TrashDropped(paths: string[], workspace?: string, extraRoots?: string[]): Promise<string[]>;
   SignInWindow(profile: string, url: string): Promise<void>;
@@ -154,6 +156,24 @@ export interface PreviewContent {
   title: string;
   html: string;
   selection: string;
+}
+
+/** Bounding box of a picked DOM element in viewport pixels (Implements: DESK-11, DSK-125). */
+export interface PreviewElementBoundingBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** DOM element returned by PreviewPickElement (Implements: DESK-11, DSK-125). */
+export interface PreviewPickedElement {
+  selector: string;
+  outerHTML: string;
+  text: string;
+  boundingBox: PreviewElementBoundingBox;
+  url: string;
+  title: string;
 }
 
 /** The desktop app's update, as its host says (spec_038_electron EL-90). */
@@ -679,6 +699,10 @@ export async function previewPrintPDF(id: string, pageSize: "A4" | "Letter"): Pr
   const b64 = await app().PreviewPrintPDF(id, pageSize);
   return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 }
+/** Starts the DOM element picker overlay in web preview id (Implements: DESK-11, DSK-125). */
+export const previewPickElement = (id: string) => app().PreviewPickElement(id);
+/** Cancels an active DOM element picker overlay in web preview id (Implements: DESK-11, DSK-125). */
+export const previewCancelPick = (id: string) => (canPreview() ? app().PreviewCancelPick(id).catch(() => false) : Promise.resolve(false));
 
 /** Calls f when a web preview's page changes (its address, title, loading). */
 export function onPreviewState(f: (s: PreviewState) => void): () => void {

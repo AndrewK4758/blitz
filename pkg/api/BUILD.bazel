@@ -31,6 +31,7 @@ go_library(
         "models.go",
         "optimizer.go",
         "permissions.go",
+        "plugins.go",
         "reasoning.go",
         "search.go",
         "sessions.go",

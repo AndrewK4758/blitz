@@ -18,6 +18,7 @@ go_library(
     name = "plugins",
     srcs = [
         "apply.go",
+        "cli.go",
         "importer.go",
         "marketplace.go",
         "plugins.go",
@@ -36,6 +37,7 @@ go_test(
     name = "plugins_test",
     size = "small",
     srcs = [
+        "cli_test.go",
         "importer_test.go",
         "plugins_test.go",
         "store_test.go",

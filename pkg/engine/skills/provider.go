@@ -161,6 +161,26 @@ func (p *Provider) DiscoverExternal(dirs []string) error {
 	return err
 }
 
+// ReplaceExternalDirs removes dirs in remove from the tracked external
+// directories, appends dirs in add, and rediscovers all external skills.
+func (p *Provider) ReplaceExternalDirs(remove, add []string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(remove) > 0 {
+		drop := make(map[string]bool, len(remove))
+		for _, d := range remove {
+			drop[d] = true
+		}
+		p.dirs = slices.DeleteFunc(p.dirs, func(d string) bool { return drop[d] })
+	}
+	for _, d := range add {
+		if !slices.Contains(p.dirs, d) {
+			p.dirs = append(p.dirs, d)
+		}
+	}
+	return p.rediscover(stamps(p.dirs))
+}
+
 // stamps are what each folder holds, as discover reads it: every SKILL.md's
 // path, size and time, and its folder's time (a resource added or removed
 // beside it). Nothing else in a skill is looked at, so a skill holding an

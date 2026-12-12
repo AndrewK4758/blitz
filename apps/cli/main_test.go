@@ -20,7 +20,10 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/retail-cortex/blitz/pkg/service/servicetest"
+	"io"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,6 +32,7 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/retail-cortex/blitz/apps/cli/internal/tui"
 	"github.com/retail-cortex/blitz/pkg/activity"
 	"github.com/retail-cortex/blitz/pkg/api"
 	"github.com/retail-cortex/blitz/pkg/config"
@@ -474,5 +478,213 @@ func TestResolvePromptReadErrorAndRootErrors(t *testing.T) {
 		_, err := runCLI(t, "-d", ws, "--permission-mode", "unsafe", "hello")
 		assert.Equal(t, exitUsage, exitCodeFor(err), "%v", err)
 		assert.ErrorIs(t, err, api.ErrUnsafeNotHere)
+	})
+}
+
+func TestMainHelpersAndCompleter(t *testing.T) {
+	// startLog fallback when log dir cannot be created.
+	cfg := config.DefaultConfig()
+	cfg.Log.Level = "info"
+	parentFile := filepath.Join(t.TempDir(), "not-a-dir")
+	require.NoError(t, os.WriteFile(parentFile, []byte("x"), 0o644))
+	cfg.Log.Dir = filepath.Join(parentFile, "logs")
+	var warned []string
+	stop := startLog(cfg, func(msg string) { warned = append(warned, msg) })
+	stop()
+	assert.NotEmpty(t, warned)
+
+	// themeFor when ColorOn() is true.
+	prevColor := tui.ColorOn()
+	tui.SetColor(true, nil)
+	t.Cleanup(func() { tui.SetColor(prevColor, nil) })
+	assert.Equal(t, "dracula", themeFor("dracula"))
+
+	// askPrompt with non-empty question.
+	assert.NotEmpty(t, askPrompt("how do I use blitz?"))
+
+	// newHelpCommand ValidArgsFunction returns available subcommands.
+	root := newRootCommand()
+	helpCmd := newHelpCommand(root, &rootOptions{})
+	got, dir := helpCmd.ValidArgsFunction(helpCmd, nil, "")
+	assert.NotEmpty(t, got)
+	assert.NotZero(t, dir)
+
+	// newCompleter with a real workspace (model settings + plugin + 21 sessions).
+	wsDir := t.TempDir()
+	plugDir := filepath.Join(wsDir, ".agents", "plugins", "demo")
+	require.NoError(t, os.MkdirAll(plugDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(plugDir, "plugin.toml"), []byte("name = \"demo\"\nversion = \"1.0.0\"\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(plugDir, "cli.toml"), []byte("protocol = \"blitz-plugin-cli/v1\"\nruntime = \"python\"\nentrypoint = \"main.py\"\n\n[[commands]]\nname = \"ping\"\nsummary = \"ping\"\n"), 0o644))
+
+	wcfg := config.DefaultConfig()
+	wcfg.Tools.WorkspaceDir = wsDir
+	wcfg.Session.StorageDir = t.TempDir()
+	wcfg.ModelSettings = map[string]config.ModelSettings{
+		"gemini-3.8-flash": {Temperature: new(0.2)},
+	}
+	w, err := engine.Open(context.Background(), wcfg, engine.Options{
+		Model: runtime.NewMockLLM("gemini-3.8-flash"),
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = w.Close() })
+
+	for i := 0; i < 21; i++ {
+		_, err := w.Storage().CreateSession("", "sess", "blitz")
+		require.NoError(t, err)
+		require.NoError(t, w.Storage().AddMessage("user", "hi"))
+	}
+
+	c := newCompleter(w)
+	require.NotNil(t, c)
+	for _, prefix := range []string{"/model ", "/model_settings ", "/plugin ", "/plugin demo ", "/tasks show ", "/ps stop ", "/resume "} {
+		c.Do([]rune(prefix), len(prefix))
+	}
+
+	// Cover remaining newCompleter branches (ListModels error + providers, Plugins with CLI, Tasks, Processes).
+	stub := &completerStubBackend{
+		Workspace: w,
+		modelList: api.ModelList{
+			DefaultProvider: "openai",
+			Providers: []api.ProviderModels{
+				{Provider: "openai", Models: []api.ListedModel{{ID: "gpt-4o"}}},
+				{Provider: "anthropic", Models: []api.ListedModel{{ID: "claude-sonnet"}}},
+			},
+		},
+		plugins: []api.PluginStatus{{
+			Name: "demo",
+			CLI:  &api.PluginCLI{Commands: []api.PluginCLICommand{{Name: "ping"}}},
+		}},
+		tasks: []api.TaskInfo{{ID: "task-1"}},
+		procs: stubProcesses{running: []api.ProcessInfo{{ID: 42}}},
+	}
+	sc := newCompleter(stub)
+	for _, prefix := range []string{"/model ", "/plugin ", "/plugin demo ", "/tasks show ", "/processes stop "} {
+		sc.Do([]rune(prefix), len(prefix))
+	}
+	stub.listModelsErr = errors.New("catalog unavailable")
+	scErr := newCompleter(stub)
+	scErr.Do([]rune("/model "), len("/model "))
+}
+
+type stubProcesses struct {
+	running []api.ProcessInfo
+}
+
+func (p stubProcesses) Running() []api.ProcessInfo    { return p.running }
+func (p stubProcesses) WaitAll(context.Context) error { return nil }
+func (p stubProcesses) Shutdown()                     {}
+
+type completerStubBackend struct {
+	*engine.Workspace
+	listModelsErr error
+	modelList     api.ModelList
+	plugins       []api.PluginStatus
+	tasks         []api.TaskInfo
+	procs         api.Processes
+}
+
+func (s *completerStubBackend) ListModels(context.Context, bool) (api.ModelList, error) {
+	if s.listModelsErr != nil {
+		return api.ModelList{}, s.listModelsErr
+	}
+	return s.modelList, nil
+}
+func (s *completerStubBackend) Plugins() []api.PluginStatus { return s.plugins }
+func (s *completerStubBackend) ListTasks() []api.TaskInfo   { return s.tasks }
+func (s *completerStubBackend) Processes() api.Processes    { return s.procs }
+
+func TestRunExtraBranches(t *testing.T) {
+	t.Run("no-persist MkdirTemp error", func(t *testing.T) {
+		ws := runEnv(t)
+		badTmp := filepath.Join(t.TempDir(), "not-a-dir")
+		require.NoError(t, os.WriteFile(badTmp, []byte("x"), 0o644))
+		t.Setenv("TMPDIR", badTmp)
+		stdio(t, "")
+		_, err := runCLI(t, "-d", ws, "--no-session-persistence", "hello")
+		require.Error(t, err)
+	})
+
+	t.Run("quiet REPL, invalid notify warning, and snapshot resume", func(t *testing.T) {
+		home := isolate(t)
+		fakeModel(t, home)
+		envPath := filepath.Join(home, ".blitz", ".env.toml")
+		existing, err := os.ReadFile(envPath)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(envPath, append(existing, []byte("\n[ui]\nnotify = \"bogus\"\n")...), 0o600))
+		ws := t.TempDir()
+
+		oldTTY := stdoutIsTerminal
+		stdoutIsTerminal = func() bool { return true }
+		t.Cleanup(func() { stdoutIsTerminal = oldTTY })
+
+		out := stdio(t, "hello\n")
+		_, err = runCLI(t, "-d", ws, "-i", "--quiet")
+		require.NoError(t, err, out())
+		assert.Contains(t, out(), "bogus")
+
+		_, err = attached(t, ws).SaveSnapshot("snap1", false)
+		require.NoError(t, err)
+
+		out = stdio(t, "")
+		_, err = runCLI(t, "-d", ws, "-i", "--resume=snap1")
+		require.NoError(t, err, out())
+		assert.Contains(t, out(), "snap1")
+	})
+
+	t.Run("cd errors in REPL", func(t *testing.T) {
+		home := isolate(t)
+		fakeModel(t, home)
+		ws := t.TempDir()
+		other := t.TempDir()
+
+		oldPrivate := startPrivate
+		calls := 0
+		startPrivate = func(ctx context.Context, o serviceOptions) (string, error) {
+			calls++
+			if calls == 2 {
+				return "", errors.New("private start failed")
+			}
+			return oldPrivate(ctx, o)
+		}
+		t.Cleanup(func() { startPrivate = oldPrivate })
+
+		out := stdio(t, "/cd "+other+"\n")
+		_, err := runCLI(t, "-d", ws, "--local", "-i")
+		require.NoError(t, err, out())
+		assert.Contains(t, out(), "private start failed")
+	})
+
+	t.Run("cd loadConfig error in REPL", func(t *testing.T) {
+		isolate(t)
+		cfgDir := t.TempDir()
+		envFile := filepath.Join(cfgDir, ".env.toml")
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			io.Copy(io.Discard, r.Body)
+			_ = os.WriteFile(envFile, []byte("[invalid-toml"), 0o600)
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"id":"resp_1","model":"fake","output":[{"type":"message","content":[{"type":"output_text","text":"done"}]}],"usage":{"input_tokens":1,"input_tokens_details":{"cached_tokens":0},"output_tokens":1,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":2}}`)
+		}))
+		t.Cleanup(srv.Close)
+		settings := "[llm]\nprovider = \"ollama\"\n\n[llm.openai]\nbase_url = \"" + srv.URL + "/v1\"\nmodel = \"fake\"\n"
+		require.NoError(t, os.WriteFile(envFile, []byte(settings), 0o600))
+
+		ws := t.TempDir()
+		other := t.TempDir()
+		out := stdio(t, "hello\n/cd "+other+"\n")
+		_, err := runCLI(t, "-d", ws, "--config", cfgDir, "-i")
+		require.NoError(t, err, out())
+		assert.Contains(t, out(), "failed to load configuration")
+	})
+
+	t.Run("help offline fallback when model call fails", func(t *testing.T) {
+		home := isolate(t)
+		settings := "[llm]\nprovider = \"ollama\"\n[llm.openai]\nbase_url = \"" + failingModel(t) + "\"\nmodel = \"fake\"\n"
+		require.NoError(t, os.MkdirAll(filepath.Join(home, ".blitz"), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(home, ".blitz", ".env.toml"), []byte(settings), 0o600))
+		ws := t.TempDir()
+		out := stdio(t, "")
+		cmdOut, err := runCLI(t, "-d", ws, "help", "how do I test")
+		require.NoError(t, err, out())
+		assert.NotEmpty(t, cmdOut+out())
 	})
 }

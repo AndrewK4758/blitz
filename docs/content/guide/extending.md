@@ -181,11 +181,12 @@ Without `allowed-tools` the turn may use every tool; `allowed-tools: []` allows 
 
 ## Plugins
 
-A plugin bundles skills, commands, agents, hooks and MCP servers in one directory with a `plugin.toml`:
+A plugin bundles skills, commands, agents, hooks, MCP servers, and executable micro-CLIs (`cli.toml`) in one directory with a `plugin.toml`:
 
 ```text
 lint-kit/
   plugin.toml          # name = "lint-kit", version = "1.2.0", description = "…"
+  cli.toml             # executable micro-CLI: /plugin lint-kit init
   skills/lint/SKILL.md
   commands/fix-lint.md
   agents/linter.md
@@ -196,14 +197,20 @@ lint-kit/
 ```sh
 blitz plugin install ./lint-kit                    # or a .zip, an https URL, a git repo, or a name from a marketplace
 blitz plugin list
-blitz plugin disable lint-kit                      # enable, remove, update [name]
+blitz plugin enable lint-kit                       # enable, disable, remove, update [name]
+blitz plugin run lint-kit init                     # run a declared micro-CLI command
+blitz plugin trust lint-kit                        # acknowledge and pin SHA-256 content hash
+blitz plugin config lint-kit --review-writes=true  # toggle diff confirmation (default true)
+blitz plugin config lint-kit --allow-agent-tools=true # expose run_plugin_command to agents
 blitz plugin marketplace add https://example.com/marketplace.toml
 blitz plugin install lint-kit@acme
 blitz --plugin-dir ./lint-kit "try it"             # load one for a run, without installing
 blitz plugin import claude ~/src/some-claude-plugin    # or: import gemini <extension>
 ```
 
-Installing shows everything the plugin adds, and hooks and MCP commands first, because they run code on your machine; it asks before going ahead (`--yes` skips the question). Blitz records a hash of the installed files and won't load a plugin whose files changed afterwards: `blitz plugin update` fetches it again. A marketplace lists each plugin with its hash, and a plugin that doesn't match isn't installed. Plugins and marketplaces come over https (plain http only from this machine), since their hashes are only as good as the connection. `hooks.toml` and `mcp.toml` hold the `[hooks]` and `[mcp]` tables' contents, without the table's name: a key Blitz doesn't know is an error, so a hook can't be skipped silently. The Claude importer doesn't give an agent a scoped tool such as `Bash(git tag:*)`, since the Blitz tool would allow every command; its report names it.
+In chat sessions, type `/plugin lint-kit init` (or `/plugin list`, `/plugin manage`) to run micro-CLIs with interactive diff review and reload support. In the desktop app, manage plugins under **Settings › Resources › Plugins**.
+
+Installing shows everything the plugin adds, and hooks, MCP commands, and micro-CLIs first, because they run code on your machine; it asks before going ahead (`--yes` skips the question). Blitz records a hash of the installed files and won't load a plugin whose files changed afterwards or contains symbolic links (`PLG-45`): `blitz plugin update` fetches it again. Micro-CLIs run isolated in `ScriptBox` (POSIX sandboxing) and stage workspace writes in temporary copies (`wsCopy`) with unified diff review and `/undo` checkpoints.
 
 Plugins you enable load in every workspace. A project can turn some off, or on once you trust its settings:
 
@@ -214,6 +221,6 @@ enable  = ["lint-kit"]   # needs trust
 disable = ["noisy-kit"]
 ```
 
-If you're connected to an [organization](organization.md) whose policy turns off your own plugins, none of them loads, in any workspace: Blitz says so when a workspace opens, and `blitz plugin list` and `install` say so too.
+If you're connected to an [organization](organization.md) whose policy turns off your own plugins (`[plugins] own = false`), none of them loads, in any workspace: Blitz says so when a workspace opens, and `blitz plugin list` and `install` say so too.
 
-The importers convert what maps from Claude Code plugins and Gemini CLI extensions (commands, skills, agents, hooks, MCP servers) and list what they couldn't. See the [plugins spec](../about/specs/spec_033_plugins.md).
+The importers convert what maps from Claude Code plugins and Gemini CLI extensions (commands, skills, agents, hooks, MCP servers) and list what they couldn't. For full details on plugin authoring, `blitz-plugin-cli/v1` runtimes, security sandboxing, and marketplaces, see [Plugins](plugins.md) and the [plugins spec](../about/specs/spec_033_plugins.md).

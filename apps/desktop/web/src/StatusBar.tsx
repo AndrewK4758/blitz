@@ -30,6 +30,7 @@ import {
   mdiMicrophone,
   mdiAccountCheckOutline,
   mdiAccountClockOutline,
+  mdiChartBar,
   mdiCheck,
   mdiClose,
   mdiAlertCircleOutline,
@@ -64,7 +65,7 @@ import { inboxCounts, useRuns } from "./backgroundRuns";
 import { FlowRunsItem } from "./FlowRunAlerts";
 import { showTasks, useTasks } from "./humanTasks";
 import { message, reason } from "./errors";
-import { configChanged, configChangedEvent, type ConfigChangedDetail, filesTouchedEvent, openTerminal, showPending, showView } from "./events";
+import { configChanged, configChangedEvent, type ConfigChangedDetail, filesTouchedEvent, openTerminal, showPending, showUsage, showView } from "./events";
 import type { AgentInfo, GetGitStatusResponse, WorkspaceProcess } from "./gen/blitz/v1/workspace_pb";
 import type { GetOrgSyncResponse } from "./gen/blitz/v1/config_pb";
 import { t, tn } from "./i18n";
@@ -92,13 +93,16 @@ const gitPollMs = 10_000;
  * agent, model, permission mode, context and cost, with the editor's
  * cursor when a file is shown. Items open what they describe.
  */
+// Implements: DESK-07, DSK-112
 export function StatusBar({ serviceUp, version, onWorkspaceSettings }: { serviceUp: boolean; version?: string; onWorkspaceSettings: (dir: string) => void }) {
   const { prefs, activity, theme } = useApp();
   const ws = prefs.workspaces.find((w) => w.dir === prefs.active && w.open);
   const dir = ws?.dir ?? "";
+  const st = useWorkspaceStatus(dir);
+  const effectiveDir = st.effectiveDir || dir;
   const [orgSync, setOrgSync] = useOrgSync(serviceUp ? dir : "");
   // A workspace kept in step shows its sync; Git's branch beside it in
-  // advanced mode, where Changes' Git work is.
+  // advanced mode, where Changes' Git work is (and always when viewing a worktree session).
   const advanced = useAdvanced();
   return (
     <footer className="status-bar t-label-sm" role="contentinfo" aria-label={t("desktop.status.label")}>
@@ -114,15 +118,15 @@ export function StatusBar({ serviceUp, version, onWorkspaceSettings }: { service
       </span>
       {/* First on the left, clear of the turn's activity on the right. */}
       {serviceUp && <ProcessesItem dir={dir} />}
-      {ws && serviceUp && <TerminalItem dir={dir} />}
+      {ws && serviceUp && <TerminalItem dir={effectiveDir} />}
       {ws && (
         <>
-          <span className="sb-item sb-ws" title={ws.dir}>
+          <span className="sb-item sb-ws" title={effectiveDir}>
             <span className="sb-swatch" style={{ background: workspaceColor(ws.color, theme) }} />
             <span className="ellipsis">{displayName(ws)}</span>
           </span>
           {serviceUp && orgSync && <OrgSyncItem dir={dir} state={orgSync} onState={setOrgSync} />}
-          {serviceUp && (!orgSync || advanced) && <GitItem dir={dir} />}
+          {serviceUp && (!orgSync || advanced || effectiveDir !== dir) && <GitItem dir={effectiveDir} viewDir={dir} />}
         </>
       )}
       <span className="spacer" />
@@ -226,7 +230,7 @@ function OrgSyncItem({ dir, state, onState }: { dir: string; state: GetOrgSyncRe
   );
 }
 
-function GitItem({ dir }: { dir: string }) {
+function GitItem({ dir, viewDir = dir }: { dir: string; viewDir?: string }) {
   // Git's changes and branches are advanced: simple mode shows this session's.
   const advanced = useAdvanced();
   const [git, setGit] = useState<GetGitStatusResponse>();
@@ -264,7 +268,7 @@ function GitItem({ dir }: { dir: string }) {
     .filter(Boolean)
     .join(" ");
   return (
-    <button className="sb-item sb-button" title={label} aria-label={label} onClick={() => showView({ dir, view: "changes", source: advanced ? "git" : "session", toggle: true })}>
+    <button className="sb-item sb-button" title={label} aria-label={label} onClick={() => showView({ dir: viewDir, view: "changes", source: advanced ? "git" : "session", toggle: true })}>
       <Icon path={merging ? mdiSourceMerge : mdiSourceBranch} size="sm" />
       <span className="ellipsis sb-branch">{git.branch}</span>
       {git.changed > 0 && <span className="sb-count">±{git.changed}</span>}
@@ -756,10 +760,25 @@ function WorkspaceItems({ dir, onWorkspaceSettings }: { dir: string; onWorkspace
           <span>{tokens(total.lastPrompt)}</span>
         </span>
       )}
-      {total && total.calls > 0 && (
-        <span className="sb-item sb-cost sb-low" title={[st.turn, t("desktop.status.session", { tokens: tokens(total.input + total.output) }), ...costByModel(st.byModel)].filter(Boolean).join("\n")}>
+      {total && total.calls > 0 ? (
+        <button
+          type="button"
+          className="sb-item sb-button sb-cost sb-low"
+          onClick={() => showUsage({ dir })}
+          title={[st.turn, t("desktop.status.session", { tokens: tokens(total.input + total.output) }), ...costByModel(st.byModel), t("desktop.usage_history.open")].filter(Boolean).join("\n")}
+        >
           {costText(total)}
-        </span>
+        </button>
+      ) : (
+        <button
+          type="button"
+          className="sb-item sb-button sb-cost sb-low"
+          onClick={() => showUsage({ dir })}
+          title={t("desktop.usage_history.open")}
+          aria-label={t("desktop.usage_history.open")}
+        >
+          <Icon path={mdiChartBar} size="sm" />
+        </button>
       )}
       {confirmUnsafe && (
         <ConfirmDialog

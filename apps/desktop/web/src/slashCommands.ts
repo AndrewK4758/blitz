@@ -28,8 +28,9 @@ import { language, t, tn } from "./i18n";
 import { formatInterval, listLoops, parseInterval, startLoop, stopLoop } from "./loops";
 import { efforts, modeOf } from "./options";
 import { reloadSummary } from "./reload";
-import type { GetSettingsResponse, SearchStatus } from "./gen/blitz/v1/workspace_pb";
+import type { GetSettingsResponse, PluginReview, RunPluginCommandResponse, SearchStatus } from "./gen/blitz/v1/workspace_pb";
 import type { ModelPreview } from "./gen/blitz/v1/session_pb";
+import { formatPluginHelp, formatPluginList, splitPluginArgs } from "./pluginComplete";
 import { publishStatus, statusOf, tiersOf, tokens, type Tiers } from "./status";
 export type { Tiers };
 import { searchSources, type SearchSource } from "./search";
@@ -71,7 +72,13 @@ export interface CommandContext {
   run(text: string, opts?: CommandTurn): void;
   /** Sends a prompt, or runs a command, as if typed (a loop's firing). */
   send(text: string): void;
-  snack(text: string, opts?: { error?: boolean }): void;
+  snack(text: string, opts?: { error?: boolean; action?: { label: string; run: () => void } }): void;
+  /** Opens the plugin trust modal when /plugin runs an untrusted/modified plugin (Implements: DESK-12, DSK-128). */
+  onPluginNeedsTrust?: (review: PluginReview, retry: () => Promise<void>) => void;
+  /** Opens the staged diff review modal when /plugin stages workspace writes (Implements: DESK-12, DSK-128). */
+  onPluginStagedDiff?: (res: RunPluginCommandResponse) => void;
+  /** Populates the composer draft without submitting (e.g. a plugin's next_prompt). */
+  setDraft?: (text: string) => void;
   /** Says the command's usage, as an error. */
   usage(): void;
   busy(): boolean;
@@ -1034,6 +1041,73 @@ export const builtinCommands: Builtin[] = [
       const servers = (await workspaces.listMCPServers({ workspace: c.dir })).servers;
       if (servers.length === 0) return c.say(t("mcp.none"));
       c.say(bullets(t("mcp.title"), servers.map((s) => `**${md(s.name)}** ${code(s.target)} — ${s.disabled ? t("mcp.disabled") : s.autoApprove ? t("mcp.auto_approved") : t("mcp.approval_required")}`)), "info", true);
+    },
+  },
+  {
+    // Implements: DESK-12, DSK-127, DSK-128, PLG-55
+    name: "plugin",
+    args: "[list|manage|<name> [subcmd] [args...]]",
+    group: "extensions",
+    describe: "desktop.cmd.plugin",
+    async run(c) {
+      const tokens = splitPluginArgs(c.args);
+      const first = tokens[0] ?? "";
+      if (!first || first.toLowerCase() === "list") {
+        const res = await workspaces.listWorkspacePlugins({ workspace: c.dir });
+        if (res.orgPluginsOff) return c.say(t("desktop.settings.plugins.org_disabled"), "error");
+        return c.say(formatPluginList(res.plugins), "info", true);
+      }
+      if (first.toLowerCase() === "manage") {
+        return c.openSettings("plugins");
+      }
+      const sub = tokens[1] ?? "";
+      if (!sub || sub === "--help" || sub === "-h") {
+        const res = await workspaces.listWorkspacePlugins({ workspace: c.dir });
+        const found = res.plugins.find((p) => p.name === first);
+        if (!found) return c.say(t("desktop.plugin.not_found", { name: first }), "error");
+        return c.say(formatPluginHelp(found), "info", true);
+      }
+      const cmdArgs = tokens.slice(2);
+      const invoke = async (): Promise<void> => {
+        const res = await workspaces.runPluginCommand({ workspace: c.dir, plugin: first, command: sub, args: cmdArgs });
+        if (res.needsTrust && res.review) {
+          if (c.onPluginNeedsTrust) {
+            c.onPluginNeedsTrust(res.review, invoke);
+            return;
+          }
+          c.say(t("desktop.plugin.trust_body"), "error");
+          return;
+        }
+        if (res.staged && res.applyToken) {
+          if (c.onPluginStagedDiff) {
+            c.onPluginStagedDiff(res);
+            return;
+          }
+        }
+        const outParts = [res.stdout.trim(), res.stderr.trim(), res.message && res.message.trim() !== res.stdout.trim() ? res.message.trim() : ""].filter(Boolean);
+        if (outParts.length > 0) c.say(outParts.join("\n\n"), res.exitCode !== 0 || res.timedOut ? "error" : "info");
+        if (res.timedOut) {
+          c.say(t("desktop.plugin.timed_out", { plugin: res.plugin || first, command: res.command || sub }), "error");
+        } else if (res.exitCode !== 0) {
+          c.say(t("desktop.plugin.exited", { plugin: res.plugin || first, command: res.command || sub, code: res.exitCode }), "error");
+        } else if (outParts.length === 0 && !res.reloadedSummary) {
+          c.say(t("desktop.plugin.completed", { plugin: res.plugin || first, command: res.command || sub }));
+        }
+        if (res.reloadedSummary) {
+          c.say(t("desktop.plugin.reloaded", { summary: res.reloadedSummary }));
+          c.settingsChanged();
+        }
+        if (res.nextPrompt && c.setDraft) {
+          const prompt = res.nextPrompt;
+          c.snack(t("desktop.plugin.next_prompt_heading"), {
+            action: {
+              label: t("desktop.plugin.use_prompt"),
+              run: () => c.setDraft?.(prompt),
+            },
+          });
+        }
+      };
+      await invoke();
     },
   },
   {

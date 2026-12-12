@@ -80,12 +80,13 @@ type Registry struct {
 	checkpointsErr error
 	rules          *PermissionRules
 
-	browser *browserTool // nil: no browser tool
-	page    pageTool     // open_page (spec_050_agent_browser AB-10)
-	file    fileTool     // open_file (spec_060_blitz_tools DRV-31)
-	blitz   blitzTool    // blitz, Blitz's own commands (spec_060_blitz_tools DRV-01)
-	speech  *speech      // generate_audio's speech model (SetSpeaker)
-	paint   *paint       // generate_image's image model (SetPainter)
+	browser   *browserTool // nil: no browser tool
+	page      pageTool     // open_page (spec_050_agent_browser AB-10)
+	file      fileTool     // open_file (spec_060_blitz_tools DRV-31)
+	blitz     blitzTool    // blitz, Blitz's own commands (spec_060_blitz_tools DRV-01)
+	pluginCLI pluginTool   // run_plugin_command (spec_033_plugins PLG-54)
+	speech    *speech      // generate_audio's speech model (SetSpeaker)
+	paint     *paint       // generate_image's image model (SetPainter)
 
 	mediaMu    sync.RWMutex
 	mediaCheck MediaCheck   // nil: every supported type
@@ -230,6 +231,8 @@ type RegistryOption func(*registryOptions)
 
 type registryOptions struct {
 	sharedProcesses *ProcessManager
+	pluginRunner    *PluginCLI
+	pluginProvider  PluginCommandProvider
 }
 
 // WithSharedProcesses shares pm with the constructed Registry (e.g. for an
@@ -665,6 +668,13 @@ func NewRegistryWithOptions(cfg *config.Config, agentReg *agents.Registry, skill
 		r.Close()
 		return nil, fmt.Errorf("failed to create the install_secret_hook tool: %w", err)
 	}
+	if o.pluginRunner != nil && o.pluginProvider != nil {
+		r.SetPluginCLI(o.pluginRunner, o.pluginProvider)
+	}
+	if r.tools["run_plugin_command"], err = newRunPluginCommandTool(r.pluginCLI.get); err != nil {
+		r.Close()
+		return nil, fmt.Errorf("failed to create the run_plugin_command tool: %w", err)
+	}
 	resourceTools, err := NewMCPResourceTools(r)
 	if err != nil {
 		r.Close()
@@ -727,6 +737,36 @@ func (r *Registry) SetMCP(m *MCPManager) {
 
 // CommandShell is the shell the workspace's commands run in.
 func (r *Registry) CommandShell() CommandShell { return shellOf(r.exec) }
+
+// RunSandboxed runs command in dir (the workspace root when "") inside the
+// registry's OS sandbox and process guard, with environment scrubbing and a
+// timeout (Implements: DESK-07, SRV-06).
+func (r *Registry) RunSandboxed(ctx context.Context, dir, command string) (string, error) {
+	if strings.TrimSpace(command) == "" {
+		return "", nil
+	}
+	cmdCtx, cancel := context.WithTimeout(ctx, defaultShellTimeout)
+	defer cancel()
+	cmd, err := r.exec.shellCommand(cmdCtx, command)
+	if err != nil {
+		return "", fmt.Errorf("preparing sandboxed command: %w", err)
+	}
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	out := newCappedBuffer(shellOutputLimit)
+	cmd.Stdout = out
+	cmd.Stderr = out
+	runErr := cmd.Run()
+	text := hideKeys(out.String())
+	if runErr != nil {
+		if msg := strings.TrimSpace(text); msg != "" {
+			return text, fmt.Errorf("%w: %s", runErr, msg)
+		}
+		return text, runErr
+	}
+	return text, nil
+}
 
 // MCP returns the MCP server manager.
 func (r *Registry) MCP() *MCPManager { return r.mcp }

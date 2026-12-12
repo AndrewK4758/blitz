@@ -38,6 +38,8 @@ export interface ServiceInfo {
   replaced?: boolean;
   /** The global settings changed since it started: it uses them once restarted (SVC-06b). */
   settingsChanged?: boolean;
+  /** Directory for project-less scratch threads (~/.blitz/scratch-workspace; DESK-10, DSK-124). */
+  scratchWorkspace?: string;
 }
 
 /** Why the service should be restarted, or "" when it's the expected one. */
@@ -61,11 +63,44 @@ export function staleReason(appVersion: string, info: ServiceInfo | undefined, p
 export async function serviceInfo(): Promise<ServiceInfo | undefined> {
   try {
     const res = await workspaces.getServiceInfo({});
-    return { version: res.version, executable: res.executable, pid: res.pid, replaced: res.replaced, settingsChanged: res.settingsChanged };
+    return {
+      version: res.version,
+      executable: res.executable,
+      pid: res.pid,
+      replaced: res.replaced,
+      settingsChanged: res.settingsChanged,
+      scratchWorkspace: res.scratchWorkspace || undefined,
+    };
   } catch (e) {
     if (e instanceof ConnectError && (e.code === Code.Unimplemented || e.code === Code.NotFound)) return undefined;
     throw e;
   }
+}
+
+let cachedScratch: Promise<string> | undefined;
+
+/**
+ * Resolves the scratch workspace directory (~/.blitz/scratch-workspace) from
+ * the service once; returns "" when unavailable (Implements: DESK-10, DSK-124).
+ */
+export function scratchWorkspaceDir(): Promise<string> {
+  cachedScratch ??= serviceInfo().then(
+    (info) => {
+      const dir = info?.scratchWorkspace ?? "";
+      if (!dir) cachedScratch = undefined;
+      return dir;
+    },
+    () => {
+      cachedScratch = undefined;
+      return "";
+    },
+  );
+  return cachedScratch;
+}
+
+/** Clears the cached scratch workspace directory (for tests). */
+export function resetScratchWorkspaceCache() {
+  cachedScratch = undefined;
 }
 
 /** What checkService found: the service's info, the app's version, and why the service is stale. */

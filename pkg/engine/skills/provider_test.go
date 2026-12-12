@@ -464,3 +464,45 @@ func TestProviderVersions(t *testing.T) {
 	}
 	assert.Positive(t, calls)
 }
+
+func TestReplaceExternalDirs(t *testing.T) {
+	writeSkill := func(root, name, desc string) {
+		t.Helper()
+		d := filepath.Join(root, name)
+		require.NoError(t, os.MkdirAll(d, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(d, "SKILL.md"), []byte("---\nname: "+name+"\ndescription: "+desc+"\n---\nbody\n"), 0o644))
+	}
+	baseDir := t.TempDir()
+	plugV1 := t.TempDir()
+	plugV2 := t.TempDir()
+	writeSkill(baseDir, "base-skill", "Base")
+	writeSkill(plugV1, "plug-skill", "V1")
+	writeSkill(plugV2, "plug-skill", "V2")
+
+	p, err := NewProvider()
+	require.NoError(t, err)
+	require.NoError(t, p.DiscoverExternal([]string{baseDir}))
+	_, ok := p.Get("plug-skill")
+	assert.False(t, ok)
+
+	// Add v1 dir.
+	require.NoError(t, p.ReplaceExternalDirs(nil, []string{plugV1}))
+	s, ok := p.Get("plug-skill")
+	require.True(t, ok)
+	assert.Equal(t, "V1", s.Description)
+	_, ok = p.Get("base-skill")
+	assert.True(t, ok)
+
+	// Swap v1 -> v2.
+	require.NoError(t, p.ReplaceExternalDirs([]string{plugV1}, []string{plugV2}))
+	s, ok = p.Get("plug-skill")
+	require.True(t, ok)
+	assert.Equal(t, "V2", s.Description)
+
+	// Remove v2.
+	require.NoError(t, p.ReplaceExternalDirs([]string{plugV2}, nil))
+	_, ok = p.Get("plug-skill")
+	assert.False(t, ok)
+	_, ok = p.Get("base-skill")
+	assert.True(t, ok)
+}

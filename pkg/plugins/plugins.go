@@ -41,12 +41,14 @@ import (
 const Manifest = "plugin.toml"
 
 // The component directories and files a plugin may hold.
+// Implements: PLG-50
 const (
 	SkillsDir   = "skills"   // <name>/SKILL.md, as skills.paths
 	CommandsDir = "commands" // *.md, as .blitz/commands
 	AgentsDir   = "agents"   // *.md, as ~/.blitz/agents
 	HooksFile   = "hooks.toml"
 	MCPFile     = "mcp.toml"
+	CLIFile     = "cli.toml"
 )
 
 // Meta is plugin.toml.
@@ -65,6 +67,7 @@ type hooksFile = config.HooksConfig
 type mcpFile = config.MCPConfig
 
 // Plugin is a plugin read from a directory.
+// Implements: PLG-50
 type Plugin struct {
 	Meta
 	Dir string
@@ -74,6 +77,7 @@ type Plugin struct {
 	Agents   []string // agent names
 	Hooks    config.HooksConfig
 	MCP      []config.MCPServerConfig
+	CLI      *CLISpec
 }
 
 var validName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
@@ -96,48 +100,83 @@ func Read(dir string) (*Plugin, error) {
 	if !validName.MatchString(strings.ToLower(p.Version)) {
 		return nil, fmt.Errorf("%s: version %q", Manifest, p.Version)
 	}
-	entries, _ := os.ReadDir(filepath.Join(dir, SkillsDir))
-	for _, e := range entries {
-		if e.IsDir() && exists(filepath.Join(dir, SkillsDir, e.Name(), "SKILL.md")) {
-			p.Skills = append(p.Skills, e.Name())
-		}
-	}
+	p.Skills = skillNames(filepath.Join(dir, SkillsDir))
 	p.Commands = mdNames(filepath.Join(dir, CommandsDir))
 	p.Agents = mdNames(filepath.Join(dir, AgentsDir))
-	if exists(filepath.Join(dir, HooksFile)) {
-		var h hooksFile
-		md, err := toml.DecodeFile(filepath.Join(dir, HooksFile), &h)
-		if err == nil {
-			err = undecoded(md)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", HooksFile, err)
-		}
-		p.Hooks = h
+
+	var err error
+	if p.Hooks, err = readHooks(dir); err != nil {
+		return nil, err
 	}
-	if exists(filepath.Join(dir, MCPFile)) {
-		var m mcpFile
-		md, err := toml.DecodeFile(filepath.Join(dir, MCPFile), &m)
-		if err == nil {
-			err = undecoded(md)
-		}
+	if p.MCP, err = readMCP(dir); err != nil {
+		return nil, err
+	}
+	if _, err := os.Lstat(filepath.Join(dir, CLIFile)); err == nil {
+		c, err := readCLI(dir)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", MCPFile, err)
+			return nil, fmt.Errorf("%s: %w", CLIFile, err)
 		}
-		for _, s := range m.Servers {
-			if s.Name == "" || (s.Command == "") == (s.URL == "") {
-				return nil, fmt.Errorf("%s: server %q needs a name and one of command or url", MCPFile, s.Name)
-			}
-		}
-		p.MCP = m.Servers
+		p.CLI = c
 	}
 	return p, nil
+}
+
+func skillNames(dir string) []string {
+	entries, _ := os.ReadDir(dir)
+	var out []string
+	for _, e := range entries {
+		if e.IsDir() && exists(filepath.Join(dir, e.Name(), "SKILL.md")) {
+			out = append(out, e.Name())
+		}
+	}
+	return out
+}
+
+func readHooks(dir string) (config.HooksConfig, error) {
+	path := filepath.Join(dir, HooksFile)
+	if !exists(path) {
+		return config.HooksConfig{}, nil
+	}
+	var h hooksFile
+	md, err := toml.DecodeFile(path, &h)
+	if err == nil {
+		err = undecoded(md)
+	}
+	if err != nil {
+		return config.HooksConfig{}, fmt.Errorf("%s: %w", HooksFile, err)
+	}
+	return h, nil
+}
+
+func readMCP(dir string) ([]config.MCPServerConfig, error) {
+	path := filepath.Join(dir, MCPFile)
+	if !exists(path) {
+		return nil, nil
+	}
+	var m mcpFile
+	md, err := toml.DecodeFile(path, &m)
+	if err == nil {
+		err = undecoded(md)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", MCPFile, err)
+	}
+	for _, s := range m.Servers {
+		if s.Name == "" || (s.Command == "") == (s.URL == "") {
+			return nil, fmt.Errorf("%s: server %q needs a name and one of command or url", MCPFile, s.Name)
+		}
+	}
+	return m.Servers, nil
 }
 
 // undecoded refuses keys the file's type doesn't have: a hook or server
 // under a key Blitz doesn't read ([[hooks.pre_tool]] copied from
 // config.toml, [[mcp.servers]]) would otherwise never run, silently.
 func undecoded(md toml.MetaData) error {
+	return undecodedHint(md, " (the file holds the [hooks] or [mcp] table's contents, without the table's name)")
+}
+
+func undecodedHint(md toml.MetaData, hint string) error {
 	keys := md.Undecoded()
 	if len(keys) == 0 {
 		return nil
@@ -146,19 +185,57 @@ func undecoded(md toml.MetaData) error {
 	for i, k := range keys {
 		names[i] = k.String()
 	}
-	return fmt.Errorf("unknown keys %s (the file holds the [hooks] or [mcp] table's contents, without the table's name)", strings.Join(names, ", "))
+	return fmt.Errorf("unknown keys %s%s", strings.Join(names, ", "), hint)
+}
+
+// HookDescriptions returns sorted human-readable descriptions of every hook
+// declared in the plugin's hooks.toml.
+// Implements: PLG-52, PLG-55
+func (p *Plugin) HookDescriptions() []string {
+	var hooks []string
+	for event, list := range p.Hooks.ByEvent() {
+		for _, h := range list {
+			hooks = append(hooks, fmt.Sprintf("%s: %s", event, h.Describe()))
+		}
+	}
+	sort.Strings(hooks)
+	return hooks
+}
+
+// MCPDescriptions returns human-readable descriptions of every MCP server
+// declared in the plugin's mcp.toml.
+// Implements: PLG-52, PLG-55
+func (p *Plugin) MCPDescriptions() []string {
+	if len(p.MCP) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(p.MCP))
+	for _, s := range p.MCP {
+		what := s.URL
+		if s.Command != "" {
+			what = strings.TrimSpace(s.Command + " " + strings.Join(s.Args, " "))
+		}
+		out = append(out, fmt.Sprintf("%s: %s", s.Name, what))
+	}
+	return out
 }
 
 // Summary lists what the plugin adds, one line each, those that run code
 // first: what installing it means.
+// Implements: PLG-50, PLG-51
 func (p *Plugin) Summary() []string {
 	var out []string
-	for event, hooks := range p.Hooks.ByEvent() {
-		for _, h := range hooks {
-			out = append(out, fmt.Sprintf("runs code: %s hook: %s", event, h.Describe()))
+	if p.CLI != nil {
+		out = append(out, p.CLI.summaryLines()...)
+	}
+	var hooks []string
+	for event, list := range p.Hooks.ByEvent() {
+		for _, h := range list {
+			hooks = append(hooks, fmt.Sprintf("runs code: %s hook: %s", event, h.Describe()))
 		}
 	}
-	sort.Strings(out)
+	sort.Strings(hooks)
+	out = append(out, hooks...)
 	for _, s := range p.MCP {
 		what := s.URL
 		if s.Command != "" {
@@ -178,8 +255,12 @@ func (p *Plugin) Summary() []string {
 	return out
 }
 
-// RunsCode reports whether the plugin brings hooks or MCP commands.
+// RunsCode reports whether the plugin brings a micro-CLI, hooks, or MCP commands.
+// Implements: PLG-50
 func (p *Plugin) RunsCode() bool {
+	if p.CLI != nil {
+		return true
+	}
 	if len(p.Hooks.All()) > 0 {
 		return true
 	}

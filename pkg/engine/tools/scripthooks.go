@@ -16,6 +16,7 @@ package tools
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -152,7 +153,8 @@ const maxHookFailures = 5
 // come from the user's own settings), and they're still killed with
 // Blitz.
 type ScriptHooks struct {
-	hooks map[string][]config.HookConfig // by event
+	mu    sync.RWMutex
+	hooks map[string][]config.HookConfig // by event, guarded by mu
 	exec  *ExecEnv
 	// HeaderScrub are the variables (sandbox.scrub_env's globs) an HTTP
 	// hook's headers never carry, even when its allowed_env_vars name them;
@@ -207,28 +209,70 @@ type postQueue struct {
 
 // NewScriptHooks validates and prepares hooks.
 func NewScriptHooks(cfg config.HooksConfig, env *ExecEnv, workspace string, log *audit.Logger) (*ScriptHooks, error) {
+	hooks, ifs, err := compileHooks(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &ScriptHooks{
+		hooks: hooks, exec: env, workspace: workspace, audit: log, Warn: func(string) {},
+		HTTP: netutil.NewClient(0), ifs: ifs, failures: map[string][]HookFailure{},
+	}, nil
+}
+
+// Reload validates cfg and atomically replaces the active hooks and if rules.
+func (s *ScriptHooks) Reload(cfg config.HooksConfig) error {
+	if s == nil {
+		return nil
+	}
+	hooks, ifs, err := compileHooks(cfg)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.hooks, s.ifs = hooks, ifs
+	s.mu.Unlock()
+	return nil
+}
+
+// MatchesTool reports whether any configured hook for event matches one of tools.
+func (s *ScriptHooks) MatchesTool(event string, tools ...string) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, h := range s.hooks[event] {
+		pattern := cmp.Or(h.Match, "*")
+		for _, name := range tools {
+			if ok, _ := path.Match(pattern, name); ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func compileHooks(cfg config.HooksConfig) (map[string][]config.HookConfig, map[string]PermissionRule, error) {
 	ifs := map[string]PermissionRule{}
-	for event, list := range cfg.ByEvent() {
+	byEvent := cfg.ByEvent()
+	for event, list := range byEvent {
 		for _, h := range list {
 			if err := validHook(h); err != nil {
-				return nil, fmt.Errorf("%s hook %q: %w", event, h.Describe(), err)
+				return nil, nil, fmt.Errorf("%s hook %q: %w", event, h.Describe(), err)
 			}
 			if _, err := path.Match(h.Match, ""); err != nil {
-				return nil, fmt.Errorf("invalid hook match %q: %w", h.Match, err)
+				return nil, nil, fmt.Errorf("invalid hook match %q: %w", h.Match, err)
 			}
 			if h.If != "" {
 				r, err := ParsePermissionRule(EffectDeny, h.If, "hook")
 				if err != nil {
-					return nil, fmt.Errorf("%s hook %q: if: %w", event, h.Describe(), err)
+					return nil, nil, fmt.Errorf("%s hook %q: if: %w", event, h.Describe(), err)
 				}
 				ifs[h.If] = r
 			}
 		}
 	}
-	return &ScriptHooks{
-		hooks: cfg.ByEvent(), exec: env, workspace: workspace, audit: log, Warn: func(string) {},
-		HTTP: netutil.NewClient(0), ifs: ifs, failures: map[string][]HookFailure{},
-	}, nil
+	return byEvent, ifs, nil
 }
 
 // validHook checks a hook has what its type needs.
@@ -258,7 +302,7 @@ func validHook(h config.HookConfig) error {
 
 // applies reports whether h runs for a call of tool with args: its match
 // glob and its if rule.
-func (s *ScriptHooks) applies(h config.HookConfig, tool string, args map[string]any) bool {
+func hookApplies(h config.HookConfig, ifs map[string]PermissionRule, tool string, args map[string]any) bool {
 	if tool == "" {
 		return true
 	}
@@ -268,7 +312,7 @@ func (s *ScriptHooks) applies(h config.HookConfig, tool string, args map[string]
 		}
 	}
 	if h.If != "" {
-		r, ok := s.ifs[h.If]
+		r, ok := ifs[h.If]
 		return ok && r.matchesCall(tool, args)
 	}
 	return true
@@ -279,6 +323,8 @@ func (s *ScriptHooks) Empty() bool {
 	if s == nil {
 		return true
 	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	for _, list := range s.hooks {
 		if len(list) > 0 {
 			return false
@@ -447,8 +493,10 @@ func (s *ScriptHooks) Close() {
 
 // anyApplies reports whether any of event's hooks applies to the call.
 func (s *ScriptHooks) anyApplies(event, tool string, args map[string]any) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	for _, h := range s.hooks[event] {
-		if s.applies(h, tool, args) {
+		if hookApplies(h, s.ifs, tool, args) {
 			return true
 		}
 	}
@@ -482,7 +530,14 @@ func (s *ScriptHooks) Run(ctx context.Context, event, tool string, ev HookEvent)
 }
 
 // Has reports whether any hook handles event.
-func (s *ScriptHooks) Has(event string) bool { return s != nil && len(s.hooks[event]) > 0 }
+func (s *ScriptHooks) Has(event string) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.hooks[event]) > 0
+}
 
 func (o Outcome) blockReason() string {
 	if o.Blocked {
@@ -519,10 +574,14 @@ func (s *ScriptHooks) runAll(ctx context.Context, event, tool string, ev HookEve
 // dispatch runs event's hooks that apply to the call on an encoded event;
 // the first block wins.
 func (s *ScriptHooks) dispatch(ctx context.Context, event, tool string, args map[string]any, payload []byte) Outcome {
+	s.mu.RLock()
+	list := slices.Clone(s.hooks[event])
+	ifs := s.ifs
+	s.mu.RUnlock()
 	var out Outcome
 	var contexts []string
-	for i, h := range s.hooks[event] {
-		if !s.applies(h, tool, args) {
+	for i, h := range list {
+		if !hookApplies(h, ifs, tool, args) {
 			continue
 		}
 		o, msg, err := s.run(ctx, h, event, tool, payload)
@@ -769,6 +828,8 @@ func (s *ScriptHooks) List() []api.HookInfo {
 	if s == nil {
 		return nil
 	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	s.failMu.Lock()
 	defer s.failMu.Unlock()
 	events := make([]string, 0, len(s.hooks))

@@ -159,7 +159,7 @@ func (s *Server) resume(w *workspace, taskID string, answer map[string]any) (*bg
 			label = "/" + rec.Workflow
 		}
 	}
-	return s.startExec(w, label, func(ctx context.Context, started func(string), on func(api.Event)) (api.TurnResult, error) {
+	return s.startExec(w, label, bgStartOpts{}, func(ctx context.Context, started func(string), on func(api.Event)) (api.TurnResult, error) {
 		for _, rec := range w.FlowTasks() {
 			if rec.Run == runID {
 				started(rec.Session)

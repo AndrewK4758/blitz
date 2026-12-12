@@ -89,7 +89,7 @@ func argValues(g *globalFlags) map[string]func(args []string) []string {
 	for _, sub := range []string{"get", "remove", "enable", "disable", "make-global", "login", "logout"} {
 		out["blitz mcp "+sub] = mcpNames
 	}
-	for _, sub := range []string{"show", "remove", "enable", "disable", "update"} {
+	for _, sub := range []string{"show", "remove", "enable", "disable", "update", "run", "trust", "config"} {
 		out["blitz plugin "+sub] = pluginNames
 	}
 	return out

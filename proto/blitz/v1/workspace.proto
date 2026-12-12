@@ -173,6 +173,36 @@ service WorkspaceService {
   // (NOT_A_REPOSITORY, NO_BRANCH, BAD_BRANCH_NAME, MERGE_SELF, GIT_BUSY,
   // REPO_CONFIG_COMMAND, GIT_FAILED).
   rpc MergeBranch(MergeBranchRequest) returns (MergeBranchResponse);
+  // Lists Blitz's git worktrees under <repo>/.blitz/worktrees
+  // (DESK-07, SRV-06; NOT_A_REPOSITORY, GIT_FAILED).
+  rpc ListWorktrees(ListWorktreesRequest) returns (ListWorktreesResponse);
+  // Creates an isolated git worktree under <repo>/.blitz/worktrees/<name> on
+  // branch blitz/<name>, running any trusted [worktree] setup_command inside
+  // the OS sandbox (DESK-07, SRV-06; NOT_A_REPOSITORY, WORKTREE_EXISTS,
+  // INVALID_WORKTREE_NAME, WORKTREE_HOOK_FAILED, GIT_FAILED).
+  rpc CreateWorktree(CreateWorktreeRequest) returns (CreateWorktreeResponse);
+  // Settles a git worktree: runs any trusted [worktree] settle_command inside
+  // the OS sandbox, closes its open workspace handle, removes a clean
+  // worktree, and optionally deletes a merged blitz/<name> branch
+  // (DESK-07, SRV-06; NOT_A_REPOSITORY, WORKTREE_NOT_FOUND, WORKTREE_DIRTY,
+  // TURN_RUNNING, TERMINALS_RUNNING, WORKTREE_HOOK_FAILED, GIT_FAILED).
+  rpc SettleWorktree(SettleWorktreeRequest) returns (SettleWorktreeResponse);
+  // Returns GitHub pull request status, review decision, unresolved review
+  // comments, mergeability, and CI check runs for the current branch or a
+  // specific PR number, plus commits ahead of base (DESK-09, SRV-07, DSK-122;
+  // NOT_A_REPOSITORY, GIT_FAILED).
+  rpc GetPullRequest(GetPullRequestRequest) returns (GetPullRequestResponse);
+  // Creates a GitHub pull request from the current branch, optionally drafting
+  // its title and body with AI from the branch diff (DESK-09, DSK-121;
+  // NOT_A_REPOSITORY, NO_REMOTE, EMPTY_PR_TITLE, PR_UNAVAILABLE, GIT_FAILED).
+  rpc CreatePullRequest(CreatePullRequestRequest) returns (CreatePullRequestResponse);
+  // Lists open GitHub pull requests and issues for #PR/#issue composer
+  // autocomplete (DESK-09, DSK-122; NOT_A_REPOSITORY, PR_UNAVAILABLE).
+  rpc ListPullRequests(ListPullRequestsRequest) returns (ListPullRequestsResponse);
+  // Enables or disables daemon background PR watch polling for a session
+  // (DESK-09, SRV-07, SES-64, SES-65, DSK-123; NO_ACTIVE_SESSION,
+  // SESSION_NOT_FOUND, PR_NOT_FOUND).
+  rpc SetWatchPullRequest(SetWatchPullRequestRequest) returns (SetWatchPullRequestResponse);
   // Changes a setting for the workspace: agency, or effort (a reasoning
   // effort, or "auto" to clear it) (UNKNOWN_SETTING, INVALID_AGENCY,
   // INVALID_SETTING).
@@ -566,6 +596,10 @@ service WorkspaceService {
   // What a window says of a view it hosts: its DevTools messages (its
   // first, {"blitz":"opened"}, says it's ready), or that it closed.
   rpc AgentBrowserReply(AgentBrowserReplyRequest) returns (AgentBrowserReplyResponse);
+  // Imports domain cookies from a local browser profile (Chrome, Safari, or
+  // Firefox) into an isolated Blitz browser profile (DESK-11, DSK-125;
+  // NO_BROWSER_PROFILE, INVALID_ARGUMENT).
+  rpc ImportBrowserCookies(ImportBrowserCookiesRequest) returns (ImportBrowserCookiesResponse);
   // Returns the given sessions' tasks' approval requests and questions
   // waiting for an answer.
   rpc ListTaskRequests(ListTaskRequestsRequest) returns (ListTaskRequestsResponse);
@@ -638,6 +672,24 @@ service WorkspaceService {
   // Starts a scan of the workspace for search and returns at once
   // (SEARCH_DISABLED).
   rpc Reindex(ReindexRequest) returns (ReindexResponse);
+
+  // Lists plugins loaded into the workspace, their trust state, preferences,
+  // and declared micro-CLI commands for /plugin autocomplete (SRV-09,
+  // PLG-50..PLG-54).
+  rpc ListWorkspacePlugins(ListWorkspacePluginsRequest) returns (ListWorkspacePluginsResponse);
+  // Runs a declared plugin micro-CLI command in ScriptBox (SRV-09,
+  // PLG-50..PLG-54). When untrusted, returns needs_trust=true with the audit
+  // review card; when writes_workspace and review_writes=true modify files,
+  // returns a staged diff and apply_token; otherwise returns output and reload
+  // details (PLUGIN_NOT_FOUND, PLUGIN_NOT_TRUSTED, PLUGIN_HASH_MISMATCH,
+  // PLUGIN_NO_CLI, PLUGIN_COMMAND_NOT_FOUND, PLUGIN_ORG_DISABLED,
+  // PLUGIN_SANDBOX_UNAVAILABLE, PLUGIN_GO_UNAVAILABLE).
+  rpc RunPluginCommand(RunPluginCommandRequest) returns (RunPluginCommandResponse);
+  // Applies (confirm=true) or discards (confirm=false) staged plugin micro-CLI
+  // workspace changes identified by apply_token, verifying TOCTOU and running
+  // Workspace.Reload when requested (SRV-09, PLG-53; PLUGIN_APPLY_EXPIRED,
+  // PLUGIN_ORG_DISABLED).
+  rpc ApplyPluginChanges(ApplyPluginChangesRequest) returns (ApplyPluginChangesResponse);
 }
 
 // Saved reports where a change was written in the config file. The change
@@ -676,6 +728,8 @@ message GetServiceInfoResponse {
   // management's) have changed since the service started: it runs with
   // the old ones until it restarts.
   bool settings_changed = 6;
+  // Directory for project-less scratch threads (~/.blitz/scratch-workspace; DESK-10, DSK-124).
+  string scratch_workspace = 7;
 }
 
 // Request message for WorkspaceService.ListLogDays.
@@ -1887,12 +1941,20 @@ message GetDiffRequest {
   bool git = 2;
   // Keep git's terminal colours.
   bool color = 3;
+  // Diff scope: "session" (default), "git", "branch", or "commit" (DESK-03, DSK-118).
+  string scope = 4;
+  // Base ref for "branch" scope; auto-detects origin/HEAD, main, or master when empty.
+  string base_ref = 5;
+  // Commit hash for "commit" scope.
+  string commit = 6;
 }
 
 // Response message for WorkspaceService.GetDiff.
 message GetDiffResponse {
   // A unified diff; empty when nothing changed.
   string diff = 1;
+  // Resolved base ref used for "branch" scope (DESK-03, DSK-118).
+  string base_ref = 2;
 }
 
 // Approval is a standing permission.
@@ -2868,6 +2930,212 @@ message MergeBranchResponse {
   int32 commits = 2;
   // The git status after the merge.
   GetGitStatusResponse status = 3;
+}
+
+// WorktreeInfo describes one of Blitz's git worktrees under
+// <repo>/.blitz/worktrees (DESK-07, SRV-06).
+message WorktreeInfo {
+  // Short name of the worktree (e.g. "wt-1211-1420-a1b2").
+  string name = 1;
+  // Canonical path (<repo>/.blitz/worktrees/<name>).
+  string path = 2;
+  // Checked-out git branch (typically "blitz/<name>").
+  string branch = 3;
+  // True when git knows the worktree but its directory is gone.
+  bool missing = 4;
+  // True when tracked files in the worktree have uncommitted changes.
+  bool dirty = 5;
+}
+
+// Request message for WorkspaceService.ListWorktrees.
+message ListWorktreesRequest {
+  string workspace = 1;
+}
+
+// Response message for WorkspaceService.ListWorktrees.
+message ListWorktreesResponse {
+  repeated WorktreeInfo worktrees = 1;
+}
+
+// Request message for WorkspaceService.CreateWorktree.
+message CreateWorktreeRequest {
+  string workspace = 1;
+  // Optional short name; generated as wt-<date>-<hex> when empty.
+  string name = 2;
+  // Optional git ref to branch from (HEAD when empty).
+  string ref = 3;
+}
+
+// Response message for WorkspaceService.CreateWorktree.
+message CreateWorktreeResponse {
+  WorktreeInfo worktree = 1;
+  // Combined output of any trusted [worktree] setup_command that ran.
+  string hook_output = 2;
+}
+
+// Request message for WorkspaceService.SettleWorktree.
+message SettleWorktreeRequest {
+  string workspace = 1;
+  // Short name of the worktree to settle.
+  string name = 2;
+  // Delete the blitz/<name> branch after removal if it is fully merged.
+  bool delete_branch = 3;
+}
+
+// Response message for WorkspaceService.SettleWorktree.
+message SettleWorktreeResponse {
+  // Combined output of any trusted [worktree] settle_command that ran.
+  string hook_output = 1;
+}
+
+// A CI check run or commit status on a GitHub pull request (DESK-09, SRV-07, DSK-122).
+message PullRequestCheck {
+  string name = 1;
+  // Status such as "queued", "in_progress", or "completed".
+  string status = 2;
+  // Conclusion such as "success", "failure", "neutral", "cancelled", "skipped", or "timed_out".
+  string conclusion = 3;
+  string details_url = 4;
+  // Short excerpt of failure output or summary when available.
+  string summary = 5;
+}
+
+// A review or issue comment on a GitHub pull request (DESK-09, SRV-07, DSK-122).
+message PullRequestComment {
+  string id = 1;
+  string author = 2;
+  string body = 3;
+  string path = 4;
+  int32 line = 5;
+  string url = 6;
+  google.protobuf.Timestamp created = 7;
+  bool resolved = 8;
+}
+
+// Detailed status of a GitHub pull request (DESK-09, SRV-07, DSK-121, DSK-122, DSK-123).
+message PullRequestInfo {
+  int32 number = 1;
+  string title = 2;
+  string body = 3;
+  string url = 4;
+  // "OPEN", "CLOSED", or "MERGED".
+  string state = 5;
+  bool draft = 6;
+  string head_branch = 7;
+  string base_branch = 8;
+  string author = 9;
+  // "APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED", or "".
+  string review_decision = 10;
+  // "MERGEABLE", "CONFLICTING", or "UNKNOWN".
+  string mergeable = 11;
+  // Diff summary (e.g. "+42 -12 across 3 files").
+  string diff_summary = 12;
+  repeated PullRequestCheck checks = 13;
+  repeated PullRequestComment comments = 14;
+  google.protobuf.Timestamp updated = 15;
+}
+
+// Summary of an open pull request or issue for # composer autocomplete (DESK-09, DSK-122).
+message PullRequestItem {
+  int32 number = 1;
+  string title = 2;
+  // "pull_request" or "issue".
+  string kind = 3;
+  string state = 4;
+  string url = 5;
+  string author = 6;
+  string body = 7;
+  string head_branch = 8;
+  string base_branch = 9;
+  // Diff summary for pull requests.
+  string diff_summary = 10;
+  bool draft = 11;
+}
+
+// Request message for WorkspaceService.GetPullRequest.
+message GetPullRequestRequest {
+  string workspace = 1;
+  // Optional PR number; 0 looks up the PR for the current branch.
+  int32 number = 2;
+  // Optional base ref used to count commits ahead when no PR exists yet.
+  string base_ref = 3;
+}
+
+// Response message for WorkspaceService.GetPullRequest.
+message GetPullRequestResponse {
+  // Unset when no pull request exists for the branch/number.
+  PullRequestInfo pull_request = 1;
+  // Current git branch name.
+  string branch = 2;
+  // Resolved base branch name (e.g. "main").
+  string base_branch = 3;
+  // Number of commits on HEAD ahead of base_branch.
+  int32 commits_ahead = 4;
+  // Whether GitHub access (gh CLI or keychain token) is available.
+  bool available = 5;
+  // Non-empty explanation when GitHub could not be queried.
+  string problem = 6;
+}
+
+// Request message for WorkspaceService.CreatePullRequest.
+message CreatePullRequestRequest {
+  string workspace = 1;
+  string title = 2;
+  string body = 3;
+  string base_branch = 4;
+  bool draft = 5;
+  // When true, only AI-draft title and body from the branch diff without creating a PR.
+  bool draft_only = 6;
+  // Optional session ID to associate with the created PR (SES-64).
+  string session_id = 7;
+}
+
+// Response message for WorkspaceService.CreatePullRequest.
+message CreatePullRequestResponse {
+  // Populated when draft_only is false.
+  PullRequestInfo pull_request = 1;
+  // Drafted or submitted title.
+  string title = 2;
+  // Drafted or submitted Markdown body.
+  string body = 3;
+  // Resolved base branch.
+  string base_branch = 4;
+  // Non-empty when AI drafting failed (user can still write title and body).
+  string problem = 5;
+}
+
+// Request message for WorkspaceService.ListPullRequests.
+message ListPullRequestsRequest {
+  string workspace = 1;
+  // Optional query filtering by number, title, or branch.
+  string query = 2;
+  // Maximum items to return (default 20).
+  int32 limit = 3;
+  // Include open issues alongside pull requests.
+  bool include_issues = 4;
+}
+
+// Response message for WorkspaceService.ListPullRequests.
+message ListPullRequestsResponse {
+  repeated PullRequestItem items = 1;
+}
+
+// Request message for WorkspaceService.SetWatchPullRequest.
+message SetWatchPullRequestRequest {
+  string workspace = 1;
+  // Session ID to update (empty: active session).
+  string session_id = 2;
+  // Pull request number to watch (0: resolve from current branch or session).
+  int32 pr_number = 3;
+  // Enable or disable periodic PR watch polling.
+  bool watch = 4;
+}
+
+// Response message for WorkspaceService.SetWatchPullRequest.
+message SetWatchPullRequestResponse {
+  string session_id = 1;
+  int32 pr_number = 2;
+  bool watch = 3;
 }
 
 // Request message for WorkspaceService.ListSpecs.
@@ -5102,4 +5370,193 @@ message QueryGraphResponse {
   repeated GraphCommunity communities = 9;
   GraphStats stats = 10;
   bool truncated = 11;
+}
+
+// Request message for WorkspaceService.ImportBrowserCookies (DESK-11, DSK-125).
+message ImportBrowserCookiesRequest {
+  // Optional workspace directory used to resolve the default browser profile
+  // when profile_name is empty.
+  string workspace = 1;
+  // Target Blitz browser profile name. When empty, defaults to the workspace's
+  // configured profile or creates/uses the isolated "preview" profile.
+  string profile_name = 2;
+  // Local browser to import cookies from: "chrome", "safari", or "firefox".
+  string source_browser = 3;
+  // Optional source browser profile name (e.g. "Default", "Profile 1") or an
+  // explicit file/directory path to the browser's cookie store.
+  string source_profile = 4;
+  // Domain filter: only cookies matching these domains (or their subdomains)
+  // are imported.
+  repeated string domains = 5;
+}
+
+// Metadata for a cookie imported into an isolated Blitz browser profile.
+// Cookie secret values are never returned over RPC.
+message ImportedCookie {
+  string domain = 1;
+  string name = 2;
+  string path = 3;
+  bool secure = 4;
+  bool http_only = 5;
+  google.protobuf.Timestamp expires = 6;
+}
+
+// Response message for WorkspaceService.ImportBrowserCookies (DESK-11, DSK-125).
+message ImportBrowserCookiesResponse {
+  string profile_name = 1;
+  string source_browser = 2;
+  int32 imported = 3;
+  repeated string domains = 4;
+  repeated ImportedCookie cookies = 5;
+  repeated string warnings = 6;
+}
+
+// A declared subcommand in a plugin's cli.toml (spec_033_plugins PLG-50).
+message PluginCLICommand {
+  string name = 1;
+  string summary = 2;
+  string usage = 3;
+  bool writes_workspace = 4;
+  repeated string write_scope = 5;
+  bool network = 6;
+  bool reload_workspace = 7;
+}
+
+// The micro-CLI specification declared in a plugin's cli.toml (PLG-50, PLG-51).
+message PluginCLI {
+  string protocol = 1;
+  // Execution runtime: "python" or "go".
+  string runtime = 2;
+  string entrypoint = 3;
+  string python = 4;
+  repeated string dependencies = 5;
+  string binary = 6;
+  string source = 7;
+  string timeout = 8;
+  repeated PluginCLICommand commands = 9;
+}
+
+// Full trust audit card for a plugin: metadata, live SHA-256 hash, trust
+// status, bundled components, and declared micro-CLI commands (PLG-50..PLG-55).
+message PluginReview {
+  string name = 1;
+  string version = 2;
+  string description = 3;
+  string author = 4;
+  string homepage = 5;
+  string dir = 6;
+  string source = 7;
+  string hash = 8;
+  bool trusted = 9;
+  bool hash_changed = 10;
+  bool has_symlink = 11;
+  bool runs_code = 12;
+  bool review_writes = 13;
+  bool allow_agent_tools = 14;
+  // Human-readable summary lines (code-running items first).
+  repeated string summary = 15;
+  PluginCLI cli = 16;
+  repeated string skills = 17;
+  repeated string commands = 18;
+  repeated string agents = 19;
+  repeated string hooks = 20;
+  repeated string mcp_servers = 21;
+}
+
+// Workspace reload summary returned after a plugin micro-CLI applies writes
+// (PLG-53).
+message PluginReloadResult {
+  int32 agents = 1;
+  int32 skills = 2;
+  repeated string files = 3;
+  repeated string problems = 4;
+}
+
+// A plugin loaded into a workspace, with live trust status, preferences, and
+// declared CLI commands (PLG-50..PLG-54).
+message WorkspacePlugin {
+  string name = 1;
+  string version = 2;
+  string description = 3;
+  string author = 4;
+  string homepage = 5;
+  string dir = 6;
+  string source = 7;
+  string hash = 8;
+  bool trusted = 9;
+  bool has_symlink = 10;
+  bool hash_changed = 11;
+  bool review_writes = 12;
+  bool allow_agent_tools = 13;
+  bool runs_code = 14;
+  repeated string skills = 15;
+  repeated string commands = 16;
+  repeated string agents = 17;
+  repeated string hooks = 18;
+  repeated string mcp_servers = 19;
+  repeated string summary = 20;
+  PluginCLI cli = 21;
+}
+
+// Request message for WorkspaceService.ListWorkspacePlugins.
+message ListWorkspacePluginsRequest {
+  string workspace = 1;
+}
+
+// Response message for WorkspaceService.ListWorkspacePlugins.
+message ListWorkspacePluginsResponse {
+  repeated WorkspacePlugin plugins = 1;
+  bool org_plugins_off = 2;
+}
+
+// Request message for WorkspaceService.RunPluginCommand.
+message RunPluginCommandRequest {
+  string workspace = 1;
+  string plugin = 2;
+  string command = 3;
+  repeated string args = 4;
+}
+
+// Response message for WorkspaceService.RunPluginCommand.
+message RunPluginCommandResponse {
+  string plugin = 1;
+  string command = 2;
+  int32 exit_code = 3;
+  string stdout = 4;
+  string stderr = 5;
+  bool timed_out = 6;
+  string sandbox = 7;
+  // Structured blitz-plugin-cli/v1 JSON fields when emitted.
+  string status = 8;
+  string message = 9;
+  repeated string artifacts = 10;
+  string next_prompt = 11;
+  // True when the plugin is untrusted at its live hash; review holds the audit card.
+  bool needs_trust = 12;
+  PluginReview review = 13;
+  // True when writes_workspace=true and review_writes=true staged changes for confirmation.
+  bool staged = 14;
+  string apply_token = 15;
+  string diff = 16;
+  repeated string changed_files = 17;
+  repeated string deleted_files = 18;
+  string reloaded_summary = 19;
+  PluginReloadResult reloaded = 20;
+}
+
+// Request message for WorkspaceService.ApplyPluginChanges.
+message ApplyPluginChangesRequest {
+  string workspace = 1;
+  string apply_token = 2;
+  // True to apply staged changes; false to discard them.
+  bool confirm = 3;
+}
+
+// Response message for WorkspaceService.ApplyPluginChanges.
+message ApplyPluginChangesResponse {
+  bool applied = 1;
+  repeated string changed_files = 2;
+  repeated string deleted_files = 3;
+  string reloaded_summary = 4;
+  PluginReloadResult reloaded = 5;
 }

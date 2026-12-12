@@ -16,7 +16,7 @@
 
 import { useCallback, useState } from "react";
 import { workspaces } from "../api";
-import { acceptedAs, describeImage, isDocument, rejectReason, type Accepted, type Attachment, type WebBlock } from "../attachments";
+import { acceptedAs, compactQuote, describeImage, isDocument, rejectReason, reviewCommentNote, type Accepted, type Attachment, type WebBlock } from "../attachments";
 import { message } from "../errors";
 import type { AddWebDetail } from "../events";
 import type { GetSettingsResponse } from "../gen/blitz/v1/workspace_pb";
@@ -91,22 +91,40 @@ export function useAttachments({
       return list.filter((a) => a.key !== key);
     });
 
-  // A database, or a query's result, from the chat box's database menu: a
-  // chip, read when it was added (spec_059_data DAT-43).
+  // A database, a query's result, or a #PR/#issue block attached from the
+  // composer (spec_059_data DAT-43; Implements: DESK-09, DSK-122).
   const addData = useCallback((b: WebBlock) => {
-    const detail = b.kind === "database" ? t("desktop.data.chip_database") : t("desktop.data.chip_read", { time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) });
-    setAttachments((list) => (b.kind === "database" && list.some((a) => a.web?.kind === "database" && a.web.connection === b.connection) ? list : [...list, { key: `${Date.now()}-${Math.random()}`, name: b.title, url: "", web: b, detail }]));
+    const detail =
+      b.kind === "database"
+        ? t("desktop.data.chip_database")
+        : b.kind === "pull_request"
+          ? t("desktop.web.added.pull_request", { url: b.url })
+          : b.kind === "issue"
+            ? t("desktop.web.added.issue", { url: b.url })
+            : t("desktop.data.chip_read", { time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) });
+    setAttachments((list) => {
+      if (b.kind === "database" && list.some((a) => a.web?.kind === "database" && a.web.connection === b.connection)) return list;
+      if ((b.kind === "pull_request" || b.kind === "issue") && list.some((a) => a.web?.kind === b.kind && a.web.title === b.title)) return list;
+      return [...list, { key: `${Date.now()}-${Math.random()}`, name: b.title, url: "", web: b, detail }];
+    });
   }, []);
 
-  // A web page in the editor adds its content (a chip of its own, sent as
-  // the turn's context) or a screenshot (an image, as a pasted one).
+  // A web page in the editor or a cited assistant reply adds its content (a
+  // chip of its own, sent as the turn's context) or a screenshot (an image, as a pasted one).
+  // Implements: DESK-08, DSK-116
   const addWebDetail = useCallback(
     (d: AddWebDetail) => {
       if (d.image) addFiles([new File([d.image.data as BlobPart], d.image.name, { type: "image/png" })]);
       const b = d.block;
       if (!b) return;
-      const name = b.title || b.url;
-      setAttachments((list) => [...list, { key: `${Date.now()}-${Math.random()}`, name, url: "", web: b, detail: t(`desktop.web.added.${b.kind}`, { url: b.url }) }]);
+      const name = b.title || b.url || t("desktop.cite.reply");
+      const detail =
+        b.kind === "citation"
+          ? t("desktop.web.added.citation", { quote: compactQuote(b.text) })
+          : b.kind === "review_comment"
+            ? t("desktop.web.added.review_comment", { comment: compactQuote(reviewCommentNote(b.text)) })
+            : t(`desktop.web.added.${b.kind}`, { url: b.url });
+      setAttachments((list) => [...list, { key: `${Date.now()}-${Math.random()}`, name, url: "", web: b, detail }]);
     },
     [addFiles],
   );

@@ -16,8 +16,10 @@
 
 import {
   mdiClipboardCheckOutline,
+  mdiCommentTextOutline,
   mdiConsole,
   mdiConsoleLine,
+  mdiCrosshairsGps,
   mdiDatabaseOutline,
   mdiFileDocumentOutline,
   mdiFileEditOutline,
@@ -26,18 +28,38 @@ import {
   mdiFileVideoOutline,
   mdiFileWordBoxOutline,
   mdiFormatListChecks,
+  mdiFormatQuoteClose,
   mdiHelpCircleOutline,
   mdiImageOutline,
   mdiMagnify,
+  mdiRecordCircleOutline,
   mdiRobotOutline,
+  mdiSourcePull,
   mdiTableSearch,
   mdiVolumeHigh,
   mdiWeb,
   mdiWrenchOutline,
 } from "@mdi/js";
 
-/** A web content chip's icon: the console's, or a page's. */
-export const webIcon = (kind: string) => (kind === "console" ? mdiConsoleLine : kind === "database" ? mdiDatabaseOutline : kind === "data_query" ? mdiTableSearch : mdiWeb);
+/** A web or context chip's icon: PR, issue, citation, review comment, picked element, console, database, query, or web page (Implements: DESK-08, DSK-116, DESK-03, DSK-120, DESK-09, DSK-122, DESK-11, DSK-125). */
+export const webIcon = (kind: string) =>
+  kind === "pull_request"
+    ? mdiSourcePull
+    : kind === "issue"
+      ? mdiRecordCircleOutline
+      : kind === "citation"
+        ? mdiFormatQuoteClose
+        : kind === "review_comment"
+          ? mdiCommentTextOutline
+          : kind === "web_element"
+            ? mdiCrosshairsGps
+            : kind === "console"
+              ? mdiConsoleLine
+              : kind === "database"
+                ? mdiDatabaseOutline
+                : kind === "data_query"
+                  ? mdiTableSearch
+                  : mdiWeb;
 
 /** An attachment's icon by its kind. */
 export function kindIcon(kind: string): string {

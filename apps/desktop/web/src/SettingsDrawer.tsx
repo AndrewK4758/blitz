@@ -29,6 +29,7 @@ import {
   mdiOpenInNew,
   mdiKeyChainVariant,
   mdiKeyVariant,
+  mdiPackageVariantClosed,
   mdiProgressClock,
   mdiPuzzleOutline,
   mdiRobotOutline,
@@ -78,6 +79,7 @@ import { ConnectorsPane } from "./studio/ConnectorsPane";
 import { useDiscardGuard } from "./studio/paneParts";
 import { SecretsEditor } from "./SecretsEditor";
 import { SkillSettings } from "./SkillSettings";
+import { PluginSettings } from "./PluginSettings";
 import { WorkersSettings } from "./WorkersSettings";
 import { refreshTasks, useTasks, type TaskAlerts } from "./humanTasks";
 import { useAdvanced, useApp } from "./state";
@@ -108,6 +110,7 @@ const sectionIcons: Record<SectionId, string> = {
   appearance: mdiPaletteOutline,
   agents: mdiRobotOutline,
   skills: mdiPuzzleOutline,
+  plugins: mdiPackageVariantClosed,
   evals: mdiFlaskOutline,
   workers: mdiCalendarClock,
   connectors: mdiConnection,
@@ -247,6 +250,7 @@ export function SettingsDrawer({ onClose, initial = "providers", scope: initialS
                 <OrgItems kind="skill" />
               </>
             )}
+            {section === "plugins" && <PluginSettings />}
             {section === "workers" && <WorkersSettings onLeave={handleClose} worker={scope} />}
             {section === "browser" && <BrowserSettings />}
             {section === "personality" && <PersonalitySettings voiceOn={voiceOn} />}

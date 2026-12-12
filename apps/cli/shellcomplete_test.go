@@ -55,15 +55,21 @@ func TestShellCompletion(t *testing.T) {
 	t.Setenv("HOME", home)
 	cfg := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(cfg, ".env.toml"), []byte("[[mcp.servers]]\nname = \"github\"\nurl = \"https://example.com/mcp\"\n"), 0o600))
+	plugDir := filepath.Join(home, ".blitz", "plugins")
+	require.NoError(t, os.MkdirAll(plugDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(plugDir, "installed.toml"), []byte("[[plugins]]\nname = \"demo-plugin\"\nversion = \"1.0.0\"\nenabled = true\n"), 0o644))
 
 	cases := map[string]struct {
 		args []string
 		want []string
 	}{
 		"Blitz's commands":   {[]string{"do", ""}, []string{"connector list", "mcp add"}},
+		"models providers":   {[]string{"models", ""}, []string{"gemini", "anthropic"}},
 		"providers":          {[]string{"config", "set-key", ""}, []string{"gemini", "anthropic", "openai"}},
+		"auth providers":     {[]string{"config", "set-auth", ""}, []string{"gemini", "anthropic"}},
 		"auth kinds":         {[]string{"config", "set-auth", "gemini", ""}, []string{"api_key", "adc", "oauth"}},
 		"MCP servers":        {[]string{"-c", cfg, "mcp", "remove", ""}, []string{"github"}},
+		"plugin names":       {[]string{"plugin", "show", ""}, []string{"demo-plugin"}},
 		"a flag's values":    {[]string{"--permission-mode", ""}, []string{"auto", "plan", "bypass"}},
 		"a persistent flag":  {[]string{"--color", ""}, []string{"auto", "always", "never"}},
 		"exec's flags too":   {[]string{"exec", "--output-format", ""}, []string{"text", "json", "stream-json"}},
@@ -79,6 +85,9 @@ func TestShellCompletion(t *testing.T) {
 		})
 	}
 	assert.NotContains(t, shellComplete(t, "--permission-mode", ""), "unsafe", "unsafe is chosen in the session, each time")
+	assert.Empty(t, shellComplete(t, "do", "connector", ""))
+	assert.Empty(t, shellComplete(t, "config", "set-key", "gemini", ""))
+	_ = shellComplete(t, "-d", filepath.Join(t.TempDir(), "missing"), "mcp", "remove", "")
 }
 
 func TestCompletionInstall(t *testing.T) {
@@ -119,6 +128,32 @@ func TestCompletionInstall(t *testing.T) {
 		require.Error(t, err)
 		assert.Equal(t, exitUsage, exitCodeFor(err))
 	})
+
+	t.Run("filesystem errors", func(t *testing.T) {
+		// .blitz is a regular file -> MkdirAll fails.
+		h1 := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(h1, ".blitz"), []byte("x"), 0o644))
+		_, _, err := installCompletion(root, "zsh", h1)
+		require.Error(t, err)
+
+		// script path is a directory -> WriteFile fails.
+		h2 := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(h2, ".blitz", "completion", "blitz.zsh"), 0o755))
+		_, _, err = installCompletion(root, "zsh", h2)
+		require.Error(t, err)
+
+		// rc path is a directory -> ReadFile fails.
+		h3 := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(h3, ".zshrc"), 0o755))
+		_, _, err = installCompletion(root, "zsh", h3)
+		require.Error(t, err)
+
+		// rc path is read-only -> OpenFile fails.
+		h4 := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(h4, ".zshrc"), []byte("x\n"), 0o444))
+		_, _, err = installCompletion(root, "zsh", h4)
+		require.Error(t, err)
+	})
 }
 
 func TestCompletionInstalled(t *testing.T) {
@@ -126,6 +161,9 @@ func TestCompletionInstalled(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("SHELL", "/bin/zsh")
 	assert.False(t, completionInstalled())
+	t.Setenv("SHELL", "/bin/bash")
+	assert.False(t, completionInstalled())
+	t.Setenv("SHELL", "/bin/zsh")
 	_, _, err := installCompletion(newRootCommand(), "zsh", home)
 	require.NoError(t, err)
 	assert.True(t, completionInstalled())
@@ -145,6 +183,24 @@ func TestCompletionInstallCommand(t *testing.T) {
 	require.NoError(t, root.Execute())
 	assert.Contains(t, out.String(), "fish")
 	assert.FileExists(t, filepath.Join(home, ".config", "fish", "completions", "blitz.fish"))
+
+	// Explicit shell argument writes rc line.
+	out.Reset()
+	root = newRootCommand()
+	root.SetOut(&out)
+	root.SetArgs([]string{"completion", "install", "zsh"})
+	require.NoError(t, root.Execute())
+	assert.Contains(t, out.String(), "zsh")
+	assert.FileExists(t, filepath.Join(home, ".zshrc"))
+
+	// Unsupported shell returns error.
+	root = newRootCommand()
+	root.SetOut(&bytes.Buffer{})
+	root.SetErr(&bytes.Buffer{})
+	root.SetArgs([]string{"completion", "install", "tcsh"})
+	err := root.Execute()
+	require.Error(t, err)
+	assert.Equal(t, exitUsage, exitCodeFor(err))
 }
 
 func TestShellQuote(t *testing.T) {

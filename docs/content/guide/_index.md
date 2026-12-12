@@ -22,7 +22,9 @@ So "workspace settings" are yours and private; "project settings" travel with th
 | [Model tiering & savings](model-tiering.md) | Complexity-based tier routing, dynamic effort dialing, escalation, edge compression, and cost-per-task savings |
 | [Agents and tools](agents.md) | Using and switching agents, agency, a model per agent, writing your own, delegation, the tools |
 | [MCP servers](mcp.md) | Adding a server's tools, its approvals, prompts and resources, and what to do when one misbehaves |
+| [Agent Client Protocol](acp.md) | Driving Blitz from ACP-compatible editors (Zed, JetBrains, Neovim, Conductor) over standard I/O |
 | [Connectors](connectors.md) | The systems your agents reach, set up in Studio; add your own kinds with a YAML descriptor |
+| [Plugins](plugins.md) | Bundles of skills, commands, agents, hooks, MCP servers, and executable micro-CLIs; installation, trust, sandboxing, and preferences |
 | [Asking Blitz to set itself up](blitz-commands.md) | The agent's `blitz` tool and `blitz do`: connections, settings, doctor, your organization's policy, Studio's items and MCP servers, changed in words and approved first |
 | [Databases](databases.md) | PostgreSQL, AlloyDB, SQLite (with vectors) and BigQuery for your agents, read-only unless you say otherwise, with a query builder |
 | [Extending](extending.md) | Project memory, hooks, custom commands, plugins |

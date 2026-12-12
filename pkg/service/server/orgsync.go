@@ -49,7 +49,7 @@ type orgSyncs struct {
 type orgSync struct {
 	s      *orgsync.Syncer
 	cancel func()
-	done   chan struct{}
+	wg     workGroup
 }
 
 // asPerson is git's options for committing as the person signed in to the
@@ -123,7 +123,7 @@ func (s *Server) runSyncs(ctx context.Context, c *enterprise.Client, kick <-chan
 	stop := func(dir string) {
 		r := running[dir]
 		r.cancel()
-		<-r.done
+		r.wg.Wait()
 		s.ent.syncs.mu.Lock()
 		delete(running, dir)
 		s.ent.syncs.mu.Unlock()
@@ -236,10 +236,9 @@ func (s *Server) startSync(parent context.Context, c *enterprise.Client, dir, ha
 			}
 		},
 	}
-	r := &orgSync{s: sy, cancel: cancel, done: make(chan struct{})}
-	var wg sync.WaitGroup
-	wg.Go(func() { sy.Run(ctx) })
-	wg.Go(func() {
+	r := &orgSync{s: sy, cancel: cancel}
+	r.wg.Go("orgsync-run:"+handle, func() { sy.Run(ctx) })
+	r.wg.Go("orgsync-watch:"+handle, func() {
 		retry := s.ent.retry
 		if retry == 0 {
 			retry = 30 * time.Second
@@ -257,7 +256,6 @@ func (s *Server) startSync(parent context.Context, c *enterprise.Client, dir, ha
 			}
 		}
 	})
-	go func() { wg.Wait(); close(r.done) }()
 	return r
 }
 

@@ -195,22 +195,25 @@ func (m *PyEnvs) build(ctx context.Context, box ScriptBox, e PyEnv, cache string
 	if uv, err := findUV(); err == nil {
 		readOnly = append(readOnly, filepath.Dir(uv))
 		env = append(env, "UV_CACHE_DIR="+cache, "UV_NO_CONFIG=1", "UV_PYTHON_DOWNLOADS=never", "UV_LINK_MODE=copy")
-		steps = [][]string{
-			{uv, "venv", "--quiet", "--python", e.Python, e.Dir},
-			m.installArgv(uv, e.Interpreter(), e.Deps),
+		steps = [][]string{{uv, "venv", "--quiet", "--python", e.Python, e.Dir}}
+		if len(e.Deps) > 0 {
+			steps = append(steps, m.installArgv(uv, e.Interpreter(), e.Deps))
 		}
+	} else if len(e.Deps) == 0 {
+		steps = [][]string{{e.Python, "-m", "venv", "--without-pip", e.Dir}}
 	} else {
 		steps = [][]string{
 			{e.Python, "-m", "venv", e.Dir},
 			m.installArgv("", e.Interpreter(), e.Deps),
 		}
 	}
+	network := len(e.Deps) > 0
 	ctx, cancel := context.WithTimeout(ctx, pyEnvBuildLimit)
 	defer cancel()
 	for _, argv := range steps {
 		var out bytes.Buffer
 		res, err := box.Run(ctx, ScriptRequest{
-			Argv: argv, Dir: e.Dir, Env: env, Network: true,
+			Argv: argv, Dir: e.Dir, Env: env, Network: network,
 			ReadOnly: readOnly, Writable: []string{e.Dir, cache},
 			Stdout: &out, Stderr: &out,
 		})

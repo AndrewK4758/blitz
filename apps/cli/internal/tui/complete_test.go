@@ -39,6 +39,12 @@ func treeCompleter(t *testing.T) (*Completer, *int) {
 	c.Source(SrcAgents, func() []string { return []string{"blitz", "coder"} })
 	c.Source(SrcStyles, func() []string { return []string{"default", "terse"} })
 	c.Source(SrcSessions, func() []string { return []string{"session-1", "session-2"} })
+	c.PluginCommands(func() map[string][]string {
+		return map[string][]string{
+			"kit":   {"init", "status"},
+			"notes": nil,
+		}
+	})
 	custom := []string{"review"}
 	c.Custom(func() []string { return custom })
 	t.Cleanup(func() { custom = nil })
@@ -83,6 +89,10 @@ func TestCompletionAtEveryLevel(t *testing.T) {
 		"folders only":                        {"/cd ", []string{"docs/"}},
 		"custom commands":                     {"/rev", []string{"iew"}},
 		"help names commands":                 {"/help perm", []string{"issions"}},
+		"plugin names and list":               {"/plugin ", []string{"kit", "list", "notes"}},
+		"plugin subcommands":                  {"/plugin kit ", []string{"--help", "init", "status"}},
+		"plugin subcommand prefix":            {"/plugin kit in", []string{"it"}},
+		"plugin arbitrary args stop":          {"/plugin kit init ", nil},
 		"a custom command's args are its own": {"/review x", nil},
 		"plain words":                         {"hello wo", nil},
 	}

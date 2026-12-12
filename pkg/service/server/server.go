@@ -35,6 +35,7 @@ import (
 	"github.com/retail-cortex/blitz/pkg/api"
 
 	"connectrpc.com/connect"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/retail-cortex/blitz/pkg/config"
 	"github.com/retail-cortex/blitz/pkg/engine"
 	"github.com/retail-cortex/blitz/pkg/engine/workers"
@@ -65,18 +66,23 @@ type Server struct {
 	broker     *broker
 	runs       runs           // background runs
 	turns      liveTurns      // turns with an ID, which outlive their streams
+	threads    threadProcs    // active threads exposed in blitzd's process table (PR-02)
 	evals      evalRuns       // eval runs going on
 	models     modelLists     // providers' models, for ListModels
 	act        activity       // requests served, for IdleFor
 	signins    signin.Runner  // providers' sign-ins, one per provider at a time
 	ent        enterpriseConn // the organization's service (spec_053_enterprise)
 	upkeep     upkeep         // health checks and reflections going
+	prWatch    prWatcher      // background PR check/review poller (SRV-07, SES-65)
+	prFetch    func(ctx context.Context, w *workspace, prNumber int) (engine.PullRequestStatus, error)
+	mcpToken   string      // bearer token guarding /mcp (SRV-08)
+	mcpSrv     *mcp.Server // shared MCP server instance for /mcp (SRV-08)
 
 	voice        voices // the open voice conversations
 	mu           sync.Mutex
 	workspaces   map[string]*workspace // by canonical directory
 	opening      map[string]*opening   // workspaces being opened, by canonical directory
-	opens        sync.WaitGroup        // openWorkspace calls, which Close waits for
+	opens        workGroup             // openWorkspace calls, which Close waits for
 	closed       bool
 	procWatchMu  sync.Mutex
 	procWatchers map[chan struct{}]struct{}
@@ -125,6 +131,9 @@ func New(open Opener, opts ...Option) *Server {
 	for _, o := range opts {
 		o(s)
 	}
+	if s.mcpToken == "" {
+		s.mcpToken = newMCPToken()
+	}
 	s.settings = config.RestartStamp(s.configDir)
 	return s
 }
@@ -141,6 +150,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle(pb.NewLanguageServiceHandler(languageService{s}, limit))
 	mux.Handle(pb.NewTerminalServiceHandler(terminalService{s}, limit))
 	mux.Handle(pb.NewVoiceServiceHandler(voiceService{s}, limit))
+	mux.Handle("/mcp", s.mcpHandler())
 	return s.act.track(s.countUse(mux))
 }
 
@@ -153,10 +163,12 @@ func (s *Server) Close() error {
 	s.mu.Lock()
 	s.closed = true
 	s.mu.Unlock()
+	s.closeMCP()
 	s.opens.Wait()
 	s.ent.mu.Lock()
 	s.ent.stopCatalog()
 	s.ent.mu.Unlock()
+	s.stopPRWatch()
 	s.stopRuns()
 	s.stopTurns()
 	s.stopEvals()
@@ -189,6 +201,13 @@ func canonical(dir string) (string, error) {
 
 // workspace returns the open workspace for dir, opening it on first use.
 func (s *Server) workspace(ctx context.Context, dir string) (*workspace, error) {
+	// Ensure ~/.blitz/scratch-workspace exists on demand for project-less
+	// Desktop scratch threads (Implements: DESK-10, DSK-124).
+	if config.IsScratchWorkspace(s.configDir, dir) {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, apiError(connect.CodeFailedPrecondition, "OPEN_FAILED", err, "workspace", dir)
+		}
+	}
 	key, err := canonical(dir)
 	if err != nil {
 		return nil, apiError(connect.CodeInvalidArgument, "INVALID_WORKSPACE", err, "workspace", dir)
@@ -208,8 +227,7 @@ func (s *Server) workspace(ctx context.Context, dir string) (*workspace, error) 
 	if !ok {
 		op = &opening{done: make(chan struct{})}
 		s.opening[key] = op
-		s.opens.Add(1)
-		go s.openWorkspace(key, op)
+		s.opens.Go("open-workspace:"+key, func() { s.openWorkspace(key, op) })
 	}
 	s.mu.Unlock()
 	select {
@@ -223,8 +241,17 @@ func (s *Server) workspace(ctx context.Context, dir string) (*workspace, error) 
 // openWorkspace opens the workspace for key and settles op. It doesn't use
 // the first caller's context: others may be waiting on it.
 func (s *Server) openWorkspace(key string, op *opening) {
-	defer s.opens.Done()
-	defer close(op.done)
+	defer func() {
+		if op.w == nil && op.err == nil {
+			s.mu.Lock()
+			if s.opening[key] == op {
+				delete(s.opening, key)
+			}
+			s.mu.Unlock()
+			op.err = apiError(connect.CodeInternal, "OPEN_FAILED", errors.New("workspace open failed unexpectedly"), "workspace", key)
+		}
+		close(op.done)
+	}()
 	aw, err := s.open(context.Background(), key)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -475,6 +502,7 @@ func toAPI(err error) error {
 		{api.ErrSessionBusy, connect.CodeFailedPrecondition, "SESSION_BUSY"},
 		{api.ErrSessionOpen, connect.CodeFailedPrecondition, "SESSION_OPEN"},
 		{api.ErrSessionNotFound, connect.CodeNotFound, "SESSION_NOT_FOUND"},
+		{api.ErrInvalidLifecycle, connect.CodeInvalidArgument, "INVALID_LIFECYCLE"},
 		{api.ErrNotRewindPoint, connect.CodeInvalidArgument, "NOT_REWIND_POINT"},
 		{api.ErrCantRewindConversation, connect.CodeFailedPrecondition, "CANT_REWIND_CONVERSATION"},
 		{api.ErrUnknownRewindMode, connect.CodeInvalidArgument, "UNKNOWN_REWIND_MODE"},
@@ -501,6 +529,16 @@ func toAPI(err error) error {
 		{api.ErrProjectChanged, connect.CodeFailedPrecondition, "PROJECT_CHANGED"},
 		{api.ErrUnknownTask, connect.CodeNotFound, "UNKNOWN_TASK"},
 		{api.ErrUnknownRequest, connect.CodeNotFound, "UNKNOWN_REQUEST"},
+		// Plugins (Implements: SRV-09, PLG-50, PLG-52, PLG-53, PLG-54, PLG-55).
+		{api.ErrPluginNotFound, connect.CodeNotFound, "PLUGIN_NOT_FOUND"},
+		{api.ErrPluginNotTrusted, connect.CodeFailedPrecondition, "PLUGIN_NOT_TRUSTED"},
+		{api.ErrPluginHashMismatch, connect.CodeFailedPrecondition, "PLUGIN_HASH_MISMATCH"},
+		{api.ErrPluginNoCLI, connect.CodeFailedPrecondition, "PLUGIN_NO_CLI"},
+		{api.ErrPluginCommandNotFound, connect.CodeNotFound, "PLUGIN_COMMAND_NOT_FOUND"},
+		{api.ErrPluginOrgDisabled, connect.CodePermissionDenied, "PLUGIN_ORG_DISABLED"},
+		{api.ErrPluginSandboxUnavailable, connect.CodeFailedPrecondition, "PLUGIN_SANDBOX_UNAVAILABLE"},
+		{api.ErrPluginGoUnavailable, connect.CodeFailedPrecondition, "PLUGIN_GO_UNAVAILABLE"},
+		{api.ErrPluginApplyExpired, connect.CodeNotFound, "PLUGIN_APPLY_EXPIRED"},
 	} {
 		if errors.Is(err, m.target) {
 			return apiError(m.code, m.reason, err)

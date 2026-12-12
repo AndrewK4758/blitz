@@ -206,12 +206,13 @@ func (o *orgMCP) Connect(ctx context.Context) (mcp.Connection, error) {
 	}
 	if len(upstreams) > 0 {
 		// The remote servers' sessions end with this one.
-		go func() {
+		var wg tools.WorkGroup
+		wg.Go("org-mcp-upstreams", func() {
 			_ = ss.Wait()
 			for _, cs := range upstreams {
 				_ = cs.Close()
 			}
-		}()
+		})
 	}
 	return ct.Connect(ctx)
 }

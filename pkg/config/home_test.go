@@ -53,3 +53,30 @@ func TestHomeWorkspace(t *testing.T) {
 		})
 	}
 }
+
+// Implements: DESK-10, DSK-124
+func TestScratchWorkspace(t *testing.T) {
+	prefix := t.TempDir()
+	want := filepath.Join(prefix, "scratch-workspace")
+	assert.Equal(t, want, ScratchWorkspace(prefix))
+	assert.True(t, IsScratchWorkspace(prefix, want))
+	assert.False(t, IsScratchWorkspace(prefix, "relative/scratch-workspace"))
+	assert.False(t, IsScratchWorkspace(prefix, t.TempDir()))
+
+	dir, err := EnsureScratchWorkspace(prefix)
+	require.NoError(t, err)
+	info, err := os.Stat(dir)
+	require.NoError(t, err)
+	assert.True(t, info.IsDir())
+	assert.True(t, IsScratchWorkspace(prefix, dir))
+
+	// Error and fallback branches in home.go.
+	blocker := filepath.Join(t.TempDir(), "blocker")
+	require.NoError(t, os.WriteFile(blocker, []byte("x"), 0o600))
+	_, err = EnsureScratchWorkspace(blocker)
+	assert.Error(t, err)
+	assert.False(t, sameDir("", dir))
+	assert.False(t, sameDir(dir, ""))
+	assert.True(t, sameDir("/nonexistent-parent-a/b/c", "/nonexistent-parent-a/b/c"))
+	assert.False(t, sameDir("/nonexistent-parent-a/b/c", "/nonexistent-parent-a/b/d"))
+}

@@ -50,10 +50,14 @@ type enterpriseConn struct {
 	signingIn chan struct{}
 	slotOnce  sync.Once
 	// stop ends the catalog's loop for c; kick asks it to fetch now (a
-	// sign-in, a connection); done is closed when it has ended.
-	stop func()
-	kick chan struct{}
-	done chan struct{}
+	// sign-in, a connection); wg tracks the catalog, syncs, and syncPersonal
+	// goroutines waited on by stopCatalog.
+	wgMu    sync.Mutex
+	stopped bool
+	bgCtx   context.Context
+	stop    func()
+	kick    chan struct{}
+	wg      workGroup
 	// refreshMu makes one fetch of the catalog and the policy at a time:
 	// the loop's and RefreshEnterprise's write the same files.
 	refreshMu sync.Mutex
@@ -119,8 +123,8 @@ func (s *Server) enterpriseFor(raw string) (*enterprise.Client, error) {
 // change. Called with s.ent.mu held.
 func (s *Server) startCatalog(c *enterprise.Client) {
 	ctx, cancel := context.WithCancel(context.Background())
-	kick, done := make(chan struct{}, 1), make(chan struct{})
-	s.ent.stop, s.ent.kick, s.ent.done = cancel, kick, done
+	kick := make(chan struct{}, 1)
+	s.ent.kick = kick
 	retry, idle := s.ent.retry, s.ent.idle
 	if retry == 0 {
 		retry = 30 * time.Second
@@ -131,11 +135,12 @@ func (s *Server) startCatalog(c *enterprise.Client) {
 	dir := s.brandingDir(c)
 	syncKick := make(chan struct{}, 1)
 	s.ent.syncs.kick = syncKick
-	var loops sync.WaitGroup
-	loops.Go(func() { s.runSyncs(ctx, c, syncKick) })
-	go func() {
-		defer close(done)
-		defer loops.Wait()
+	s.ent.wgMu.Lock()
+	s.ent.stopped = false
+	s.ent.bgCtx = ctx
+	s.ent.stop = cancel
+	s.ent.wg.Go("enterprise-syncs", func() { s.runSyncs(ctx, c, syncKick) })
+	s.ent.wg.Go("enterprise-catalog", func() {
 		wait := func(d time.Duration) bool {
 			t := time.NewTimer(d)
 			defer t.Stop()
@@ -183,7 +188,8 @@ func (s *Server) startCatalog(c *enterprise.Client) {
 				}
 			}
 		}
-	}()
+	})
+	s.ent.wgMu.Unlock()
 }
 
 // refreshOrg fetches the organization's catalog and the person's own
@@ -212,7 +218,15 @@ func (s *Server) refreshOrg(ctx context.Context, c *enterprise.Client, dir strin
 		configService{s}.changed(ctx, "", "")
 	}
 	if polErr == nil && c.Status().SignedIn {
-		go s.syncPersonal(context.WithoutCancel(ctx), c, dir)
+		s.ent.wgMu.Lock()
+		if !s.ent.stopped {
+			pctx := s.ent.bgCtx
+			if pctx == nil {
+				pctx = context.WithoutCancel(ctx)
+			}
+			s.ent.wg.Go("enterprise-sync-personal", func() { s.syncPersonal(pctx, c, dir) })
+		}
+		s.ent.wgMu.Unlock()
 	}
 	return m, changed, errors.Join(catErr, polErr)
 }
@@ -241,15 +255,19 @@ func (s *Server) syncPersonal(ctx context.Context, c *enterprise.Client, dir str
 	}
 }
 
-// stopCatalog ends the catalog's loop, if one runs, and waits for it.
-// Called with mu held.
+// stopCatalog ends the catalog's loop and any personal sync, if running, and
+// waits for them. Called with mu held.
 func (e *enterpriseConn) stopCatalog() {
-	if e.stop == nil {
-		return
-	}
-	e.stop()
-	<-e.done
+	e.wgMu.Lock()
+	e.stopped = true
+	stop := e.stop
 	e.stop = nil
+	e.bgCtx = nil
+	e.wgMu.Unlock()
+	if stop != nil {
+		stop()
+	}
+	e.wg.Wait()
 }
 
 // kickCatalog asks the catalog's loop to fetch now, and the syncs to look

@@ -53,12 +53,14 @@ export interface Attachment {
 }
 
 /**
- * Content added from a web page in the editor (spec_038_electron EL-104):
- * the page, a selection or its console's errors, sent with the prompt as
- * the turn's context (the service gives it to the agent as data).
+ * Content added from a web page in the editor (spec_038_electron EL-104),
+ * a picked DOM element (DESK-11, DSK-125), a database/query (spec_059_data),
+ * a cited assistant reply (DESK-08, DSK-116), an inline code review comment
+ * (DESK-03, DSK-120), or a GitHub PR/issue mention (DESK-09, DSK-122), sent
+ * with the prompt as the turn's context.
  */
 export interface WebBlock {
-  kind: "web_page" | "web_selection" | "console" | "database" | "data_query";
+  kind: "web_page" | "web_selection" | "web_element" | "console" | "database" | "data_query" | "citation" | "review_comment" | "pull_request" | "issue";
   url: string;
   title: string;
   html: string;
@@ -150,4 +152,134 @@ export function queryBlock(connection: string, query: string, statement: string,
   const columns = table.columns.map((c) => ({ name: c.name, description: c.description, type: c.type, length: c.length === undefined ? null : Number(c.length), db_type: c.dbType || undefined, nullable: c.nullable }));
   const text = JSON.stringify({ columns, rows, total: table.total, truncated: table.truncated });
   return { kind: "data_query", url: "", title: `${connection} · ${query || "SQL"} · ${t("desktop.flows.data.total", { total: table.total.toLocaleString() })}`, html: "", text, connection, statement, table };
+}
+
+/** Formats a quoted snippet into a single-line chip preview (Implements: DESK-08, DSK-116). */
+export function compactQuote(text: string, maxLen = 72): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  if (flat.length <= maxLen) return flat;
+  return `${flat.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
+}
+
+/**
+ * A quoted excerpt from an assistant reply as a turn context block
+ * (Implements: DESK-08, DSK-116), formatted as <quoted-reply> by the engine.
+ */
+export function citationBlock(text: string, title = ""): WebBlock {
+  const trimmed = text.trim();
+  return {
+    kind: "citation",
+    url: "",
+    title: title.trim() || t("desktop.cite.reply"),
+    html: "",
+    text: trimmed,
+  };
+}
+
+/** Formats a 1-based line range as "L12" or "L12–18" (Implements: DESK-03, DSK-120). */
+export function formatLineRange(startLine: number, endLine: number): string {
+  const lo = Math.max(1, Math.min(startLine, endLine));
+  const hi = Math.max(1, Math.max(startLine, endLine));
+  return lo === hi ? `L${lo}` : `L${lo}–${hi}`;
+}
+
+/** Extracts the user's note from a review_comment block's formatted text (Implements: DESK-03, DSK-120). */
+export function reviewCommentNote(text: string): string {
+  const marker = "\n\nComment: ";
+  const i = text.lastIndexOf(marker);
+  if (i >= 0) return text.slice(i + marker.length).trim();
+  return text.replace(/^Comment:\s*/, "").trim();
+}
+
+/**
+ * An inline review comment from DiffView or EditorPane as a turn context block
+ * (Implements: DESK-03, DSK-120), attached as a removable chip in Composer.tsx.
+ */
+export function reviewCommentBlock(opts: {
+  path: string;
+  startLine: number;
+  endLine: number;
+  snippet: string;
+  comment: string;
+}): WebBlock {
+  const lo = Math.max(1, Math.min(opts.startLine, opts.endLine));
+  const hi = Math.max(1, Math.max(opts.startLine, opts.endLine));
+  const snippet = opts.snippet.trimEnd();
+  const note = opts.comment.trim();
+  return {
+    kind: "review_comment",
+    url: `${opts.path}:${lo}-${hi}`,
+    title: `${opts.path} (${formatLineRange(lo, hi)})`,
+    html: "",
+    text: snippet ? `${snippet}\n\nComment: ${note}` : `Comment: ${note}`,
+  };
+}
+
+/**
+ * A GitHub pull request or issue attached from `#` composer autocomplete as a
+ * turn context block (Implements: DESK-09, DSK-122).
+ */
+export function pullRequestBlock(item: {
+  number: number;
+  title: string;
+  kind: "pull_request" | "issue";
+  url: string;
+  author?: string;
+  state?: string;
+  headBranch?: string;
+  baseBranch?: string;
+  body?: string;
+  diffSummary?: string;
+}): WebBlock {
+  const lines: string[] = [`#${item.number}: ${item.title}`];
+  const meta: string[] = [];
+  if (item.state) meta.push(`state=${item.state}`);
+  if (item.author) meta.push(`author=@${item.author}`);
+  if (item.headBranch && item.baseBranch) meta.push(`branch=${item.headBranch} -> ${item.baseBranch}`);
+  else if (item.headBranch) meta.push(`branch=${item.headBranch}`);
+  if (meta.length > 0) lines.push(meta.join(" · "));
+  if (item.diffSummary) lines.push(`Diff: ${item.diffSummary}`);
+  const body = (item.body ?? "").trim();
+  if (body) lines.push("", body);
+  return {
+    kind: item.kind,
+    url: item.url,
+    title: `#${item.number} ${item.title}`.trim(),
+    html: "",
+    text: lines.join("\n"),
+  };
+}
+
+/** Maximum outerHTML size kept in a web_element block (DESK-11, DSK-125). */
+export const maxWebElementHTML = 64 << 10;
+/** Maximum innerText size kept in a web_element block (DESK-11, DSK-125). */
+export const maxWebElementText = 16 << 10;
+
+/**
+ * A picked DOM element from the built-in browser preview as a turn context block
+ * (Implements: DESK-11, DSK-125).
+ */
+export function webElementBlock(el: {
+  selector: string;
+  outerHTML: string;
+  text: string;
+  boundingBox: { x: number; y: number; width: number; height: number };
+  url: string;
+  title?: string;
+}): WebBlock {
+  const selector = el.selector.trim();
+  const box = el.boundingBox;
+  const text = el.text.trim().slice(0, maxWebElementText);
+  const lines = [
+    selector ? `Selector: ${selector}` : "",
+    `Bounding box: x=${Math.round(box.x)}, y=${Math.round(box.y)}, width=${Math.max(0, Math.round(box.width))}, height=${Math.max(0, Math.round(box.height))}`,
+    text ? `Text: ${text}` : "",
+  ].filter(Boolean);
+  return {
+    kind: "web_element",
+    url: el.url,
+    title: selector || el.title?.trim() || el.url,
+    html: el.outerHTML.slice(0, maxWebElementHTML),
+    text: lines.join("\n"),
+  };
 }

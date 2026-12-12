@@ -16,16 +16,18 @@
 
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { timestampDate } from "@bufbuild/protobuf/wkt";
 import { mdiAlertCircleOutline, mdiClose, mdiImagePlusOutline, mdiProgressClock } from "@mdi/js";
 import { Button, Icon, IconButton, useSnackbar } from "@blitz/webui";
 import { serviceLost, sessions, workspaces } from "./api";
+import { isActive as isBackgroundRunActive, useRuns } from "./backgroundRuns";
 import { RepoCodeNotice } from "./RepoCodeNotice";
-import { acceptAttribute, webBlocks } from "./attachments";
+import { acceptAttribute, webBlocks, type Attachment, type WebBlock } from "./attachments";
 import { allCommands, listedCommands, parseCommand, type CommandSpec } from "./commands";
 import { ComposerDock } from "./composerDock";
 import { ApprovalCard, QuestionCard } from "./conversation/ApprovalCards";
 import { Composer } from "./conversation/Composer";
-import { executeSlashCommand } from "./conversation/executeSlashCommand";
+import { executeSlashCommand, type TurnOptions } from "./conversation/executeSlashCommand";
 import { DeleteSessionsDialog, EmptyState, ForceRewindDialog, SessionBar } from "./conversation/SessionChrome";
 import { HistoryContent } from "./HistoryMenu";
 import { TaskList } from "./conversation/StatusCards"; // .agents/specs/007 DESK-05
@@ -38,16 +40,19 @@ import { ConversationStream } from "./conversation/ConversationStream";
 import { useConversationRun } from "./conversation/useConversationRun";
 import { useConversationShell } from "./conversation/useConversationShell";
 import { useConversationVoice } from "./conversation/useConversationVoice";
+import { usePromptQueue, type QueuedPrompt } from "./conversation/usePromptQueue";
+import { usePromptStash } from "./conversation/usePromptStash";
 import { useSessionOps } from "./conversation/useSessionOps";
 import { isUnavailable, message, reason } from "./errors";
-import { configChangedEvent, openSettings, takePendingLoad, type ConfigChangedDetail } from "./events";
+import { configChangedEvent, filesTouched, openSettings, takePendingLoad, type ConfigChangedDetail } from "./events";
 import { dragType, treeDrag } from "./files/tree";
 import type { SessionInfo } from "./gen/blitz/v1/session_pb";
 import { Decision, type Task, type Usage } from "./gen/blitz/v1/turn_pb";
-import type { GetSettingsResponse } from "./gen/blitz/v1/workspace_pb";
+import type { GetSettingsResponse, PluginReview, RunPluginCommandResponse } from "./gen/blitz/v1/workspace_pb";
 import { t, tn } from "./i18n";
 import { useLoopsEndWith } from "./loops";
 import { notify, shouldNotify, type NotifyKind } from "./notify";
+import { PluginDiffDialog, PluginTrustDialog } from "./PluginDialog";
 import { plainReason } from "./providerStatus";
 import { ShellRunContext, shellLine } from "./shellRun";
 import type { CommandContext } from "./slashCommands";
@@ -55,11 +60,12 @@ import { useApp } from "./state";
 import { publishStatus, tiersOf } from "./status";
 import { fromMessages, latestTurn, turnAnswers, withTools, type Entry } from "./turns";
 import { VoiceBar, VoiceButton } from "./voice/VoiceControls";
-import { dropWait, type Pending } from "./waits";
+import type { Pending } from "./waits";
 
 export { ApprovalCard };
 
 /** One workspace's conversation: its sessions, the chat and the composer. */
+// Implements: DESK-07, DSK-110, DSK-111, DSK-112
 export function Conversation({
   dir,
   name,
@@ -70,6 +76,7 @@ export function Conversation({
   onReviewProject,
   onSettingsChanged,
   onOpenView,
+  onActiveSessionChange,
   expand,
 }: {
   dir: string;
@@ -84,6 +91,8 @@ export function Conversation({
   onSettingsChanged: () => void;
   /** Opens a view (/diff, /processes, …); unset where there are none (the VS Code panel), which says so. */
   onOpenView?: CommandContext["openView"];
+  /** Notifies the parent workspace whenever the active session changes (for worktree directory scoping). */
+  onActiveSessionChange?: (session: SessionInfo | undefined) => void;
   /** The chat expanded over the editor, or not, while files are open (its header's button). */
   expand?: { expanded: boolean; toggle: () => void };
 }) {
@@ -94,7 +103,10 @@ export function Conversation({
   const snack = useSnackbar();
   const [list, setList] = useState<SessionInfo[]>([]);
   const [session, setSession] = useState<SessionInfo>();
+  const sessionDir = session?.worktreePath || dir;
   const [entries, setEntries] = useState<Entry[]>([]);
+  const entriesRef = useRef<Entry[]>(entries);
+  entriesRef.current = entries;
   const [tasks, setTasks] = useState<Task[]>([]);
   const [running, setRunning] = useState(false);
   // The turn's requests waiting for an answer, oldest first, shown one at
@@ -103,6 +115,7 @@ export function Conversation({
   const pending = waits[0] ?? null;
   const [turnUsage, setTurnUsage] = useState("");
   const [total, setTotal] = useState<Usage>();
+  useEffect(() => onActiveSessionChange?.(session), [session, onActiveSessionChange]);
   // The status bar shows the session's usage, and the last turn's.
   useEffect(() => publishStatus(dir, { total, turn: turnUsage }), [dir, total, turnUsage]);
   useEffect(() => publishStatus(dir, { conversationModel: session?.model || undefined, sessionId: session?.id }), [dir, session?.model, session?.id]);
@@ -116,7 +129,7 @@ export function Conversation({
     let live = true;
     const load = () =>
       sessions
-        .getSessionTiers({ workspace: dir, sessionId: id })
+        .getSessionTiers({ workspace: sessionDir, sessionId: id })
         .then((r) => {
           if (live) publishStatus(dir, { tiers: tiersOf(r.settings) });
         })
@@ -124,14 +137,14 @@ export function Conversation({
     void load();
     const on = (e: Event) => {
       const d = (e as CustomEvent<ConfigChangedDetail>).detail;
-      if (!d.dir || d.dir === dir) void load();
+      if (!d.dir || d.dir === dir || d.dir === sessionDir) void load();
     };
     window.addEventListener(configChangedEvent, on);
     return () => {
       live = false;
       window.removeEventListener(configChangedEvent, on);
     };
-  }, [dir, session?.id]);
+  }, [dir, sessionDir, session?.id]);
   const [error, setError] = useState("");
   const [draft, setDraft] = useState("");
   const [customCommands, setCustomCommands] = useState<CommandSpec[]>([]);
@@ -149,6 +162,9 @@ export function Conversation({
   const [changes, setChanges] = useState(0);
   useEffect(() => setChanges((n) => n + 1), [entries]);
   const [forceRewind, setForceRewind] = useState<{ index: number; mode: string; error: string } | null>(null);
+  // Implements: DESK-12, DSK-128 — plugin trust acknowledgement and staged diff review modals.
+  const [pluginTrust, setPluginTrust] = useState<{ review: PluginReview; retry: () => Promise<void> } | null>(null);
+  const [pluginDiff, setPluginDiff] = useState<RunPluginCommandResponse | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
 
@@ -165,44 +181,53 @@ export function Conversation({
     }
   }, [dir, fail]);
 
-  const refreshTotal = useCallback(async () => {
-    try {
-      const r = await sessions.getUsage({ workspace: dir });
-      setTotal(r.usage);
-      publishStatus(dir, { threshold: r.threshold, autoCompact: r.autoCompact, byModel: r.byModel });
-    } catch {
-      // the total is a nicety
-    }
-  }, [dir]);
+  const refreshTotal = useCallback(
+    async (workspace?: string) => {
+      try {
+        const r = await sessions.getUsage({ workspace: workspace || sessionDir });
+        setTotal(r.usage);
+        publishStatus(dir, { threshold: r.threshold, autoCompact: r.autoCompact, byModel: r.byModel });
+      } catch {
+        // the total is a nicety
+      }
+    },
+    [dir, sessionDir],
+  );
 
+  // Sync hook ref so show() can restore an in-flight turn keyed by sessionId (DSK-111).
+  const syncSessionRef = useRef<(sessionId: string) => unknown>(() => undefined);
   // The session shown, for answers that arrive after another is shown.
   const shownId = useRef("");
   const show = useCallback(
     (s: SessionInfo) => {
       setSession(s);
-      setEntries(fromMessages(s.messages));
       shownId.current = s.id;
-      // Its tool calls, back where they ran (an older service has none to give).
-      if (s.messages.length)
-        sessions.listSessionTools({ workspace: dir, sessionId: s.id }).then(
-          (r) => shownId.current === s.id && r.tools.length && setEntries((cur) => withTools(cur, r.tools)),
-          () => {},
-        );
-      setTasks([]);
-      setTurnUsage("");
-      setError("");
+      const targetDir = s.worktreePath || dir;
+      const live = syncSessionRef.current(s.id);
+      if (!live) {
+        setEntries(fromMessages(s.messages));
+        // Its tool calls, back where they ran (an older service has none to give).
+        if (s.messages.length)
+          sessions.listSessionTools({ workspace: targetDir, sessionId: s.id }).then(
+            (r) => shownId.current === s.id && r.tools.length && setEntries((cur) => withTools(cur, r.tools)),
+            () => {},
+          );
+        setTasks([]);
+        setTurnUsage("");
+        setError("");
+      }
       stick.current = true;
-      refreshTotal();
+      void refreshTotal(targetDir);
     },
     [dir, refreshTotal],
   );
 
   // Reloads the active session's messages (after a rewind, say).
   const reload = useCallback(async () => {
-    const s = (await sessions.getActiveSession({ workspace: dir })).session;
+    const s = (await sessions.getActiveSession({ workspace: sessionDir })).session;
     if (s) show(s);
     await refreshList();
-  }, [dir, show, refreshList]);
+  }, [sessionDir, show, refreshList]);
 
   useEffect(() => {
     (async () => {
@@ -218,7 +243,6 @@ export function Conversation({
     })();
   }, [dir, show, refreshList, fail]);
 
-  useEffect(() => setActivity(dir, { running, waiting: !!pending }), [dir, running, pending, setActivity]);
   // A closed (or remounted) workspace's activity goes with it.
   useEffect(() => () => setActivity(dir, null), [dir, setActivity]);
   useLoopsEndWith(dir);
@@ -238,29 +262,29 @@ export function Conversation({
     if (pending?.kind === "question") tell("waiting", t("desktop.notify.asks", { name }), pending.q.question.replace(/[#*`_>]/g, "").trim());
   }, [pending, name, tell]);
 
-  // What waits for the user is brought into view as it comes, and when the
-  // status bar's "Waiting for you" is clicked.
-  const pendingRef = useRef<HTMLDivElement>(null);
-  const showWaiting = useCallback(() => {
-    const el = pendingRef.current?.firstElementChild as HTMLElement | null;
-    el?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-    el?.querySelector<HTMLElement>("button, textarea, input")?.focus({ preventScroll: true });
-  }, []);
+  // Implements: DESK-08, DSK-113, DSK-114, DSK-115 — per-session follow-up queue and per-workspace draft stash.
+  const queue = usePromptQueue(session?.id ?? "");
+  const stash = usePromptStash(dir);
+  const onTurnFinishedRef = useRef<(target: SessionInfo, runNext: (text: string, opts?: TurnOptions) => Promise<void>) => boolean>(() => false);
 
-  // Follow new output, unless the user scrolled up to read.
-  useEffect(() => {
-    const el = scroller.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [entries, pending, tasks]);
-  const onScroll = () => {
-    const el = scroller.current;
-    if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-  };
-
-  const { run, stop, latestRunning, late, started } = useConversationRun({
+  const {
+    run,
+    stop,
+    syncSession,
+    dropSessionWait,
+    recordSteer,
+    firstWaitingSession,
+    runningSessions,
+    waitingSessions,
+    workspaceRunning,
+    workspaceWaiting,
+    latestRunning,
+    started,
+  } = useConversationRun({
     dir,
     name,
     session,
+    entriesRef,
     running,
     setRunning,
     setEntries,
@@ -277,9 +301,42 @@ export function Conversation({
     snack,
     stick,
     registerStop,
+    onTurnFinished: (target, runNext) => onTurnFinishedRef.current(target, runNext),
   });
+  syncSessionRef.current = syncSession;
 
-  const { attachments, setAttachments, imagesOn, accepted, addFiles, addImagePath, removeAttachment, addData, addWebDetail, clearAttachments } = useAttachments({ dir, settings, snack });
+  // Implements: DESK-07, DSK-111 — track all concurrently running/waiting threads in workspace activity.
+  useEffect(
+    () => setActivity(dir, { running: workspaceRunning || running, waiting: workspaceWaiting || !!pending }),
+    [dir, workspaceRunning, workspaceWaiting, running, pending, setActivity],
+  );
+
+  // What waits for the user is brought into view as it comes, and when the
+  // status bar's "Waiting for you" is clicked (switching to a waiting background thread if needed).
+  const pendingRef = useRef<HTMLDivElement>(null);
+  const loadRef = useRef<(id: string) => Promise<void>>(async () => {});
+  const showWaiting = useCallback(() => {
+    const el = pendingRef.current?.firstElementChild as HTMLElement | null;
+    if (el) {
+      el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      el.querySelector<HTMLElement>("button, textarea, input")?.focus({ preventScroll: true });
+      return;
+    }
+    const waitingId = firstWaitingSession();
+    if (waitingId && waitingId !== shownId.current) void loadRef.current(waitingId);
+  }, [firstWaitingSession]);
+
+  // Follow new output, unless the user scrolled up to read.
+  useEffect(() => {
+    const el = scroller.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  }, [entries, pending, tasks]);
+  const onScroll = () => {
+    const el = scroller.current;
+    if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  };
+
+  const { attachments, setAttachments, imagesOn, accepted, addFiles, addImagePath, removeAttachment, addData, addWebDetail, clearAttachments } = useAttachments({ dir: sessionDir, settings, snack });
 
   // A line of notice text in the conversation (command results).
   const say = useCallback((text: string, tone: "info" | "error" = "info", markdown = false) => {
@@ -289,7 +346,75 @@ export function Conversation({
 
   // ! commands run as the user's own (WorkspaceService.RunShell), each a
   // card in the chat with Stop while it runs; the agent never sees them.
-  const { runShell, stopShell, putShell } = useConversationShell({ dir, say, setEntries, setDraft });
+  const { runShell, stopShell, putShell } = useConversationShell({ dir: sessionDir, say, setEntries, setDraft });
+
+  // Implements: DESK-08, DSK-114 — immediately steer the active running turn.
+  const steerText = useCallback(
+    async (text: string) => {
+      if (!session) return;
+      try {
+        await sessions.steer({ workspace: sessionDir, sessionId: session.id, text });
+        recordSteer(session.id, text);
+      } catch (e) {
+        // The turn ended as it was sent: it's recorded, and goes as the next
+        // turn, with the unread ones (BL-SVC-10).
+        if (reason(e) !== "STEER_TOO_LATE") return fail(e);
+        if (!recordSteer(session.id, text, true)) void run(text, { accepted: true });
+      }
+    },
+    [session, sessionDir, recordSteer, fail, run],
+  );
+
+  // Implements: DESK-08, DSK-113 — queue a follow-up prompt (with its attachments/context) while running.
+  const enqueueCurrent = useCallback(
+    (text: string, opts?: { plan?: boolean }) => {
+      if (!session) return;
+      const images = attachments.filter((a) => a.id && !a.error);
+      const context = webBlocks(attachments);
+      setAttachments([]);
+      queue.enqueue({ text, images, context, plan: opts?.plan }, session.id);
+    },
+    [session, attachments, setAttachments, queue],
+  );
+
+  // Implements: DESK-08, DSK-114 — promote a queued item into an immediate sessions.steer call.
+  const promoteQueued = useCallback(
+    (item: QueuedPrompt) => {
+      if (!session) return;
+      queue.remove(item.id, session.id);
+      void steerText(item.text);
+    },
+    [session, queue, steerText],
+  );
+
+  // Implements: DESK-08, DSK-115 — stash the current draft & attachments (Cmd/Ctrl+S) with Undo snackbar.
+  const stashCurrent = useCallback(() => {
+    const saved = stash.stash(draft, attachments);
+    if (!saved) return;
+    setDraft("");
+    setAttachments([]);
+    snack(t("desktop.stash.saved"), {
+      action: {
+        label: t("desktop.undo"),
+        run: () => {
+          const restored = stash.pop(saved.id);
+          if (!restored) return;
+          setDraft(restored.text);
+          setAttachments(restored.attachments);
+        },
+      },
+    });
+  }, [stash, draft, attachments, setAttachments, snack]);
+
+  const restoreStashed = useCallback(
+    (id: string) => {
+      const restored = stash.pop(id);
+      if (!restored) return;
+      setDraft(restored.text);
+      setAttachments(restored.attachments);
+    },
+    [stash, setAttachments],
+  );
 
   const submit = async (text: string) => {
     const sh = shellLine(text);
@@ -301,22 +426,12 @@ export function Conversation({
       setAttachments([]);
       return run(text, { images, context });
     }
-    // While a turn runs, a message steers it.
-    try {
-      await sessions.steer({ workspace: dir, sessionId: session!.id, text });
-      setEntries((e) => [...e, { kind: "user", text, sub: "steer" }]);
-    } catch (e) {
-      // The turn ended as it was sent: it's recorded, and goes as the next
-      // turn, with the unread ones (BL-SVC-10).
-      if (reason(e) !== "STEER_TOO_LATE") return fail(e);
-      setEntries((x) => [...x, { kind: "user", text, sub: "steer" }]);
-      if (latestRunning.current) late.current.push(text);
-      else run(text, { accepted: true });
-    }
+    // Implements: DESK-08, DSK-113 — while a turn runs, Enter / Queue appends to the per-session queue.
+    enqueueCurrent(text);
   };
 
   const { taskRequests, answerTask } = useBackgroundTasks({
-    dir,
+    dir: sessionDir,
     sessionId: session?.id,
     visible,
     running,
@@ -333,21 +448,23 @@ export function Conversation({
   }, [pending, taskRequests.length]);
 
   const decide = async (decision: Decision) => {
-    if (pending?.kind !== "approval") return;
+    if (pending?.kind !== "approval" || !session) return;
     const requestId = pending.req.requestId;
-    setWaits((w) => dropWait(w, requestId));
-    await sessions.approve({ workspace: dir, requestId, decision }).catch(fail);
+    dropSessionWait(session.id, requestId);
+    await sessions.approve({ workspace: sessionDir, requestId, decision }).catch(fail);
   };
 
   const answer = async (text: string) => {
-    if (pending?.kind !== "question") return;
+    if (pending?.kind !== "question" || !session) return;
     const requestId = pending.q.requestId;
-    setWaits((w) => dropWait(w, requestId));
-    await sessions.answer({ workspace: dir, requestId, answer: text }).catch(fail);
+    dropSessionWait(session.id, requestId);
+    await sessions.answer({ workspace: sessionDir, requestId, answer: text }).catch(fail);
   };
 
-  const { newSession, load, remove, rename, rewind } = useSessionOps({
+  const { newSession, newWorktreeSession, settleWorktree, load, remove, rename, updateLifecycle, rewind } = useSessionOps({
     dir,
+    sessionDir,
+    list,
     show,
     reload,
     refreshList,
@@ -359,30 +476,48 @@ export function Conversation({
     setSession,
     setDraft,
   });
+  loadRef.current = load;
 
   // A /loop's firing: a command runs as typed, anything else is sent (the
   // loop skips a firing while a turn runs).
   const sendRef = useRef<(text: string) => void>(() => {});
-  const execute = (line: string) =>
+  const execute = (
+    line: string,
+    overrides?: {
+      running?: boolean;
+      run?: (text: string, opts?: TurnOptions) => Promise<void>;
+      dir?: string;
+      sessionId?: string;
+      sessionTitle?: string;
+      images?: Attachment[];
+      context?: WebBlock[];
+    },
+  ) =>
     executeSlashCommand(line, {
-      dir,
+      dir: overrides?.dir ?? sessionDir,
       commands,
-      running,
+      running: overrides?.running ?? running,
       latestRunning,
       settings,
-      sessionId: session?.id,
-      sessionTitle: session?.title,
+      sessionId: overrides?.sessionId ?? session?.id,
+      sessionTitle: overrides?.sessionTitle ?? session?.title,
       projectWaiting,
       entries,
       prefs,
       updatePrefs: update,
       say,
-      run,
+      run: overrides?.run ?? run,
+      enqueue: enqueueCurrent,
+      images: overrides?.images,
+      context: overrides?.context,
       sendRef,
       snack,
       onSettingsChanged,
       onOpenView,
       onReviewProject,
+      onPluginNeedsTrust: (review, retry) => setPluginTrust({ review, retry }),
+      onPluginStagedDiff: (res) => setPluginDiff(res),
+      setDraft,
       reload,
       refreshTotal,
       refreshList,
@@ -402,8 +537,28 @@ export function Conversation({
   const submitRef = useRef(submit);
   submitRef.current = submit;
 
+  // Implements: DESK-08, DSK-113 — auto-pop next queued item when a turn completes without Stop.
+  onTurnFinishedRef.current = (target, runNext) => {
+    const next = queue.pop(target.id);
+    if (!next) return false;
+    if (parseCommand(next.text)) {
+      void executeRef.current(next.text, {
+        running: false,
+        run: runNext,
+        dir: target.worktreePath || dir,
+        sessionId: target.id,
+        sessionTitle: target.title,
+        images: next.images,
+        context: next.context,
+      });
+      return true;
+    }
+    void runNext(next.text, { images: next.images, context: next.context, plan: next.plan });
+    return true;
+  };
+
   const { myVoice, voice, voiceState, toggleVoice } = useConversationVoice({
-    dir,
+    dir: sessionDir,
     sessionId: session?.id ?? "",
     visible,
     running,
@@ -421,6 +576,7 @@ export function Conversation({
 
   const { addToContextRef } = useConversationEvents({
     dir,
+    sessionDir,
     visible,
     session,
     running,
@@ -460,13 +616,64 @@ export function Conversation({
         draft={draft}
         setDraft={setDraft}
         running={running}
-        dir={dir}
+        dir={sessionDir}
         onSubmit={submit}
+        onSteer={(text) => void steerText(text)}
         onStop={stop}
+        queued={queue.items}
+        onEditQueued={(id, text) => queue.edit(id, text)}
+        onMoveQueued={(id, delta) => queue.move(id, delta)}
+        onRemoveQueued={(id) => queue.remove(id)}
+        onPromoteQueued={promoteQueued}
+        stashed={stash.items}
+        onStash={stashCurrent}
+        onRestoreStashed={restoreStashed}
+        onRemoveStashed={(id) => stash.remove(id)}
+        onClearStashed={() => stash.clear()}
         voice={<VoiceButton state={voiceState} hold={myVoice?.listen === "hold"} onToggle={toggleVoice} onHold={voice.hold} />}
       />
     </div>
   );
+
+  const bgRuns = useRuns();
+  // Implements: DESK-10, DSK-124 — include active background runs in Working sidebar grouping.
+  const backgroundSessions = useMemo(() => {
+    const ids = new Set<string>();
+    for (const r of bgRuns) {
+      if (isBackgroundRunActive(r) && r.sessionId) ids.add(r.sessionId);
+    }
+    return ids;
+  }, [bgRuns]);
+  const effectiveWaitingSessions = useMemo(() => {
+    const ids = new Set<string>(waitingSessions);
+    for (const r of bgRuns) {
+      if (r.state === "waiting" && r.sessionId) ids.add(r.sessionId);
+    }
+    return ids;
+  }, [waitingSessions, bgRuns]);
+
+  // Implements: DESK-10, SES-62 — refresh session list when a snoozed session wakes on approval/question or timer expiry.
+  useEffect(() => {
+    if (pending && session?.lifecycle === "snoozed") {
+      void refreshList();
+    }
+  }, [pending, session?.lifecycle, refreshList]);
+
+  useEffect(() => {
+    let earliest = Number.POSITIVE_INFINITY;
+    const nowMs = Date.now();
+    for (const s of list) {
+      if (s.lifecycle === "snoozed" && s.snoozeUntil) {
+        const wakeMs = timestampDate(s.snoozeUntil).getTime();
+        if (wakeMs < earliest) earliest = wakeMs;
+      }
+    }
+    if (!Number.isFinite(earliest)) return;
+    // Cap timeout delay at 24h (well below JS 32-bit setTimeout limit).
+    const delay = Math.min(Math.max(earliest - nowMs + 250, 250), 24 * 60 * 60 * 1000);
+    const timer = window.setTimeout(() => void refreshList(), delay);
+    return () => window.clearTimeout(timer);
+  }, [list, refreshList]);
 
   // Where the latest turn starts: its tool groups stay open while it runs.
   const turnStart = latestTurn(shown);
@@ -476,7 +683,7 @@ export function Conversation({
       className={`chat ${dragging ? "dragging" : ""}`}
       onDragOver={(e) => {
         const types = Array.from(e.dataTransfer.types);
-        const fromTree = types.includes(dragType) || treeDrag.current?.dir === dir;
+        const fromTree = types.includes(dragType) || treeDrag.current?.dir === dir || treeDrag.current?.dir === sessionDir;
         if (!types.includes("Files") && !fromTree) return;
         e.preventDefault();
         // Rows from the Files tree become context, not attachments (FIL-76).
@@ -489,11 +696,11 @@ export function Conversation({
       onDrop={(e) => {
         e.preventDefault();
         setDragging(false);
-        const rows = treeDrag.current?.dir === dir ? treeDrag.current.paths : null;
+        const rows = treeDrag.current?.dir === dir || treeDrag.current?.dir === sessionDir ? treeDrag.current.paths : null;
         const typed = e.dataTransfer.getData(dragType);
         treeDrag.current = null;
         if (rows || typed) {
-          for (const path of rows ?? typed.split("\n").filter(Boolean)) addToContextRef.current({ dir, path });
+          for (const path of rows ?? typed.split("\n").filter(Boolean)) addToContextRef.current({ dir: sessionDir, path });
           return;
         }
         addFiles(Array.from(e.dataTransfer.files));
@@ -508,13 +715,20 @@ export function Conversation({
       <div className="chat-layout">
         <div className="chat-main">
           <SessionBar
+            dir={sessionDir}
             session={session}
             list={list}
             running={running}
+            runningSessions={runningSessions}
+            waitingSessions={effectiveWaitingSessions}
+            backgroundSessions={backgroundSessions}
             onNew={newSession}
+            onNewWorktree={newWorktreeSession}
+            onSettleWorktree={settleWorktree}
             onLoad={load}
             onRename={rename}
             onDelete={setDeleting}
+            onUpdateLifecycle={updateLifecycle}
             expand={expand}
             reasoning={{ open: reasoningOpen, toggle: () => setReasoningOpen((o) => !o) }}
             sidebar={{
@@ -537,7 +751,7 @@ export function Conversation({
                     </Button>
                   </div>
                 )}
-                <RepoCodeNotice dir={dir} />
+                <RepoCodeNotice dir={sessionDir} />
                 {projectWaiting > 0 && (
                   <div className="card warn row">
                     <Icon path={mdiAlertCircleOutline} />
@@ -547,13 +761,14 @@ export function Conversation({
                     </Button>
                   </div>
                 )}
-                {empty && <EmptyState dir={dir} name={name} onDraft={setDraft} onSend={(text) => void submit(text)} onOpen={(id) => void load(id)} />}
+                {empty && <EmptyState dir={sessionDir} name={name} onDraft={setDraft} onSend={(text) => void submit(text)} onOpen={(id) => void load(id)} />}
                 <ConversationStream
                   shown={shown}
                   running={running}
                   turnStart={turnStart}
-                  dir={dir}
+                  dir={sessionDir}
                   sessionId={session?.id ?? ""}
+                  sessionTitle={session?.title}
                   answers={answers}
                   stopShell={stopShell}
                   rewind={rewind}
@@ -593,8 +808,12 @@ export function Conversation({
             <HistoryContent
               list={list}
               current={session?.id}
+              runningSessions={runningSessions}
+              waitingSessions={effectiveWaitingSessions}
+              backgroundSessions={backgroundSessions}
               onLoad={load}
               onDelete={setDeleting}
+              onUpdateLifecycle={updateLifecycle}
               pinned={true}
               onTogglePin={() => update((p) => ({ ...p, chat_sidebar_pinned: false }))}
             />
@@ -603,7 +822,7 @@ export function Conversation({
       </div>
       {reasoningOpen && visible && (
         <ReasoningDrawer
-          dir={dir}
+          dir={sessionDir}
           sessionId={session?.id ?? ""}
           running={running}
           activity={changes}
@@ -623,6 +842,39 @@ export function Conversation({
           onForce={(index, mode) => {
             setForceRewind(null);
             void rewind(index, mode, true);
+          }}
+        />
+      )}
+      {pluginTrust && (
+        <PluginTrustDialog
+          review={pluginTrust.review}
+          workspace={sessionDir}
+          runMode
+          onDone={(outcome) => {
+            const retry = pluginTrust.retry;
+            setPluginTrust(null);
+            if (outcome === "trusted") {
+              void retry().catch((e) => say(message(e), "error"));
+            }
+          }}
+        />
+      )}
+      {pluginDiff && (
+        <PluginDiffDialog
+          workspace={sessionDir}
+          result={pluginDiff}
+          onUsePrompt={(prompt) => setDraft(prompt)}
+          onClose={({ applied, response }) => {
+            const cur = pluginDiff;
+            setPluginDiff(null);
+            if (!applied) return;
+            filesTouched({ dir: sessionDir });
+            if (cur.stdout.trim()) say(cur.stdout.trim());
+            else if (cur.message.trim()) say(cur.message.trim());
+            if (response?.reloadedSummary) {
+              say(t("desktop.plugin.reloaded", { summary: response.reloadedSummary }));
+              onSettingsChanged();
+            }
           }}
         />
       )}

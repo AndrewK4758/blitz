@@ -137,6 +137,41 @@ export function useEditor(dir: string, language?: Omit<LanguageHooks, "open">): 
   const saved = useRef(new Map<string, string>());
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  // Keeps per-directory tabs when switching between main checkout and worktrees (Implements: DESK-07, DSK-112).
+  const dirRef = useRef(dir);
+  const mountedRef = useRef(true);
+  const byDir = useRef(new Map<string, { tabs: Tab[]; active: string | null; states: Map<string, EditorState>; saved: Map<string, string> }>());
+
+  useEffect(() => {
+    const prev = dirRef.current;
+    if (prev === dir) return;
+    byDir.current.set(prev, {
+      tabs: tabsRef.current,
+      active: activeRef.current,
+      states: states.current,
+      saved: saved.current,
+    });
+    dirRef.current = dir;
+    const restored = byDir.current.get(dir);
+    if (restored) {
+      states.current = restored.states;
+      saved.current = restored.saved;
+      tabsRef.current = restored.tabs;
+      activeRef.current = restored.active;
+      setTabs(restored.tabs);
+      setActive(restored.active);
+    } else {
+      states.current = new Map();
+      saved.current = new Map();
+      tabsRef.current = [];
+      activeRef.current = null;
+      setTabs([]);
+      setActive(null);
+    }
+    setTarget(null);
+  }, [dir]);
 
   const patch = useCallback((path: string, p: Partial<Tab>) => setTabs((ts) => ts.map((t) => (t.path === path ? { ...t, ...p } : t))), []);
   // The language servers' hooks; open is the model's own (defined below).
@@ -173,6 +208,7 @@ export function useEditor(dir: string, language?: Omit<LanguageHooks, "open">): 
     async (path: string, keepEdits = false) => {
       try {
         const f = await files.readFile({ workspace: dir, path });
+        if (!mountedRef.current || dirRef.current !== dir) return;
         const info = { version: f.version, size: Number(f.size), binary: f.binary, tooLarge: f.tooLarge, agentRule: f.agentRule, readOnly: f.readOnly };
         const now = states.current.get(path)?.doc.toString();
         if (keepEdits && now !== undefined && now !== saved.current.get(path)) {
@@ -182,8 +218,10 @@ export function useEditor(dir: string, language?: Omit<LanguageHooks, "open">): 
           return;
         }
         if (!f.binary && !f.tooLarge) await makeState(path, f.text, f.readOnly);
+        if (!mountedRef.current || dirRef.current !== dir) return;
         patch(path, { ...info, loading: false, error: undefined, dirty: false, disk: undefined, conflict: undefined });
       } catch (e) {
+        if (!mountedRef.current || dirRef.current !== dir) return;
         patch(path, { loading: false, error: message(e) });
       }
     },
@@ -341,14 +379,20 @@ export function useEditor(dir: string, language?: Omit<LanguageHooks, "open">): 
   );
 
   // A closed (or remounted) workspace's web pages and language documents
-  // go with it, rather than running on unseen.
-  useEffect(
-    () => () => {
+  // go with it, rather than running on unseen (across main checkout and worktrees).
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
       for (const t of tabsRef.current) if (t.web) closePreview(webId(t.path));
-      endLanguageSession(dir);
-    },
-    [dir],
-  );
+      endLanguageSession(dirRef.current);
+      for (const [d, snap] of byDir.current) {
+        for (const t of snap.tabs) if (t.web) closePreview(webId(t.path));
+        if (d !== dirRef.current) endLanguageSession(d);
+      }
+      byDir.current.clear();
+    };
+  }, []);
 
   // The window says when a web tab's page changes (its address, title, loading).
   useEffect(() => onPreviewState(({ id, ...page }) => setWeb(webPath(id), page)), [setWeb]);

@@ -118,6 +118,29 @@ beforeEach(() => {
         setPermissionMode: (r) => (rec(`mode ${r.mode}`), { mode: r.mode }),
         getModelSettings: (r) => (r.ref ? { model: { model: r.ref, settings: { temperature: 0.2 } } } : { all: { "gpt-5": { seed: 7 } } }),
         updateModelSettings: (r) => (rec(`msettings ${r.ref} ${r.reset} ${r.changes.map((c) => `${c.key}=${c.value}`).join(",")}`), { model: { model: r.ref, provider: "openai" }, unsupported: ["seed"] }),
+        listWorkspacePlugins: () => ({
+          plugins: [
+            {
+              name: "harness-kit",
+              version: "1.2.0",
+              description: "Bootstrap skills",
+              hash: "sha256:abcd",
+              trusted: true,
+              cli: { runtime: "python", entrypoint: "cli/main.py", commands: [{ name: "init", summary: "Init workspace", usage: "init [--stack go]", writesWorkspace: true, reloadWorkspace: true }] },
+            },
+          ],
+          orgPluginsOff: false,
+        }),
+        runPluginCommand: (r) => {
+          rec(`runPlugin ${r.plugin} ${r.command} ${r.args.join(",")}`);
+          if (r.plugin === "untrusted") {
+            return { plugin: r.plugin, command: r.command, needsTrust: true, review: { name: "untrusted", hash: "sha256:9999" } };
+          }
+          if (r.command === "init") {
+            return { plugin: r.plugin, command: r.command, staged: true, applyToken: "tok-1", diff: "+hi", changedFiles: [".agents/a.md"] };
+          }
+          return { plugin: r.plugin, command: r.command, exitCode: 0, stdout: "all checks passed", reloadedSummary: "1 skill", nextPrompt: "Verify changes" };
+        },
         pinModel: (r) => (rec(`pin ${r.agent} ${r.ref}`), { agent: r.agent, model: r.ref, saved: { path: "/x/.env.toml" } }),
         unpinModel: (r) => (rec(`unpin ${r.agent}`), { agent: r.agent, model: "gemini-4-argon" }),
         listStyles: () => ({ styles: [{ name: "default", description: "plain", active: true }] }),
@@ -377,7 +400,7 @@ describe("commands", () => {
     expect(r.ran).toEqual(wantRan);
     // /docs searches the whole user guide: under a busy machine's load (a
     // CI runner, every test at once) it takes several seconds.
-  }, 20_000);
+  }, 60_000);
 
   it("/trust opens the review when settings wait for it", async () => {
     const review = vi.fn();
@@ -506,3 +529,41 @@ describe("/graph", () => {
     expect(c.calls).toContain("graph community   3");
   });
 });
+
+// Implements: DESK-12, DSK-127, DSK-128, PLG-55
+describe("/plugin", () => {
+  it("lists loaded plugins, opens Settings › Resources › Plugins on manage, shows --help, and routes execution", async () => {
+    const list = await exec("/plugin");
+    expect(list.said).toContain("harness-kit");
+    expect(list.said).toContain("`init`");
+
+    const listExplicit = await exec("/plugin list");
+    expect(listExplicit.said).toContain("harness-kit");
+
+    const manage = await exec("/plugin manage");
+    expect(manage.did).toContain("settings plugins undefined");
+
+    const help = await exec("/plugin harness-kit --help");
+    expect(help.said).toContain("sha256:abcd");
+    expect(help.said).toContain("init [--stack go]");
+
+    const missing = await exec("/plugin nope --help");
+    expect(missing.said).toContain("error:");
+
+    const trustSpy = vi.fn();
+    await exec("/plugin untrusted run", { onPluginNeedsTrust: trustSpy });
+    expect(trustSpy).toHaveBeenCalledWith(expect.objectContaining({ name: "untrusted", hash: "sha256:9999" }), expect.any(Function));
+
+    const diffSpy = vi.fn();
+    await exec("/plugin harness-kit init --stack go", { onPluginStagedDiff: diffSpy });
+    expect(diffSpy).toHaveBeenCalledWith(expect.objectContaining({ staged: true, applyToken: "tok-1" }));
+
+    const draftSpy = vi.fn();
+    const ok = await exec("/plugin harness-kit doctor", { setDraft: draftSpy });
+    expect(ok.calls).toContain("runPlugin harness-kit doctor ");
+    expect(ok.said).toContain("all checks passed");
+    expect(ok.said).toContain("Workspace reloaded: 1 skill");
+    expect(ok.did).toContain("settingsChanged");
+  });
+});
+

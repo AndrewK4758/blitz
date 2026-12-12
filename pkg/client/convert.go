@@ -94,6 +94,15 @@ var sentinels = map[string]error{
 	"EXTERNAL_DIR_EXISTS":          config.ErrExternalDirExists,
 	"EXTERNAL_DIR_NOT_FOUND":       config.ErrExternalDirNotFound,
 	"EXTERNAL_DIR_GLOBAL_READONLY": config.ErrExternalDirGlobalReadOnly,
+	"PLUGIN_NOT_FOUND":             api.ErrPluginNotFound,
+	"PLUGIN_NOT_TRUSTED":           api.ErrPluginNotTrusted,
+	"PLUGIN_HASH_MISMATCH":         api.ErrPluginHashMismatch,
+	"PLUGIN_NO_CLI":                api.ErrPluginNoCLI,
+	"PLUGIN_COMMAND_NOT_FOUND":     api.ErrPluginCommandNotFound,
+	"PLUGIN_ORG_DISABLED":          api.ErrPluginOrgDisabled,
+	"PLUGIN_SANDBOX_UNAVAILABLE":   api.ErrPluginSandboxUnavailable,
+	"PLUGIN_GO_UNAVAILABLE":        api.ErrPluginGoUnavailable,
+	"PLUGIN_APPLY_EXPIRED":         api.ErrPluginApplyExpired,
 }
 
 // fromAPI turns a failed call's error into app's typed error for its
@@ -182,6 +191,9 @@ func session(s *pb.SessionInfo) api.SessionInfo {
 	out := api.SessionInfo{
 		ID: s.Id, Title: s.Title, Agent: s.Agent, Workspace: s.Workspace, Snapshot: s.Snapshot, From: s.From,
 		MovedFrom: s.MovedFrom, MovedAt: int(s.MovedAt), Origin: s.Origin, Model: s.Model,
+		Worktree: s.Worktree, WorktreePath: s.WorktreePath, WorktreeBranch: s.WorktreeBranch,
+		PRNumber: int(s.PrNumber), WatchPR: s.WatchPr,
+		Pinned: s.Pinned, Lifecycle: s.Lifecycle, SnoozeUntil: timeOf(s.SnoozeUntil),
 		MessageCount: int(s.MessageCount), Created: timeOf(s.Created), Updated: timeOf(s.Updated),
 	}
 	for _, m := range s.Messages {

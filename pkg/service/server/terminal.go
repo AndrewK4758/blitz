@@ -124,14 +124,12 @@ func (h terminalService) WatchTerminal(ctx context.Context, r req[pb.WatchTermin
 	// The beat stops, and is waited for, before the handler returns: the
 	// stream is the handler's only while it runs.
 	beat, stop := context.WithCancel(ctx)
-	var beating sync.WaitGroup
+	var beating workGroup
 	defer func() {
 		stop()
 		beating.Wait()
 	}()
-	beating.Add(1)
-	go func() {
-		defer beating.Done()
+	beating.Go("terminal-heartbeat:"+r.Msg.Id, func() {
 		tick := time.NewTicker(terminalHeartbeat)
 		defer tick.Stop()
 		for {
@@ -145,7 +143,7 @@ func (h terminalService) WatchTerminal(ctx context.Context, r req[pb.WatchTermin
 				}
 			}
 		}
-	}()
+	})
 	err = t.Watch(beat, r.Msg.From, func(c terminal.Chunk) error {
 		return send(&pb.WatchTerminalResponse{Data: c.Data, Offset: c.Offset, Skipped: c.Skipped, Exited: c.Exited, ExitCode: int32(c.ExitCode)})
 	})

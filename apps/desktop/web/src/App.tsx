@@ -18,10 +18,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { watchWorkerFailures } from "./workerFailures";
 import { useCountUse } from "./activity";
 import { appName, OrgBanner, OrgDocumentDialog, startBranding, TermsGate, useOrgBranding } from "./orgBranding";
-import { mdiAlertOutline, mdiFolderOpenOutline, mdiLightningBolt, mdiRestart, mdiServerOff } from "@mdi/js";
+import { mdiAlertOutline, mdiFolderOpenOutline, mdiLightningBolt, mdiNotePlusOutline, mdiRestart, mdiServerOff } from "@mdi/js";
 import { config as configAPI, onServiceLost, workspaces as workspaceAPI } from "./api";
 import { appVersion, chooseWorkspace, type LicenseText, installService, onAppMenu, onDeepLink, onNotificationOpen, restartService, serviceStatus, type ServiceStatus, setAppMenu, toggleFullscreen } from "./desktop";
-import { checkService, type ServiceCheck, serviceInfo, shownVersion } from "./serviceVersion";
+import { checkService, scratchWorkspaceDir, type ServiceCheck, serviceInfo, shownVersion } from "./serviceVersion";
 import { loginStartWait, restartDone, useRestarting } from "./serviceRestart";
 import { useStopGuard } from "./stopGuard";
 import { CommandPalette } from "./CommandPalette";
@@ -31,10 +31,11 @@ import { ErrorBoundary } from "./ErrorBoundary";
 import { applyUserLanguage, t, useLanguage } from "./i18n";
 import { message, reason } from "./errors";
 import { globalHome } from "./workersOverview";
-import { compose, goToFileEvent, openDocsEvent, openSettingsEvent, searchWorkspaceEvent, showLicenseEvent, showView } from "./events";
+import { compose, goToFileEvent, loadSession, openDocsEvent, openSettingsEvent, searchWorkspaceEvent, showLicenseEvent, showUsageEvent, showView } from "./events";
 import { DocsDrawer, type DocsAt } from "./docs/DocsDrawer";
 import { UnsavedDialog } from "./files/EditorPane";
 import { LicenseDrawer } from "./LicenseDrawer";
+import { UsageDrawer } from "./UsageDrawer";
 import { FlowRunAlerts } from "./FlowRunAlerts";
 import { TaskAlerts } from "./TaskAlerts";
 import { TasksDialog } from "./TasksPanel";
@@ -51,6 +52,7 @@ import { AppStateProvider, useApp } from "./state";
 import { Button, Dialog, Icon, SnackbarProvider, useSnackbar } from "@blitz/webui";
 import { DrawerProvider, DrawerSlot } from "@blitz/webui";
 import { restart, useAutoUpdate } from "./updates";
+import { ScratchThreadList, ScratchWorkspaceView } from "./ScratchThreads";
 import { Workspace } from "./Workspace";
 
 /**
@@ -393,6 +395,13 @@ function Shell() {
     window.addEventListener(showLicenseEvent, f);
     return () => window.removeEventListener(showLicenseEvent, f);
   }, []);
+  // Historical usage & cost drawer (Implements: SRV-08).
+  const [usageAt, setUsageAt] = useState<{ dir?: string } | null>(null);
+  useEffect(() => {
+    const f = (e: Event) => setUsageAt((e as CustomEvent<{ dir?: string }>).detail ?? {});
+    window.addEventListener(showUsageEvent, f);
+    return () => window.removeEventListener(showUsageEvent, f);
+  }, []);
   const close = useCallback(
     (dir: string, unsavedOK = false) => (!unsavedOK && unsavedIn(dir) ? setUnsavedClose(dir) : activity[dir]?.running ? setConfirmClose(dir) : doClose(dir)),
     [activity, doClose],
@@ -468,6 +477,7 @@ function Shell() {
         )}
         {restartAsk !== null && <RestartForSettings pid={restartAsk} onClose={() => setRestartAsk(null)} />}
         {license && <LicenseDrawer initial={license} onClose={() => setLicense(null)} />}
+        {usageAt && <UsageDrawer dir={usageAt.dir ?? prefs.active} onClose={() => setUsageAt(null)} />}
         <TasksDialog />
         <TaskAlerts />
         <FlowRunAlerts />
@@ -618,6 +628,26 @@ function Welcome({ onOpen, onClose, onSettings, onSearch }: { onOpen: () => void
   const org = useOrgBranding();
   const { prefs, update } = useApp();
   const recent = recentWorkspaces(prefs).slice(0, 6);
+  // Implements: DESK-10, DSK-124 — project-less scratch threads backed by ~/.blitz/scratch-workspace.
+  const [scratchDir, setScratchDir] = useState("");
+  const [inScratch, setInScratch] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    void scratchWorkspaceDir().then((dir) => {
+      if (live && dir) setScratchDir(dir);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const openScratch = (sessionId?: string) => {
+    if (!scratchDir) return;
+    if (sessionId) loadSession({ dir: scratchDir, id: sessionId });
+    setInScratch(true);
+  };
+
   return (
     <div className="welcome">
       <header className="topbar drag-region welcome-bar">
@@ -626,27 +656,39 @@ function Welcome({ onOpen, onClose, onSettings, onSearch }: { onOpen: () => void
         </div>
         <MenuBar onSearch={onSearch} onSettings={onSettings} onOpenWorkspace={onOpen} onCloseWorkspace={onClose} />
       </header>
-      <div className="welcome-body">
-        <h1 className="t-display">{t("desktop.welcome.title", { app: appName(org) })}</h1>
-        <p className="t-title muted">{t("desktop.welcome.body")}</p>
-        <ConnectModelCard onSetUp={() => onSettings("providers")} />
-        <Button variant="filled" icon={mdiFolderOpenOutline} onClick={onOpen}>
-          {t("desktop.workspace.open_one")}
-        </Button>
-        {recent.length > 0 && (
-          <>
-            <h2 className="t-title-sm muted welcome-recent">{t("desktop.recent")}</h2>
-            <div className="recent-grid">
-              {recent.map((w) => (
-                <button key={w.dir} className="recent-card" onClick={() => update((p) => openWorkspace(p, w.dir))} title={w.dir}>
-                  <span className="t-title ellipsis">{displayName(w)}</span>
-                  <span className="t-body-sm muted ellipsis">{w.description || w.dir}</span>
-                </button>
-              ))}
-            </div>
-          </>
-        )}
-      </div>
+      {inScratch && scratchDir ? (
+        <ScratchWorkspaceView scratchDir={scratchDir} onBack={() => setInScratch(false)} onPromoted={() => setInScratch(false)} />
+      ) : (
+        <div className="welcome-body">
+          <h1 className="t-display">{t("desktop.welcome.title", { app: appName(org) })}</h1>
+          <p className="t-title muted">{t("desktop.welcome.body")}</p>
+          <ConnectModelCard onSetUp={() => onSettings("providers")} />
+          <div className="welcome-actions">
+            <Button variant="filled" icon={mdiFolderOpenOutline} onClick={onOpen}>
+              {t("desktop.workspace.open_one")}
+            </Button>
+            {scratchDir && (
+              <Button variant="tonal" icon={mdiNotePlusOutline} onClick={() => openScratch()}>
+                {t("desktop.scratch.start")}
+              </Button>
+            )}
+          </div>
+          {scratchDir && <ScratchThreadList scratchDir={scratchDir} onSelect={(id) => openScratch(id)} />}
+          {recent.length > 0 && (
+            <>
+              <h2 className="t-title-sm muted welcome-recent">{t("desktop.recent")}</h2>
+              <div className="recent-grid">
+                {recent.map((w) => (
+                  <button key={w.dir} className="recent-card" onClick={() => update((p) => openWorkspace(p, w.dir))} title={w.dir}>
+                    <span className="t-title ellipsis">{displayName(w)}</span>
+                    <span className="t-body-sm muted ellipsis">{w.description || w.dir}</span>
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }

@@ -44,11 +44,20 @@ type Completer struct {
 	custom  func() []string
 	sources map[Source]func() []string
 	cache   map[Source]cached
-	now     func() time.Time
+	// pluginCmds maps loaded plugin names to their declared cli.toml
+	// subcommands (CLI-07, PLG-54).
+	pluginCmds  func() map[string][]string
+	pluginCache cachedPluginCmds
+	now         func() time.Time
 }
 
 type cached struct {
 	values []string
+	at     time.Time
+}
+
+type cachedPluginCmds struct {
+	values map[string][]string
 	at     time.Time
 }
 
@@ -88,6 +97,16 @@ func (c *Completer) Source(s Source, f func() []string) {
 	defer c.mu.Unlock()
 	c.sources[s] = f
 	delete(c.cache, s)
+}
+
+// PluginCommands registers a function returning each loaded plugin's declared
+// cli.toml subcommand names, for /plugin <name> <subcmd> completion.
+// Implements: CLI-07, PLG-54
+func (c *Completer) PluginCommands(f func() map[string][]string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.pluginCmds = f
+	c.pluginCache = cachedPluginCmds{}
 }
 
 // Do implements readline.AutoCompleter: the candidates' suffixes for the
@@ -141,10 +160,67 @@ func (c *Completer) complete(before string, ask bool) ([]string, string) {
 		}
 	}
 	if len(node.Args) > 0 {
-		src := node.Args[min(arg, len(node.Args)-1)]
-		out = append(out, c.values(src, current, ask)...)
+		if cmd.Name == "plugin" && node == cmd {
+			out = append(out, c.pluginValues(done, arg, ask)...)
+		} else {
+			src := node.Args[min(arg, len(node.Args)-1)]
+			out = append(out, c.values(src, current, ask)...)
+		}
 	}
 	return out, current
+}
+
+// pluginValues completes /plugin's positional arguments: arg 0 is loaded plugin
+// names; arg 1 is the selected plugin's declared cli.toml subcommands plus
+// --help; arg >= 2 is plugin-defined arguments (CLI-07, PLG-54).
+// Implements: CLI-07, PLG-54
+func (c *Completer) pluginValues(done []string, arg int, ask bool) []string {
+	switch arg {
+	case 0:
+		var names []string
+		for name := range c.pluginCommandMap(ask) {
+			names = append(names, name)
+		}
+		names = append(names, c.sourceValues(SrcPlugins, ask)...)
+		sort.Strings(names)
+		return spaced(names)
+	case 1:
+		pluginName := ""
+		for _, w := range done {
+			if !strings.HasPrefix(w, "--") {
+				pluginName = w
+				break
+			}
+		}
+		if pluginName == "" {
+			return nil
+		}
+		cmds, ok := c.pluginCommandMap(ask)[pluginName]
+		if !ok {
+			return nil
+		}
+		out := append(spaced(cmds), "--help ")
+		return out
+	default:
+		return nil
+	}
+}
+
+func (c *Completer) pluginCommandMap(ask bool) map[string][]string {
+	c.mu.RLock()
+	f, kept := c.pluginCmds, c.pluginCache
+	c.mu.RUnlock()
+	if f == nil {
+		return nil
+	}
+	if !ask || c.now().Sub(kept.at) < sourceTTL {
+		return kept.values
+	}
+	vals := f()
+	c.mu.Lock()
+	c.pluginCache = cachedPluginCmds{values: vals, at: c.now()}
+	c.mu.Unlock()
+	return vals
 }
 
 // walk follows the finished words down the tree: the command or

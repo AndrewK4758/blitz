@@ -29,6 +29,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -119,6 +120,30 @@ func (r *Registry) LoadExternalAgents(dirs ...string) error {
 	}
 	r.stamp = stamp(r.dirs)
 	return errors.Join(r.load(r.agents, dirs)...)
+}
+
+// ReplaceExternalDirs removes dirs in remove from the tracked external
+// directories, appends dirs in add, and invalidates the stamp so the next
+// Refresh reloads external agents from the updated directory list.
+func (r *Registry) ReplaceExternalDirs(remove, add []string) {
+	r.reload.Lock()
+	defer r.reload.Unlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(remove) > 0 {
+		drop := make(map[string]bool, len(remove))
+		for _, dir := range remove {
+			drop[config.ExpandHome(dir)] = true
+		}
+		r.dirs = slices.DeleteFunc(r.dirs, func(dir string) bool { return drop[dir] })
+	}
+	for _, dir := range add {
+		expanded := config.ExpandHome(dir)
+		if !slices.Contains(r.dirs, expanded) {
+			r.dirs = append(r.dirs, expanded)
+		}
+	}
+	r.stamp = ""
 }
 
 // Refresh loads the external agents again if a file in their directories

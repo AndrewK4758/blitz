@@ -477,12 +477,10 @@ func (w *Workspace) refreshGatewayModels() {
 		w.setListedModels(nil)
 		return
 	}
-	if w.bgCtx == nil {
+	if w.bgCtx == nil || w.bgCtx.Err() != nil {
 		return
 	}
-	w.bg.Add(1)
-	go func() {
-		defer w.bg.Done()
+	w.bg.Go("refresh-gateway-models", func() {
 		rctx, cancel := context.WithTimeout(w.bgCtx, 10*time.Second)
 		defer cancel()
 		listed := runtime.ChatModels(listModels(rctx, cfg, prov))
@@ -500,7 +498,7 @@ func (w *Workspace) refreshGatewayModels() {
 		if len(ids) > 0 {
 			w.setListedModels(ids)
 		}
-	}()
+	})
 }
 
 // agentAtWork reports whether the agent is acting in the workspace: a

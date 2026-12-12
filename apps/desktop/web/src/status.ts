@@ -88,6 +88,10 @@ interface WorkspaceStatus {
   sessionId?: string;
   /** The open conversation's resolved model tiering settings (.agents/specs/009 TIER-10). */
   tiers?: Tiers;
+  /** The active session's effective directory (worktreePath or ws.dir; Implements: DESK-07, DSK-112). */
+  effectiveDir?: string;
+  /** The active worktree's git branch when the active session runs in a worktree (Implements: DESK-07, DSK-112). */
+  worktreeBranch?: string;
 }
 
 const empty: WorkspaceStatus = {};

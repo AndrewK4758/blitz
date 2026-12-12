@@ -218,6 +218,15 @@ type ExtensionBackend interface {
 	// ValidateAssets checks the workspace's assets (.agents) as Blitz reads
 	// them, and what's worth fixing (spec_065 PK-14).
 	ValidateAssets(ctx context.Context) ([]AssetFinding, error)
+	// Plugins, trust review, and sandboxed micro-CLI execution
+	// (spec_033_plugins PLG-50..PLG-54; SRV-09).
+	// Implements: SRV-09, PLG-50, PLG-52, PLG-53, PLG-54
+	Plugins() []PluginStatus
+	PluginReview(name string) (*PluginReview, error)
+	TrustPlugin(name, hash string) error
+	RevokePluginTrust(name string) error
+	RunPluginCommand(ctx context.Context, in RunPluginCommandInput) (*RunPluginCommandResult, error)
+	ApplyPluginChanges(ctx context.Context, token string, confirm bool) (*ApplyPluginChangesResult, error)
 }
 
 // ContextMemoryBackend manages usage, ledger, compaction, memory files, locales, and sandbox status.

@@ -39,6 +39,7 @@ const (
 	SrcPersonalities Source = "personalities"
 	SrcLocales       Source = "locales"
 	SrcSkills        Source = "skills"
+	SrcPlugins       Source = "plugins"   // loaded plugins and their micro-CLI subcommands (CLI-07, PLG-54)
 	SrcTasks         Source = "tasks"     // background tasks' IDs
 	SrcProcesses     Source = "processes" // background processes' IDs
 	SrcConfig        Source = "config"    // key=value of /config
@@ -150,6 +151,8 @@ var Commands = []*Command{
 	// Extensions
 	{Name: "envs", Group: "help.group.extensions", Usage: "[prune|remove <key>]", Help: "help.envs", Subs: []*Command{sub("prune"), sub("remove")}},
 	{Name: "mcp", Group: "help.group.extensions", Help: "help.mcp"},
+	// Implements: CLI-07, PLG-54
+	{Name: "plugin", Group: "help.group.extensions", Usage: "[list|<name> [subcmd] [args...]]", Help: "help.plugin", Subs: []*Command{sub("list")}, Args: []Source{SrcPlugins}},
 	{Name: "skills", Group: "help.group.extensions", Usage: "list|show <name>|search <q>|registry|install <name> [--project]|update", Help: "help.skills", Subs: []*Command{
 		sub("list"), sub("show", SrcSkills), sub("search"), sub("registry"), {Name: "install", Flags: []string{"--project"}}, {Name: "update", Turn: true},
 	}},

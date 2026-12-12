@@ -21,17 +21,18 @@
 // with useAdvanced (state.tsx); the larger ones are here.
 
 /** The Settings dialog's sections, each a tab of an entry (settingsEntries) or, MCP servers, inside one. */
-export const allSections = ["providers", "organization", "personality", "voice", "appearance", "agents", "skills", "evals", "workers", "connectors", "mcp", "secrets", "browser", "workspaces", "permissions", "service", "logs", "about"] as const;
+// Implements: DESK-12, DSK-126, PLG-55
+export const allSections = ["providers", "organization", "personality", "voice", "appearance", "agents", "skills", "plugins", "evals", "workers", "connectors", "mcp", "secrets", "browser", "workspaces", "permissions", "service", "logs", "about"] as const;
 /** A section of the Settings dialog. */
 export type SectionId = (typeof allSections)[number];
 
 /**
  * Resources' tabs, the same in Settings (every workspace's) and Studio
  * (this workspace's): who does the work (with the evals that prove them,
- * Agents' second tab), what they know, what they reach, the browser they
- * sign in with, and what they need.
+ * Agents' second tab), what they know, installed plugins, what they reach,
+ * the browser they sign in with, and what they need.
  */
-export const resourceTabs = ["agents", "skills", "connectors", "browser", "secrets"] as const;
+export const resourceTabs = ["agents", "skills", "plugins", "connectors", "browser", "secrets"] as const;
 /** A tab of Resources. */
 export type ResourceTab = (typeof resourceTabs)[number];
 
@@ -62,7 +63,7 @@ export function entryOf(s: SectionId): EntryId {
   return settingsEntries.find((e) => (e.tabs as readonly SectionId[]).includes(tab))?.id ?? "providers";
 }
 
-const simpleSections: ReadonlySet<SectionId> = new Set(["providers", "organization", "appearance", "personality", "voice", "connectors", "workspaces", "about"]);
+const simpleSections: ReadonlySet<SectionId> = new Set(["providers", "organization", "appearance", "personality", "voice", "plugins", "connectors", "workspaces", "about"]);
 
 /** An entry's tabs shown: every one, or what a newcomer needs. */
 export function shownTabs(entry: EntryId, advanced: boolean): SectionId[] {

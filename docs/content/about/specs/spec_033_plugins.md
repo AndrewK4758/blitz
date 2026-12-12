@@ -39,21 +39,29 @@ A plugin bundles what extends Blitz (skills, commands, agents, hooks, MCP server
 - **PLG-48** *2026-11-05 (scan N26 policy-mode: an organization couldn't keep people's own plugins out, though they bring hooks and MCP servers that run code).* Under an organization whose policy says `[plugins] own = false` ([spec_053_enterprise](spec_053_enterprise.md) EN-35), or whose policy couldn't be read, none of the person's plugins loads (installed, from a marketplace, or `--plugin-dir`): no skills, agents, commands, hooks or MCP servers. The workspace's warnings say "your organization turns off your own plugins" once, when one would have loaded; `blitz plugin list` and `install` say so too. A policy that doesn't say allows them. The organization's catalog has no plugins of its own: what it provides (agents, skills, commands, MCP servers) loads as before.
 - **PLG-23** `blitz doctor` lists installed plugins: version, disabled, or changed since installed.
 
-## 5. Marketplaces
+## 5. Plugin micro-CLIs
+
+- **PLG-50** *cli.toml manifest & blitz-plugin-cli/v1 contract.* A plugin may include `cli.toml` declared with `protocol = "blitz-plugin-cli/v1"` (validated strictly via `undecoded(md)` per PLG-43), declaring `runtime` (`"python"` or `"go"`), timeout (default `60s`, capped at `5m`), and `[[commands]]` with `name`, `summary`, `usage`, `writes_workspace` (bool), `write_scope` (optional glob slice), `network` (bool, default `false`), and `reload_workspace` (bool, default `false`). The invocation protocol passes `<executable> <subcommand> [args...]`, execution context environment variables (`BLITZ_PLUGIN_PROTOCOL`, `BLITZ_PLUGIN_NAME`, `BLITZ_PLUGIN_VERSION`, `BLITZ_PLUGIN_ROOT`, `BLITZ_WORKSPACE_DIR`, `BLITZ_OUTPUT_DIR`), a stdin JSON envelope, and supports both plain exit code/stdout and structured JSON output with optional reload requests and `next_prompt` recommendations.
+- **PLG-51** *Runtimes.* Python runtimes execute via isolated `PyEnvs` virtual environments (`~/.blitz/envs/<key>`) respecting optional version constraints (`python = ">=3.11"`) and declared `dependencies`. Go runtimes resolve pre-built per-platform binaries first (`bin/{os}-{arch}/<name>`); when absent, Go source (`source = "cmd/..."`) is compiled on demand with `CGO_ENABLED=0` and cached under `~/.blitz/plugin-bins/<sha256>/`.
+- **PLG-52** *Global hash-pinned manual trust.* Manual trust acknowledgement is recorded globally in `~/.blitz/plugin-trust.json` (`0o600`), pinned to the plugin content SHA-256 (`plugins.Hash(dir)`). Any modification, version update, or introduction of symbolic links (PLG-45) invalidates trust and requires re-acknowledgement before micro-CLI execution.
+- **PLG-53** *Sandboxing, staged writes, and workspace reload.* Plugin micro-CLIs execute inside `ScriptBox` (POSIX sandboxing). Commands with `writes_workspace = true` execute against an isolated temporary copy (`wsCopy`), enforcing blocked paths (`.env`, `.git`, keyrings) and TOCTOU validation. File writes stage a unified diff reviewed prior to application unless the user toggles `review_writes = false` for that plugin; upon applying writes, an `/undo` checkpoint is created and `Workspace.Reload()` refreshes skills, agents, commands, and scripts.
+- **PLG-54** *Invocation & agent opt-in.* Users invoke plugin commands via `/plugin <name> [subcmd] [args...]` in TUI/desktop and `blitz plugin run <name> [subcmd] [args...]` in CLI. Plugin commands are hidden from agent tool registries by default; enabling `allow_agent_tools = true` exposes a `run_plugin_command` tool to agents exclusively for globally trusted plugins.
+- **PLG-55** *Desktop plugin management.* The desktop application provides a dedicated **Settings › Resources › Plugins** page to install, update, remove, enable/disable, review/trust/revoke plugins, manage marketplaces, and toggle `review_writes` and `allow_agent_tools`.
+
+## 6. Marketplaces
 
 - **PLG-30** A marketplace is a `marketplace.toml`: `name`, and `[[plugins]]` with `name`, `version`, `description`, `source` (a git repository, an https zip, or a path relative to the marketplace) and `hash`.
 - **PLG-31** `blitz plugin marketplace add <url|git repo|dir>` reads it and remembers it by its name (`~/.blitz/plugins/marketplaces.toml`); `list`, `remove <name>`.
 - **PLG-32** `install name` looks it up in every marketplace (several offering it: say `name@marketplace`); the plugin fetched must have that name and the listed hash, else nothing is installed. An entry without a hash can't be installed. Updates fetch the index again.
 - **PLG-46** *2026-11-05 (scan N26-pkg-small-2#22: one marketplace that couldn't be read stopped the lookup).* A marketplace that can't be read is skipped and the others looked in; with none offering the name, the error names those that couldn't be read. `name@m` with no marketplace `m` added says so.
 
-## 6. Importers
+## 7. Importers
 
 - **PLG-40** `blitz plugin import claude <dir> [--out dir]` converts a Claude Code plugin: `.claude-plugin/plugin.json` (name made a valid plugin name), `commands/`, `skills/` (copied), `agents/` (frontmatter rewritten: `tools` mapped to Blitz's tool names, `model` and other keys dropped), `hooks/hooks.json` (events mapped, `PreToolUse` to `pre_tool` and so on; matchers such as `Edit|Write` become one hook per Blitz tool; `mcp__server__tool` matchers become globs; only `command` hooks), `.mcp.json` (stdio and HTTP servers). `${CLAUDE_PLUGIN_ROOT}` becomes `${BLITZ_PLUGIN_ROOT}`.
 - **PLG-47** *2026-11-05 (scan N26-pkg-small-2#3, #6: a scoped tool such as `Bash(git tag:*)` became the whole shell, unreported, and `PostCompact` hooks were dropped).* An agent's scoped tool isn't given (a Blitz tool can't be limited to some uses); the report names it, to add with an allow or deny rule. `PostCompact` maps to `post_compact`. The hook events are listed once, `HooksConfig.Events`.
 - **PLG-41** `import gemini <dir>` converts a Gemini CLI extension: `gemini-extension.json` (MCP servers: command, args, env, `httpUrl`, timeout; `${extensionPath}` becomes `${BLITZ_PLUGIN_ROOT}`) and `commands/**/*.toml` (`a/b.toml` becomes `/a-b`; `{{args}}` becomes `$ARGUMENTS`).
 - **PLG-42** Each prints what it added and what it didn't convert, and why: unknown tools and events, SSE servers, prompt hooks, `cwd`, context files (plugins don't add instructions), `excludeTools`, output styles, Gemini's `!{…}` and `@{…}` (kept as text). The result must load as a plugin; the output directory must be new or empty.
 
-## 7. Known limitations
+## 8. Known limitations
 
 - No output styles in plugins yet (they come with [spec_027_parity](spec_027_parity.md) §3.3), and no dependencies between plugins.
-- The desktop app has no plugin view: plugins are managed from the shell.

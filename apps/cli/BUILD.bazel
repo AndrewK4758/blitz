@@ -28,6 +28,7 @@ filegroup(
 go_library(
     name = "cli_lib",
     srcs = [
+        "acp.go",
         "activity.go",
         "agents.go",
         "auth.go",
@@ -58,6 +59,7 @@ go_library(
         "picture.go",
         "pkg.go",
         "plugin.go",
+        "plugin_run.go",
         "providers.go",
         "removes.go",
         "runs.go",
@@ -73,6 +75,7 @@ go_library(
         "shellcomplete.go",
         "skills.go",
         "specs.go",
+        "thread.go",
         "trust.go",
         "update.go",
         "workers.go",
@@ -82,6 +85,7 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//apps/cli/internal/tui",
+        "//pkg/acp/bridge",
         "//pkg/activity",
         "//pkg/agentpkg",
         "//pkg/api",
@@ -134,8 +138,9 @@ go_binary(
 
 go_test(
     name = "cli_test",
-    size = "small",
+    size = "medium",
     srcs = [
+        "acp_test.go",
         "activity_test.go",
         "agents_test.go",
         "attach_test.go",
@@ -164,6 +169,7 @@ go_test(
         "models_test.go",
         "picture_test.go",
         "pkg_test.go",
+        "plugin_run_test.go",
         "plugin_test.go",
         "providers_test.go",
         "run_test.go",
@@ -176,6 +182,7 @@ go_test(
         "shellcomplete_test.go",
         "skills_test.go",
         "specs_test.go",
+        "thread_test.go",
         "trust_test.go",
         "update_test.go",
         "workers_test.go",
@@ -191,6 +198,7 @@ go_test(
     # macOS.
     tags = ["no-sandbox"],
     deps = [
+        "//apps/cli/internal/tui",
         "//pkg/activity",
         "//pkg/agentpkg",
         "//pkg/api",
@@ -218,6 +226,7 @@ go_test(
         "//proto/blitz/v1:blitzv1_go_proto",
         "@com_connectrpc_connect//:connect",
         "@com_github_burntsushi_toml//:toml",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_modelcontextprotocol_go_sdk//mcp",
         "@com_github_spf13_cobra//:cobra",
         "@com_github_stretchr_testify//assert",

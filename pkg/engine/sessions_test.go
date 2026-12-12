@@ -17,6 +17,7 @@ package engine
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/retail-cortex/blitz/pkg/api"
 	"github.com/retail-cortex/blitz/pkg/engine/session"
@@ -105,4 +106,62 @@ func TestSessionOrigin(t *testing.T) {
 			assert.Equal(t, tt.want, sessionInfo(&session.SessionRecord{Origin: tt.origin, Title: tt.title}).Origin)
 		})
 	}
+}
+
+func TestSessionPullRequestAndLifecycleErrors(t *testing.T) {
+	w := openTest(t)
+
+	// No active session: resolveSessionID fails for empty sessionID.
+	_, _, _, err := w.SessionPullRequest("")
+	require.ErrorIs(t, err, api.ErrNoActiveSession)
+
+	_, _, err = w.SetSessionPullRequest("", 12, true)
+	require.ErrorIs(t, err, api.ErrNoActiveSession)
+
+	pinned := true
+	_, err = w.UpdateSessionLifecycle("", &pinned, nil, nil)
+	require.ErrorIs(t, err, api.ErrNoActiveSession)
+
+	assert.False(t, w.WakeSnoozedSession(""))
+
+	// Non-existent session ID returns ErrSessionNotFound.
+	_, _, _, err = w.SessionPullRequest("missing-session-id")
+	require.ErrorIs(t, err, api.ErrSessionNotFound)
+
+	_, _, err = w.SetSessionPullRequest("missing-session-id", 12, true)
+	require.ErrorIs(t, err, api.ErrSessionNotFound)
+
+	// Invalid session ID returns validation error (non-ErrNotExist).
+	_, _, _, err = w.SessionPullRequest("../invalid")
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, api.ErrSessionNotFound)
+
+	_, _, err = w.SetSessionPullRequest("../invalid", 12, true)
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, api.ErrSessionNotFound)
+}
+
+func TestWorktreeSessionAndLifecycle(t *testing.T) {
+	w := openTest(t)
+
+	wt, err := w.NewWorktreeSession("wt-1", "/tmp/wt-1", "feat/wt-1")
+	require.NoError(t, err)
+	assert.Equal(t, "wt-1", wt.Worktree)
+	assert.Equal(t, "/tmp/wt-1", wt.WorktreePath)
+	assert.Equal(t, "feat/wt-1", wt.WorktreeBranch)
+
+	out, err := w.RunSandboxedCommand(context.Background(), "", "echo ok")
+	require.NoError(t, err)
+	assert.Contains(t, out, "ok")
+
+	pinned := true
+	snoozed := session.LifecycleSnoozed
+	until := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	updated, err := w.UpdateSessionLifecycle("", &pinned, &snoozed, &until)
+	require.NoError(t, err)
+	assert.True(t, updated.Pinned)
+	assert.Equal(t, session.LifecycleSnoozed, updated.Lifecycle)
+
+	assert.True(t, w.WakeSnoozedSession(""))
+	assert.False(t, w.WakeSnoozedSession(""))
 }

@@ -32,7 +32,7 @@ export function isFocusComposerKey(e: Pick<KeyboardEvent, "key" | "metaKey" | "c
   return (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "l";
 }
 
-const interactiveComposerSelector = 'button, a, input, select, textarea, [role="option"], [role="button"], .attachment.clickable, .key-hint, .command-menu';
+const interactiveComposerSelector = 'button, a, input, select, textarea, [role="option"], [role="button"], .attachment.clickable, .key-hint, .command-menu, .queued-prompts';
 
 /**
  * Whether pressing on target inside `.composer` should move focus to its

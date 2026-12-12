@@ -93,11 +93,7 @@ func (s *Server) StartScheduler(ctx context.Context) {
 	}
 	context.AfterFunc(ctx, sc.cancel)
 	sc.cron.Start()
-	if !sc.track() {
-		return
-	}
-	go func() {
-		defer sc.wg.Done()
+	sc.goTracked("scheduler-rescan", func() {
 		t := time.NewTicker(sc.cfg.Rescan)
 		defer t.Stop()
 		for {
@@ -111,7 +107,7 @@ func (s *Server) StartScheduler(ctx context.Context) {
 			case <-t.C:
 			}
 		}
-	}()
+	})
 }
 
 // scheduler runs enabled workers on their schedules.
@@ -125,7 +121,7 @@ type scheduler struct {
 	// wg counts the goroutines stop waits for.
 	base   context.Context
 	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	wg     workGroup
 
 	mu      sync.Mutex
 	entries map[string]entry    // by workspace and worker
@@ -136,15 +132,15 @@ type scheduler struct {
 
 var errStopped = errors.New("the worker scheduler has stopped")
 
-// track counts a goroutine about to start, unless the scheduler has
-// stopped (checked under mu, so stop's Wait never races an Add).
-func (sc *scheduler) track() bool {
+// goTracked runs fn in a tracked goroutine unless the scheduler has stopped
+// (checked under mu, so stop's Wait never races a Go).
+func (sc *scheduler) goTracked(name string, fn func()) bool {
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
 	if sc.base.Err() != nil {
 		return false
 	}
-	sc.wg.Add(1)
+	sc.wg.Go(name, fn)
 	return true
 }
 
@@ -266,11 +262,10 @@ func (sc *scheduler) register(dir string, info api.WorkerInfo) {
 	slog.Info("workers: scheduled", "workspace", dir, "worker", name, "cron", info.Cron, "next", sched.Next(time.Now()))
 
 	if !had && info.CatchUp == "once" {
-		if last := sc.cfg.Runs.Last(dir, name); !last.IsZero() && sched.Next(last).Before(time.Now()) && sc.track() {
-			go func() {
-				defer sc.wg.Done()
+		if last := sc.cfg.Runs.Last(dir, name); !last.IsZero() && sched.Next(last).Before(time.Now()) {
+			sc.goTracked("scheduler-catchup:"+name, func() {
 				sc.start(sc.base, dir, name, false)
-			}()
+			})
 		}
 	}
 }
@@ -322,21 +317,21 @@ func (sc *scheduler) start(ctx context.Context, dir, name string, manual bool) (
 	if err := sc.acquire(dir, name, manual); err != nil {
 		return api.Run{}, err
 	}
-	if !sc.track() {
-		<-sc.slots
-		return api.Run{}, errStopped
-	}
-
 	started := make(chan api.Run, 1)
 	failed := make(chan error, 1)
 	// Each run can be stopped on its own (StopWorkerRun); stopping the
 	// scheduler stops them all.
 	runCtx, cancel := context.WithCancelCause(sc.base)
-	go func() {
-		defer sc.wg.Done()
+	if !sc.goTracked("worker-run:"+name, func() {
 		defer func() { <-sc.slots }()
 		defer cancel(nil)
 		var lr *liveRun
+		sentResult := false
+		defer func() {
+			if lr == nil && !sentResult {
+				failed <- fmt.Errorf("worker %q failed unexpectedly", name)
+			}
+		}()
 		run, err := w.RunWorker(runCtx, name, engine.RunOptions{
 			Manual: manual,
 			OnStart: func(r api.Run) {
@@ -352,6 +347,7 @@ func (sc *scheduler) start(ctx context.Context, dir, name string, manual bool) (
 			if err == nil {
 				err = fmt.Errorf("worker %q did not start", name)
 			}
+			sentResult = true
 			failed <- err
 			return
 		}
@@ -367,7 +363,11 @@ func (sc *scheduler) start(ctx context.Context, dir, name string, manual bool) (
 		sc.mu.Lock()
 		delete(sc.live, run.ID)
 		sc.mu.Unlock()
-	}()
+	}) {
+		cancel(nil)
+		<-sc.slots
+		return api.Run{}, errStopped
+	}
 	select {
 	case r := <-started:
 		return r, nil

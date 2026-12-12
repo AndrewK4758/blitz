@@ -186,9 +186,7 @@ func (m *ProcessManager) startMonitorLocked() {
 	}
 	m.monitoring = true
 	every := m.limits.SampleEvery
-	m.monitor.Add(1)
-	go func() {
-		defer m.monitor.Done()
+	m.monitor.Go("process-health-monitor", func() {
 		tick := time.NewTicker(every)
 		defer tick.Stop()
 		for {
@@ -201,7 +199,7 @@ func (m *ProcessManager) startMonitorLocked() {
 				return
 			}
 		}
-	}()
+	})
 }
 
 // sampleOnce samples the running processes' usage and updates their

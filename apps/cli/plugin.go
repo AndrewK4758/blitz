@@ -24,6 +24,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/retail-cortex/blitz/apps/cli/internal/tui"
 	"github.com/retail-cortex/blitz/pkg/config"
 	"github.com/retail-cortex/blitz/pkg/i18n"
 	"github.com/retail-cortex/blitz/pkg/plugins"
@@ -129,15 +130,29 @@ func newPluginCommandWith(g *globalFlags, store *plugins.Store) *cobra.Command {
 				fmt.Fprintln(out, i18n.T("plugin.none"))
 				return nil
 			}
+			// Implements: CLI-07, PLG-52, PLG-53, PLG-54
 			for _, i := range all {
 				state := i18n.T("plugin.state_enabled")
 				if !i.Enabled {
 					state = i18n.T("plugin.state_disabled")
 				}
-				if h, err := plugins.Hash(store.PluginDir(i)); err != nil || h != i.Hash {
+				trusted, changed, hasSym, _ := installedTrustState(g, store, i)
+				if changed || hasSym {
 					state += i18n.T("plugin.state_changed")
 				}
-				fmt.Fprintf(out, "%s\t%s\t%s\t%s\n", i.Name, i.Version, state, i.Source)
+				meta := i18n.T("plugin.list_meta",
+					"trust", tui.PluginTrustLabel(trusted, changed, hasSym),
+					"review_writes", tui.PluginBoolLabel(i.ReviewWritesEnabled()),
+					"allow_agent_tools", tui.PluginBoolLabel(i.AllowAgentTools),
+				)
+				if p, err := plugins.Read(store.PluginDir(i)); err == nil && p.CLI != nil && len(p.CLI.Commands) > 0 {
+					cmds := make([]string, len(p.CLI.Commands))
+					for idx, c := range p.CLI.Commands {
+						cmds[idx] = c.Name
+					}
+					meta += " " + i18n.T("plugin.list_cli", "commands", strings.Join(cmds, ","))
+				}
+				fmt.Fprintf(out, "%s\t%s\t%s\t%s\t%s\n", i.Name, i.Version, state, i.Source, meta)
 			}
 			return nil
 		},
@@ -156,8 +171,16 @@ func newPluginCommandWith(g *globalFlags, store *plugins.Store) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			printPlugin(cmd.OutOrStdout(), p)
-			fmt.Fprintf(cmd.OutOrStdout(), "\n%s\n", i18n.T("plugin.from", "source", i.Source, "hash", i.Hash))
+			out := cmd.OutOrStdout()
+			printPlugin(out, p)
+			fmt.Fprintf(out, "\n%s\n", i18n.T("plugin.from", "source", i.Source, "hash", i.Hash))
+			// Implements: CLI-07, PLG-52, PLG-53, PLG-54
+			trusted, changed, hasSym, liveHash := installedTrustState(g, store, i)
+			if liveHash == "" {
+				liveHash = i.Hash
+			}
+			rev := buildInstalledPluginReview(p, i, liveHash, trusted, changed, hasSym)
+			tui.PrintPluginReview(out, rev)
 			return nil
 		},
 	}
@@ -186,11 +209,18 @@ func newPluginCommandWith(g *globalFlags, store *plugins.Store) *cobra.Command {
 		Short:   "Remove an installed plugin",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			var removedDir string
+			if inst, err := store.Get(args[0]); err == nil {
+				removedDir = store.PluginDir(inst)
+			}
 			if err := store.Remove(args[0]); err != nil {
 				if errors.Is(err, plugins.ErrNotInstalled) {
 					return withCode(exitUsage, err)
 				}
 				return err
+			}
+			if removedDir != "" {
+				_ = config.OpenPluginTrust(config.ConfigDir(g.config)).Forget(removedDir)
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), i18n.T("plugin.removed", "name", args[0]))
 			restartHint(cmd.OutOrStdout())
@@ -287,7 +317,9 @@ func newPluginCommandWith(g *globalFlags, store *plugins.Store) *cobra.Command {
 	importCmd.Flags().StringVarP(&out, "out", "o", "", "Where to write the plugin (default <dir>-blitz)")
 
 	cmd.AddCommand(install, update, list, show, toggle("enable", "Load a plugin in every workspace", true),
-		toggle("disable", "Stop loading a plugin", false), asksBeforeRemove(remove, removeQuestion("remove.plugin")), market, importCmd)
+		toggle("disable", "Stop loading a plugin", false), asksBeforeRemove(remove, removeQuestion("remove.plugin")),
+		newPluginRunCommand(g), newPluginTrustCommand(g, store), newPluginConfigCommand(g, store),
+		market, importCmd)
 	return cmd
 }
 

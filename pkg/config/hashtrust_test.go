@@ -82,3 +82,38 @@ func TestHashTrustDamaged(t *testing.T) {
 		})
 	}
 }
+
+// OpenPluginTrust stores global plugin trust in plugin-trust.json (0o600) under
+// the "plugins" key, isolated from skill and connector trust stores.
+// Implements: PLG-52
+func TestOpenPluginTrust(t *testing.T) {
+	settings, pluginDir := t.TempDir(), t.TempDir()
+	pt := OpenPluginTrust(settings)
+	assert.False(t, pt.Reviewed(pluginDir, "sha256:v1"))
+
+	require.NoError(t, pt.Trust(pluginDir, "sha256:v1"))
+	assert.True(t, pt.Reviewed(pluginDir, "sha256:v1"))
+	assert.False(t, pt.Reviewed(pluginDir, "sha256:v2"), "hash change invalidates trust")
+
+	trustPath := filepath.Join(settings, "plugin-trust.json")
+	info, err := os.Stat(trustPath)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+
+	raw, err := os.ReadFile(trustPath)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"plugins"`)
+
+	// Canonical symlink resolution & cross-instance read.
+	link := filepath.Join(t.TempDir(), "plugin-link")
+	require.NoError(t, os.Symlink(pluginDir, link))
+	assert.True(t, OpenPluginTrust(settings).Reviewed(link, "sha256:v1"))
+
+	// Isolated from skills and connectors.
+	assert.False(t, OpenSkillTrust(settings).Reviewed(pluginDir, "sha256:v1"))
+	assert.False(t, OpenConnectorTrust(settings).Reviewed(pluginDir, "sha256:v1"))
+
+	// Revocation via Forget.
+	require.NoError(t, pt.Forget(pluginDir))
+	assert.False(t, pt.Reviewed(pluginDir, "sha256:v1"))
+}

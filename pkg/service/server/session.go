@@ -15,13 +15,23 @@
 package server
 
 import (
+	"bufio"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/retail-cortex/blitz/pkg/api"
+	"github.com/retail-cortex/blitz/pkg/config"
+	"github.com/retail-cortex/blitz/pkg/engine/runtime"
 
 	"connectrpc.com/connect"
 	"github.com/retail-cortex/blitz/pkg/images"
@@ -56,10 +66,22 @@ func (h sessionService) GetActiveSession(ctx context.Context, r req[pb.GetActive
 	return ok(out)
 }
 
+// Implements: DESK-07, SRV-06, SES-60, SES-61
 func (h sessionService) NewSession(ctx context.Context, r req[pb.NewSessionRequest]) (*connect.Response[pb.NewSessionResponse], error) {
 	w, err := h.s.workspace(ctx, r.Msg.Workspace)
 	if err != nil {
 		return nil, err
+	}
+	if r.Msg.Worktree {
+		wt, wtW, _, err := h.s.createAndOpenWorktree(ctx, w, r.Msg.WorktreeName, r.Msg.WorktreeRef)
+		if err != nil {
+			return nil, err
+		}
+		s, err := wtW.NewWorktreeSession(wt.Name, wt.Path, wt.Branch)
+		if err != nil {
+			return nil, toAPI(err)
+		}
+		return ok(&pb.NewSessionResponse{Session: sessionMsg(s)})
 	}
 	s, err := w.NewSession()
 	if err != nil {
@@ -150,6 +172,24 @@ func (h sessionService) MoveSession(ctx context.Context, r req[pb.MoveSessionReq
 		return nil, toAPI(err)
 	}
 	return ok(&pb.MoveSessionResponse{Session: sessionMsg(s)})
+}
+
+// Implements: DESK-10, SES-62, SES-63
+func (h sessionService) UpdateSessionLifecycle(ctx context.Context, r req[pb.UpdateSessionLifecycleRequest]) (*connect.Response[pb.UpdateSessionLifecycleResponse], error) {
+	w, err := h.s.workspace(ctx, r.Msg.Workspace)
+	if err != nil {
+		return nil, err
+	}
+	var snoozeUntil *time.Time
+	if r.Msg.SnoozeUntil != nil {
+		t := r.Msg.SnoozeUntil.AsTime()
+		snoozeUntil = &t
+	}
+	s, err := w.UpdateSessionLifecycle(r.Msg.SessionId, r.Msg.Pinned, r.Msg.Lifecycle, snoozeUntil)
+	if err != nil {
+		return nil, toAPI(err)
+	}
+	return ok(&pb.UpdateSessionLifecycleResponse{Session: sessionMsg(s)})
 }
 
 func (h sessionService) RenameSession(ctx context.Context, r req[pb.RenameSessionRequest]) (*connect.Response[pb.RenameSessionResponse], error) {
@@ -367,18 +407,56 @@ func (h sessionService) RunTurn(ctx context.Context, r req[pb.RunTurnRequest], s
 		return err
 	}
 
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	sid, title, wt, prNum := sessionMeta(w, r.Msg.SessionId)
+	tp := h.s.threads.start(threadProcSpec{
+		workspace: w.Dir(),
+		sessionID: sid,
+		prompt:    turn.Text,
+		title:     title,
+		worktree:  wt,
+		prNumber:  prNum,
+		kind:      threadKindForeground,
+		cancel:    cancel,
+	})
+	h.s.notifyProcWatchers()
+	var runErr error
+	completed := false
+	defer func() {
+		status := "done"
+		if !completed {
+			status = "failed"
+			runErr = errors.New("turn failed unexpectedly")
+		} else if runCtx.Err() != nil {
+			status = "stopped"
+		} else if runErr != nil {
+			status = "failed"
+		}
+		if h.s.threads.finish(tp, status, runErr) {
+			h.s.notifyProcWatchers()
+		}
+	}()
+
 	var mu sync.Mutex
 	var sendErr error
 	send := func(ev *pb.TurnEvent) {
+		tp.recordEvent(ev)
+		// Auto-wake a snoozed session when a turn raises a pending approval or question (Implements: DESK-10, SES-62).
+		if requestID(ev) != "" {
+			w.WakeSnoozedSession(r.Msg.SessionId)
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		if sendErr == nil {
 			sendErr = stream.Send(&pb.RunTurnResponse{Event: ev})
 		}
 	}
-	ctx = withSink(ctx, send)
+	sinkCtx := withSink(runCtx, send)
 	turn.OnAccepted = func() { send(&pb.TurnEvent{Kind: &pb.TurnEvent_Accepted{Accepted: &pb.Accepted{}}}) }
-	res, runErr := w.Run(ctx, r.Msg.SessionId, turn, func(e api.Event) { send(eventMsg(e)) })
+	res, err := w.Run(sinkCtx, r.Msg.SessionId, turn, func(e api.Event) { send(eventMsg(e)) })
+	runErr = err
+	completed = true
 
 	send(&pb.TurnEvent{Kind: &pb.TurnEvent_Finished{Finished: &pb.TurnFinished{
 		Output: res.Output, Before: usageMsg(res.Before), After: usageMsg(res.After), Leftover: res.Leftover, Error: errorInfo(runErr),
@@ -441,6 +519,260 @@ func (h sessionService) GetUsage(ctx context.Context, r req[pb.GetUsageRequest])
 		}
 	}
 	return ok(res)
+}
+
+const (
+	usageLedgerSuffix = ".usage.jsonl"
+	usageMetaSuffix   = ".meta.json"
+)
+
+// parseUsageWindow normalizes an AggregateUsage window ("24h", "7d", "30d",
+// "90d"; defaults to "7d" when empty).
+func parseUsageWindow(raw string) (window string, dur time.Duration, hourly bool, err error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "7d":
+		return "7d", 7 * 24 * time.Hour, false, nil
+	case "24h":
+		return "24h", 24 * time.Hour, true, nil
+	case "30d":
+		return "30d", 30 * 24 * time.Hour, false, nil
+	case "90d":
+		return "90d", 90 * 24 * time.Hour, false, nil
+	default:
+		return "", 0, false, invalid(fmt.Errorf("invalid usage window %q: use 24h, 7d, 30d, or 90d", raw))
+	}
+}
+
+type usageSessionMeta struct {
+	Workspace    string `json:"workspace"`
+	WorktreePath string `json:"worktree_path"`
+}
+
+func sessionMatchesWorkspace(dir, id, scopeDir string) bool {
+	if scopeDir == "" {
+		return true
+	}
+	data, err := os.ReadFile(filepath.Join(dir, id+usageMetaSuffix))
+	if err != nil {
+		return false
+	}
+	var m usageSessionMeta
+	if json.Unmarshal(data, &m) != nil {
+		return false
+	}
+	wtPrefix := filepath.Join(scopeDir, ".blitz", "worktrees") + string(filepath.Separator)
+	for _, cand := range []string{m.Workspace, m.WorktreePath} {
+		if cand == "" {
+			continue
+		}
+		clean := filepath.Clean(cand)
+		if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+			clean = resolved
+		}
+		if clean == scopeDir || strings.HasPrefix(clean, wtPrefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func readLedgerCalls(path string, since, until time.Time) []api.Call {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	var out []api.Call
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 1<<20)
+	for sc.Scan() {
+		var c api.Call
+		if json.Unmarshal(sc.Bytes(), &c) != nil {
+			continue
+		}
+		if !c.Time.IsZero() && !c.Time.Before(since) && !c.Time.After(until) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func callPrice(c api.Call, pricing map[string]config.ModelPrice) (config.ModelPrice, bool) {
+	if c.Price != nil {
+		return config.ModelPrice{
+			InputPerMTok:       c.Price.Input,
+			CachedInputPerMTok: c.Price.CachedInput,
+			CacheWritePerMTok:  c.Price.CacheWrite,
+			OutputPerMTok:      c.Price.Output,
+		}, true
+	}
+	if c.Model == "" {
+		return config.ModelPrice{}, false
+	}
+	return config.PriceFor(pricing, c.Model)
+}
+
+func costAtPrice(u api.Usage, p config.ModelPrice) float64 {
+	writeRate := p.CacheWritePerMTok
+	if writeRate == 0 {
+		writeRate = p.InputPerMTok
+	}
+	uncached := max(u.Input-u.Cached-u.CacheWrite, 0)
+	return (float64(uncached)*p.InputPerMTok + float64(u.Cached)*p.CachedInputPerMTok +
+		float64(u.CacheWrite)*writeRate + float64(u.Output)*p.OutputPerMTok) / 1e6
+}
+
+func selectFrontierBaseline(cfg *config.Config, pricing map[string]config.ModelPrice, calls []api.Call) (string, config.ModelPrice, bool) {
+	if cfg != nil && strings.TrimSpace(cfg.Tiers.Frontier) != "" {
+		_, name := runtime.ParseModelRef(strings.TrimSpace(cfg.Tiers.Frontier), "")
+		if p, ok := config.PriceFor(pricing, name); ok {
+			return name, p, true
+		}
+	}
+	var bestName string
+	var bestPrice config.ModelPrice
+	bestScore := -1.0
+	for _, c := range calls {
+		if c.Model == "" || c.Usage.Calls == 0 || c.Usage.Unpriced > 0 {
+			continue
+		}
+		p, ok := callPrice(c, pricing)
+		if !ok {
+			continue
+		}
+		if score := p.InputPerMTok + p.OutputPerMTok; score > bestScore {
+			bestScore, bestName, bestPrice = score, c.Model, p
+		}
+	}
+	return bestName, bestPrice, bestScore >= 0
+}
+
+// AggregateUsage scans saved <id>.usage.jsonl ledgers across the requested
+// window ("24h", "7d", "30d", or "90d") and reports cost, token breakdown,
+// prompt cache hit rate/savings, and model tiering savings (Implements: SRV-08).
+func (h sessionService) AggregateUsage(ctx context.Context, r req[pb.AggregateUsageRequest]) (*connect.Response[pb.AggregateUsageResponse], error) {
+	window, dur, hourly, err := parseUsageWindow(r.Msg.Window)
+	if err != nil {
+		return nil, err
+	}
+	until := timeNow().UTC()
+	since := until.Add(-dur)
+
+	var scopeDir string
+	if ws := strings.TrimSpace(r.Msg.Workspace); ws != "" {
+		w, werr := h.s.workspace(ctx, ws)
+		if werr != nil {
+			return nil, werr
+		}
+		if !r.Msg.All {
+			scopeDir = w.Dir()
+		}
+	}
+
+	var cfg *config.Config
+	if scopeDir != "" {
+		cfg, _ = config.LoadWorkspace(h.s.configDir, scopeDir)
+	} else {
+		cfg, _ = config.Load(h.s.configDir)
+	}
+	pricing := config.DefaultPricingAt(until)
+	if cfg != nil && len(cfg.Pricing) > 0 {
+		maps.Copy(pricing, cfg.Pricing)
+	}
+
+	var matched []api.Call
+	seenSessions := map[string]bool{}
+	matchedSessions := map[string]bool{}
+	for _, dir := range h.s.storageDirs() {
+		entries, derr := os.ReadDir(dir)
+		if derr != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), usageLedgerSuffix) {
+				continue
+			}
+			id := strings.TrimSuffix(e.Name(), usageLedgerSuffix)
+			if seenSessions[id] {
+				continue
+			}
+			seenSessions[id] = true
+			if !sessionMatchesWorkspace(dir, id, scopeDir) {
+				continue
+			}
+			calls := readLedgerCalls(filepath.Join(dir, e.Name()), since, until)
+			if len(calls) > 0 {
+				matchedSessions[id] = true
+				matched = append(matched, calls...)
+			}
+		}
+	}
+
+	totals := api.Sum(matched)
+	var cacheHitRate float64
+	if totals.All.Input > 0 {
+		cacheHitRate = min(1.0, float64(totals.All.Cached)/float64(totals.All.Input))
+	}
+
+	var cacheSavingsUSD float64
+	bucketsMap := map[string]*api.Usage{}
+	bucketLayout := "2006-01-02"
+	if hourly {
+		bucketLayout = "2006-01-02T15:00Z"
+	}
+	for _, c := range matched {
+		if c.Usage.Cached > 0 {
+			if p, ok := callPrice(c, pricing); ok && p.InputPerMTok > p.CachedInputPerMTok {
+				cacheSavingsUSD += float64(c.Usage.Cached) * (p.InputPerMTok - p.CachedInputPerMTok) / 1e6
+			}
+		}
+		key := c.Time.UTC().Format(bucketLayout)
+		b := bucketsMap[key]
+		if b == nil {
+			b = &api.Usage{Priced: true}
+			bucketsMap[key] = b
+		}
+		b.Add(c.Usage)
+	}
+
+	frontierModel, frontierPrice, hasFrontier := selectFrontierBaseline(cfg, pricing, matched)
+	var frontierBaselineUSD, actualModelCost, tierSavingsUSD float64
+	if hasFrontier {
+		for _, c := range matched {
+			if c.Model == "" || c.Usage.Calls == 0 || c.Usage.Unpriced > 0 {
+				continue
+			}
+			actualModelCost += c.Usage.CostUSD
+			fc := costAtPrice(c.Usage, frontierPrice)
+			if fc < c.Usage.CostUSD {
+				fc = c.Usage.CostUSD
+			}
+			frontierBaselineUSD += fc
+		}
+		tierSavingsUSD = max(frontierBaselineUSD-actualModelCost, 0)
+	}
+
+	bucketKeys := slices.Sorted(maps.Keys(bucketsMap))
+	buckets := make([]*pb.UsageBucket, len(bucketKeys))
+	for i, k := range bucketKeys {
+		buckets[i] = &pb.UsageBucket{Label: k, Usage: usageMsg(*bucketsMap[k])}
+	}
+
+	return ok(&pb.AggregateUsageResponse{
+		Window:              window,
+		Since:               timestamppb.New(since),
+		Until:               timestamppb.New(until),
+		Sessions:            int32(len(matchedSessions)),
+		Total:               usageMsg(totals.All),
+		ByModel:             usageGroupsMsg(totals.ByModel),
+		ByPurpose:           usageGroupsMsg(totals.ByPurpose),
+		Buckets:             buckets,
+		CacheHitRate:        cacheHitRate,
+		CacheSavingsUsd:     cacheSavingsUSD,
+		TierSavingsUsd:      tierSavingsUSD,
+		FrontierBaselineUsd: frontierBaselineUSD,
+		FrontierModel:       frontierModel,
+	})
 }
 
 func (h sessionService) Compact(ctx context.Context, r req[pb.CompactRequest]) (*connect.Response[pb.CompactResponse], error) {
