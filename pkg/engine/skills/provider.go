@@ -23,7 +23,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -262,25 +261,17 @@ func (p *Provider) SetDirs(dirs []string) error {
 }
 
 func matchExternalOrigin(origins []ExternalOrigin, rawOrigins []string, hostDir string) (string, string) {
-	if hostDir == "" || len(origins) == 0 {
+	if strings.TrimSpace(hostDir) == "" || len(origins) == 0 {
 		return "", ""
 	}
-	rawCand := filepath.Clean(hostDir)
-	if !filepath.IsAbs(rawCand) {
-		if abs, err := filepath.Abs(rawCand); err == nil {
-			rawCand = abs
-		}
-	}
-	realCand := config.EvalPathOrClean(rawCand)
 	bestRoot, bestMode := "", ""
 	for i, o := range origins {
-		oDir := filepath.Clean(o.Dir)
-		oReal := config.EvalPathOrClean(oDir)
-		matched := withinOriginRoot(oDir, rawCand) || withinOriginRoot(oReal, realCand) || withinOriginRoot(oDir, realCand)
-		if !matched && i < len(rawOrigins) && rawOrigins[i] != "" {
-			matched = withinOriginRoot(filepath.Clean(rawOrigins[i]), rawCand)
+		rawRoot := o.Dir
+		if i < len(rawOrigins) && rawOrigins[i] != "" {
+			rawRoot = rawOrigins[i]
 		}
-		if !matched {
+		oReal := config.EvalPathOrClean(o.Dir)
+		if _, _, matched, _ := config.MatchConfinedSubdir(hostDir, rawRoot, oReal); !matched {
 			continue
 		}
 		if bestRoot == "" || len(oReal) > len(bestRoot) {
@@ -288,15 +279,6 @@ func matchExternalOrigin(origins []ExternalOrigin, rawOrigins []string, hostDir 
 		}
 	}
 	return bestRoot, bestMode
-}
-
-func withinOriginRoot(root, cand string) bool {
-	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-		rel, err := filepath.Rel(strings.ToLower(root), strings.ToLower(cand))
-		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
-	}
-	rel, err := filepath.Rel(root, cand)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
 // heavyDirs are folders a skill may keep an environment or a repository

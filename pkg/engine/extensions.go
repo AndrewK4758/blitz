@@ -101,7 +101,7 @@ func (w *Workspace) LoadExternalSkillFolder(dir string) (*skills.Skill, bool, er
 	if s, matched, err := w.skills.LoadExternalFolder(dir); matched {
 		return s, true, err
 	}
-	for _, st := range w.externalDirStatesFrom(w.settings(), w.tools.Workspace()) {
+	for _, st := range w.contextExternalDirs() {
 		if st.Dir == "" {
 			continue
 		}

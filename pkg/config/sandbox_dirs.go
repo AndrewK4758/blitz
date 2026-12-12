@@ -579,18 +579,26 @@ func RelWithinRoot(root, abs string) (string, bool) {
 	return rel, true
 }
 
+func absCleanPath(p string) string {
+	clean := filepath.Clean(ExpandHome(p))
+	if !filepath.IsAbs(clean) {
+		if abs, err := filepath.Abs(clean); err == nil {
+			return abs
+		}
+	}
+	return clean
+}
+
 // OutermostRootAlias finds the outermost (shortest) ancestor of dir whose
 // resolved path equals extReal, returning that ancestor and dir's unresolved
 // lexical path relative to it. Returning the outermost ancestor preserves any
 // inner symlink, .git, or blocked prefix instead of collapsing it.
 func OutermostRootAlias(dir, extReal string) (prefix, rel string, ok bool) {
-	dirClean := filepath.Clean(dir)
-	if !filepath.IsAbs(dirClean) {
-		if abs, err := filepath.Abs(dirClean); err == nil {
-			dirClean = abs
-		}
+	if strings.TrimSpace(dir) == "" || strings.TrimSpace(extReal) == "" {
+		return "", "", false
 	}
-	extCanon := EvalPathOrClean(extReal)
+	dirClean := absCleanPath(dir)
+	extCanon := EvalPathOrClean(absCleanPath(extReal))
 	for cur := dirClean; ; cur = filepath.Dir(cur) {
 		if r, same := RelWithinRoot(extCanon, EvalPathOrClean(cur)); same && r == "." {
 			if sub, within := RelWithinRoot(cur, dirClean); within {
@@ -610,13 +618,11 @@ func OutermostRootAlias(dir, extReal string) (prefix, rel string, ok bool) {
 // pointing inside rootReal it returns matched=true, denied=true so callers
 // fail closed without falling through to unconfined walks.
 func MatchConfinedSubdir(dir, rootRaw, rootReal string) (aliasPrefix, subSlash string, matched, denied bool) {
-	dirClean := filepath.Clean(ExpandHome(dir))
-	if !filepath.IsAbs(dirClean) {
-		if abs, err := filepath.Abs(dirClean); err == nil {
-			dirClean = abs
-		}
+	if strings.TrimSpace(dir) == "" || strings.TrimSpace(rootReal) == "" {
+		return "", "", false, false
 	}
-	rawClean, realClean := filepath.Clean(rootRaw), EvalPathOrClean(rootReal)
+	dirClean := absCleanPath(dir)
+	rawClean, realClean := absCleanPath(rootRaw), EvalPathOrClean(absCleanPath(rootReal))
 	if prefix, sub, ok := OutermostRootAlias(dirClean, realClean); ok {
 		return prefix, path.Clean(filepath.ToSlash(sub)), true, false
 	}
@@ -630,8 +636,8 @@ func MatchConfinedSubdir(dir, rootRaw, rootReal string) (aliasPrefix, subSlash s
 }
 
 // LstatNoSymlinks checks cleanRel (a slash-separated path relative to root)
-// component by component via root.Lstat, rejecting any missing component or
-// symbolic link anywhere along the path.
+// component by component via root.Lstat, rejecting any missing component,
+// symbolic link, or irregular reparse point (e.g. Windows junction) along the path.
 func LstatNoSymlinks(root *os.Root, cleanRel string) (fs.FileInfo, bool) {
 	cur := ""
 	var last fs.FileInfo
@@ -642,7 +648,7 @@ func LstatNoSymlinks(root *os.Root, cleanRel string) (fs.FileInfo, bool) {
 			cur += "/" + part
 		}
 		info, err := root.Lstat(filepath.FromSlash(cur))
-		if err != nil || info.Mode()&fs.ModeSymlink != 0 {
+		if err != nil || info.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
 			return nil, true
 		}
 		last = info

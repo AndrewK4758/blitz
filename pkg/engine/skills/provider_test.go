@@ -908,6 +908,30 @@ func TestExternalSkillSetOriginsRaceAndReconfine(t *testing.T) {
 		))
 		_, foundSym := symDirP.Get("py-ext")
 		assert.False(t, foundSym, "symlinked .git/blocked/outside search dirs must not load external skills")
+
+		// Escaping symlink inside linkExt must match external origin and fail closed in LoadExternalFolder and GetFor,
+		// and removing origins via SetExternalOrigins(nil) must prune uncreated/escaping linkExt search dirs.
+		require.NoError(t, os.Symlink(outsideSkill, filepath.Join(extDir, ".git", "sym-escape-skill")))
+		escLinkPath := filepath.Join(linkExt, ".git", "sym-escape-skill")
+		_, matchedEscLink, errEscLink := p.LoadExternalFolder(escLinkPath)
+		assert.True(t, matchedEscLink, "linkExt escaping symlink must match external origin")
+		assert.Error(t, errEscLink, "linkExt escaping symlink must fail closed")
+		pEscVer, err := NewProvider()
+		require.NoError(t, err)
+		pEscVer.SetExternalOrigins([]ExternalOrigin{{Dir: extDir, Mode: "ro"}})
+		pEscVer.SetVersions(func(string) map[string]string { return map[string]string{"evil": escLinkPath} })
+		_, foundEscVer := pEscVer.GetFor("worker", "evil")
+		assert.False(t, foundEscVer, "versionOf must not fall through to unconfined LoadFolder on linkExt escaping symlink")
+
+		futureP, err := NewProvider()
+		require.NoError(t, err)
+		futureDir := filepath.Join(linkExt, "future-skills")
+		require.NoError(t, futureP.SetExternalContext([]ExternalOrigin{{Dir: extDir, Mode: "ro"}}, nil, []string{futureDir}))
+		futureP.SetExternalOrigins(nil)
+		require.NoError(t, os.MkdirAll(filepath.Join(extDir, "future-skills", "leaked-sk"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(extDir, "future-skills", "leaked-sk", "SKILL.md"), []byte("---\nname: leaked-sk\ndescription: leaked\n---\nBody\n"), 0o644))
+		_, foundLeaked := futureP.Get("leaked-sk")
+		assert.False(t, foundLeaked, "SetExternalOrigins(nil) must prune uncreated linkExt search dirs")
 	}
 
 	// .git search dir (both absolute and relative) under an external origin must never fall through on Reload.
